@@ -39,6 +39,7 @@ export const App: React.FC = () => {
   const bleManager = useMemo(() => new BleDeviceManager(), []);
 
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [audioEnabled, setAudioEnabled] = useState(false);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<BleStatusEvent>(() => bleManager.getStatus());
 
@@ -183,6 +184,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     sceneRef.current?.setPaused(paused);
   }, [paused]);
+
+  useEffect(() => {
+    sceneRef.current?.setAudioEnabled(audioEnabled);
+  }, [audioEnabled]);
 
   // 4. Keyboard controls (W/S virtual power, Space brake, C camera, P pause)
   useEffect(() => {
@@ -612,6 +617,12 @@ export const App: React.FC = () => {
               </button>
               <button className="btn-secondary" onClick={() => setPaused(!paused)}>
                 {paused ? 'Resume (P)' : 'Pause (P)'}
+              </button>
+              <button
+                className={audioEnabled ? 'btn-secondary btn-active' : 'btn-secondary'}
+                onClick={() => setAudioEnabled((a) => !a)}
+              >
+                {audioEnabled ? 'Audio: On' : 'Audio: Off'}
               </button>
             </div>
             {importError && <div className="error-text">{importError}</div>}

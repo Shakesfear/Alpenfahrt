@@ -348,8 +348,14 @@ body,
 
 .row-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+}
+
+.btn-secondary.btn-active {
+  background: rgba(225, 29, 72, 0.28);
+  border-color: #e11d48;
+  color: #ffffff;
 }
 
 .btn-secondary {

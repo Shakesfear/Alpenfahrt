@@ -11,6 +11,7 @@ import {
   type TelemetryFrame,
   type WeatherState,
 } from '@swiss-cycling/shared';
+import { AudioEngine } from '../audio/AudioEngine.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
 import { NatureSystem } from './NatureSystem.js';
@@ -24,6 +25,7 @@ import { SkyAtmosphere } from './SkyAtmosphere.js';
 import { SwissBuildings3DSystem } from './SwissBuildings3DSystem.js';
 import { SwissLandcoverMask } from './SwissLandcoverMask.js';
 import { TerrainSystem, type TerrainStatus } from './TerrainSystem.js';
+import { WaterSystem } from './WaterSystem.js';
 
 export interface SimulationSnapshot {
   telemetry: TelemetryFrame;
@@ -54,7 +56,9 @@ export class SceneManager {
   private readonly buildings: BuildingSystem;
   private readonly swissBuildings3d: SwissBuildings3DSystem;
   private readonly landcoverMask: SwissLandcoverMask;
+  private readonly water: WaterSystem;
   private readonly nature: NatureSystem;
+  private readonly audio: AudioEngine;
   private readonly physics: CyclingPhysicsEngine;
   private readonly ble: BleDeviceManager;
 
@@ -123,12 +127,15 @@ export class SceneManager {
     this.buildings = new BuildingSystem();
     this.swissBuildings3d = new SwissBuildings3DSystem();
     this.landcoverMask = new SwissLandcoverMask();
+    this.water = new WaterSystem();
     this.nature = new NatureSystem();
+    this.audio = new AudioEngine();
     this.scene.add(
       this.terrain.group,
       this.road.group,
       this.buildings.group,
       this.swissBuildings3d.group,
+      this.water.group,
       this.nature.group,
     );
 
@@ -145,20 +152,25 @@ export class SceneManager {
     this.road.build(route, this.origin);
     this.buildings.clear();
     this.swissBuildings3d.clear();
+    this.water.clear();
     this.nature.buildForRoute(route, this.origin);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
     this.terrain.update(first.lat, first.lon, this.origin);
 
-    // Phase R1: For Swiss routes, stream real official swisstopo 3D Buildings (zero rate limits!)
-    // and real swisstopo MVT forest/water/building masks to place alpine nature accurately.
+    // Phase R1/R5: Stream real swisstopo 3D Buildings, MVT forest/water masks & animated alpine water
     if (route.isSwiss) {
       this.swissBuildings3d.initForOrigin(this.origin, this.cameraRig.camera, this.renderer);
       const activeOrigin = this.origin;
       void this.landcoverMask.loadForRoute(route).then((tilesLoaded) => {
         if (tilesLoaded > 0 && this.routeLoadVersion === version && this.route && this.origin) {
           this.nature.buildForRoute(this.route, activeOrigin, this.landcoverMask);
+          this.water.buildFromPolygons(
+            this.landcoverMask.getWaterPolygons(),
+            this.route,
+            activeOrigin,
+          );
         }
       });
     }
@@ -206,6 +218,10 @@ export class SceneManager {
     this.postProcessing.setQuality(quality);
     this.sky.setShadowQuality(spec.shadowMapSize, spec.shadowFrustumHalf);
     this.swissBuildings3d.resize(this.cameraRig.camera, this.renderer);
+  }
+
+  public setAudioEnabled(enabled: boolean): void {
+    this.audio.setEnabled(enabled);
   }
 
   public jumpToDistance(distanceM: number): void {
@@ -293,6 +309,7 @@ export class SceneManager {
         this.road.shiftOrigin(shift);
         this.buildings.shiftOrigin(shift);
         this.swissBuildings3d.syncOrigin(this.origin);
+        this.water.shiftOrigin(shift);
         this.nature.shiftOrigin(shift);
         this.cameraRig.resetSmoothing();
       }
@@ -319,12 +336,17 @@ export class SceneManager {
       }
       this.rightVec.crossVectors(this.forwardVec, this.upVec).normalize();
 
-      // Update swisstopo terrain & triplanar alpine snowline/wetness shader
+      // Update swisstopo terrain, sweeping volumetric cloud shadows, snowline & wetness
       this.terrain.update(st.lat, st.lon, this.origin);
+      const cu = this.sky.cloudShadowUniforms;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,
         this.weather.freezingLevelM,
         this.weather.wetness,
+        cu.uCloudTime.value,
+        cu.uCloudCover.value,
+        cu.uCloudSunDir.value,
+        cu.uCloudDaylight.value,
       );
 
       const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
@@ -369,7 +391,16 @@ export class SceneManager {
         this.weather.fogDensity,
         this.weather.wetness,
       );
+      this.water.update(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
+      this.audio.update({
+        speedMs: this.paused ? 0 : tel.speedMs,
+        headwindMs: tel.headwindMs,
+        surface: st.surface,
+        structure: st.structure,
+        wetness: isCovered ? 0 : this.weather.wetness,
+        rainMmH: rainOutside,
+      });
 
       if (nowMs - this.lastHudEmitMs > 80) {
         this.lastHudEmitMs = nowMs;
@@ -401,7 +432,9 @@ export class SceneManager {
     this.buildings.dispose();
     this.swissBuildings3d.dispose();
     this.landcoverMask.clear();
+    this.water.dispose();
     this.nature.dispose();
+    this.audio.dispose();
     this.sky.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

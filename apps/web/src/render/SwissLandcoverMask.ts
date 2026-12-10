@@ -1,5 +1,6 @@
 import { VectorTile } from '@mapbox/vector-tile';
 import Pbf from 'pbf';
+import { wgs84ToLV95 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { lonLatToMercatorTileFrac } from './quantizedMesh.js';
 
@@ -11,30 +12,60 @@ export const LANDCOVER_BITS = {
   ROAD: 0x10,
 } as const;
 
+export interface WaterPolygonLV95 {
+  /** Outer ring vertices in Swiss LV95 [east, north] */
+  ringLV95: Array<[number, number]>;
+  centroidEast: number;
+  centroidNorth: number;
+}
+
 const MVT_ZOOM = 14; // Official swisstopo base.vt maxzoom (~2.4km x 2.4km per tile)
 const MASK_SIZE = 256; // ~9m/pixel classification grid
 
+function mercatorTilePixelToWGS84(
+  tileX: number,
+  tileY: number,
+  z: number,
+  px: number,
+  py: number,
+  extent: number,
+): { lat: number; lon: number } {
+  const n = Math.pow(2, z);
+  const tx = tileX + px / extent;
+  const ty = tileY + py / extent;
+  const lon = (tx / n) * 360 - 180;
+  const mercN = Math.PI - (2 * Math.PI * ty) / n;
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(mercN) - Math.exp(-mercN)));
+  return { lat, lon };
+}
+
 /**
  * Rasterizes official swisstopo Mapbox Vector Tiles (`ch.swisstopo.base.vt` z=14)
- * into ultra-fast O(1) 256x256 bitmasks per tile so `NatureSystem` places trees strictly inside
- * real Swiss forests, boulders in real scree/rock fields, and never spawns flora in lakes or houses.
+ * into ultra-fast O(1) 256x256 bitmasks per tile AND extracts real lake/river polygons
+ * for the animated alpine WaterSystem.
  */
 export class SwissLandcoverMask {
   private readonly tileMasks = new Map<string, Uint8Array>();
+  private readonly waterPolygons: WaterPolygonLV95[] = [];
 
   public getLoadedTileCount(): number {
     return this.tileMasks.size;
   }
 
+  public getWaterPolygons(): readonly WaterPolygonLV95[] {
+    return this.waterPolygons;
+  }
+
   public clear(): void {
     this.tileMasks.clear();
+    this.waterPolygons.length = 0;
   }
 
   /**
    * Fetch and rasterize all `z=14` swisstopo MVT tiles intersecting a RoutePackage.
    */
   public async loadForRoute(route: RoutePackage): Promise<number> {
-    this.tileMasks.clear();
+    this.clear();
     if (!route.isSwiss || route.stations.length === 0) return 0;
 
     // Collect unique z=14 Mercator tiles touched by the route (padded by 1 neighbor if close to edge)
@@ -163,9 +194,40 @@ export class SwissLandcoverMask {
         return cls === 'rock' || cls === 'scree' || cls === 'glacier' || cls === 'ice';
       });
 
-      // 3. Lakes & Rivers (water exclusion!)
+      // 3. Lakes & Rivers (water exclusion + extract real polygons for animated WaterSystem!)
       rasterLayer('water', LANDCOVER_BITS.WATER);
       rasterLayer('waterway', LANDCOVER_BITS.WATER, undefined, 2.0);
+
+      const waterLayer = vt.layers['water'];
+      if (waterLayer && waterLayer.length > 0 && this.waterPolygons.length < 180) {
+        for (let i = 0; i < waterLayer.length; i++) {
+          const feat = waterLayer.feature(i);
+          if (feat.type !== 3) continue; // Polygons only
+          const rings = feat.loadGeometry();
+          const outer = rings[0];
+          if (!outer || outer.length < 4) continue;
+
+          const ringLV95: Array<[number, number]> = [];
+          let sumE = 0;
+          let sumN = 0;
+          const lim = outer.length - 1;
+          for (let p = 0; p < lim; p++) {
+            const pt = outer[p]!;
+            const wgs = mercatorTilePixelToWGS84(x, y, MVT_ZOOM, pt.x, pt.y, waterLayer.extent);
+            const lv = wgs84ToLV95(wgs);
+            ringLV95.push([lv.east, lv.north]);
+            sumE += lv.east;
+            sumN += lv.north;
+          }
+          if (ringLV95.length >= 3) {
+            this.waterPolygons.push({
+              ringLV95,
+              centroidEast: sumE / ringLV95.length,
+              centroidNorth: sumN / ringLV95.length,
+            });
+          }
+        }
+      }
 
       // 4. Real Swiss Buildings (exclusion so trees never grow through houses!)
       rasterLayer('building', LANDCOVER_BITS.BUILDING);

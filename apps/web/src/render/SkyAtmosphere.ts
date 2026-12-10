@@ -117,7 +117,54 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-const PRECIP_COUNT = 2600;
+const PRECIP_COUNT = 2800;
+
+const PRECIP_VERTEX_SHADER = /* glsl */ `
+  uniform float uPointSize;
+  uniform float uIsSnow;
+  varying float vAlpha;
+  void main() {
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    float dist = max(1.5, -mvPos.z);
+    vAlpha = clamp(1.0 - dist / 42.0, 0.12, 1.0);
+    gl_PointSize = clamp(uPointSize * (28.0 / dist), 1.5, uIsSnow > 0.5 ? 11.0 : 18.0);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const PRECIP_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uOpacity;
+  uniform float uIsSnow;
+  uniform vec2 uStreakDir;
+  varying float vAlpha;
+  void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    if (uIsSnow > 0.5) {
+      // Soft radial alpine snowflake bokeh
+      float r = length(p) * 2.0;
+      float alpha = smoothstep(1.0, 0.15, r) * uOpacity * vAlpha;
+      if (alpha < 0.02) discard;
+      gl_FragColor = vec4(0.96, 0.98, 1.0, alpha);
+    } else {
+      // Velocity-stretched slanted rain streak
+      vec2 dir = normalize(uStreakDir);
+      vec2 perp = vec2(-dir.y, dir.x);
+      float along = dot(p, dir);
+      float across = abs(dot(p, perp));
+      float streak = smoothstep(0.09, 0.015, across) * smoothstep(0.5, 0.08, abs(along));
+      float alpha = streak * uOpacity * vAlpha * 0.85;
+      if (alpha < 0.02) discard;
+      gl_FragColor = vec4(0.82, 0.90, 0.98, alpha);
+    }
+  }
+`;
+
+export interface CloudShadowUniforms {
+  uCloudTime: { value: number };
+  uCloudCover: { value: number };
+  uCloudSunDir: { value: THREE.Vector3 };
+  uCloudDaylight: { value: number };
+}
 
 /**
  * Physically inspired alpine sky dome with animated FBM cumulus clouds,
@@ -140,9 +187,15 @@ export class SkyAtmosphere {
   private lastEnvKey = '';
 
   private readonly precipPositions: Float32Array;
-  private readonly precipMaterial: THREE.PointsMaterial;
+  private readonly precipMaterial: THREE.ShaderMaterial;
   private readonly fog: THREE.FogExp2;
   private readonly sunDir = new THREE.Vector3(0.5, 0.7, -0.4).normalize();
+  public readonly cloudShadowUniforms: CloudShadowUniforms = {
+    uCloudTime: { value: 0 },
+    uCloudCover: { value: 0.25 },
+    uCloudSunDir: { value: new THREE.Vector3(0.5, 0.7, -0.4).normalize() },
+    uCloudDaylight: { value: 1.0 },
+  };
   private shadowFrustumHalf = 170;
   private shadowMapSize = 4096;
   private readonly shadowRight = new THREE.Vector3();
@@ -214,21 +267,26 @@ export class SkyAtmosphere {
     this.fog = new THREE.FogExp2(0xb8d8f0, 0.00014);
     scene.fog = this.fog;
 
-    // 6. GPU Rain / Snow Particle System
+    // 6. GPU Velocity-Stretched Rain Streaks & Soft Alpine Snowflakes
     this.precipPositions = new Float32Array(PRECIP_COUNT * 3);
     for (let i = 0; i < PRECIP_COUNT; i++) {
-      this.precipPositions[i * 3] = (Math.random() - 0.5) * 64;
-      this.precipPositions[i * 3 + 1] = Math.random() * 28;
-      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 64;
+      this.precipPositions[i * 3] = (Math.random() - 0.5) * 56;
+      this.precipPositions[i * 3 + 1] = Math.random() * 26;
+      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 56;
     }
     const precipGeom = new THREE.BufferGeometry();
     precipGeom.setAttribute('position', new THREE.BufferAttribute(this.precipPositions, 3));
-    this.precipMaterial = new THREE.PointsMaterial({
-      color: 0xdbe9f8,
-      size: 0.15,
+    this.precipMaterial = new THREE.ShaderMaterial({
+      vertexShader: PRECIP_VERTEX_SHADER,
+      fragmentShader: PRECIP_FRAGMENT_SHADER,
       transparent: true,
-      opacity: 0,
       depthWrite: false,
+      uniforms: {
+        uPointSize: { value: 6.0 },
+        uOpacity: { value: 0.0 },
+        uIsSnow: { value: 0.0 },
+        uStreakDir: { value: new THREE.Vector2(0.15, 0.98) },
+      },
     });
     this.precipPoints = new THREE.Points(precipGeom, this.precipMaterial);
     this.precipPoints.frustumCulled = false;
@@ -311,6 +369,12 @@ export class SkyAtmosphere {
 
     syncUniforms(this.skyMaterial, elapsedSec);
 
+    // Publish shared sweeping cloud-shadow uniforms for terrain, road, and buildings
+    this.cloudShadowUniforms.uCloudTime.value = elapsedSec;
+    this.cloudShadowUniforms.uCloudCover.value = overcast;
+    this.cloudShadowUniforms.uCloudSunDir.value.copy(this.sunDir);
+    this.cloudShadowUniforms.uCloudDaylight.value = daylight;
+
     // Refresh PMREM IBL environment texture whenever time-of-day or cloud cover changes meaningfully
     const envKey = `${Math.round(weather.timeOfDayHours * 4)}:${Math.round(overcast * 10)}`;
     if (envKey !== this.lastEnvKey) {
@@ -371,31 +435,37 @@ export class SkyAtmosphere {
       : 0.000038 + weather.fogDensity * valleyFogFactor * 0.0055;
     this.fog.color.copy(inTunnel ? new THREE.Color(0x16181c) : horizonColor);
 
-    // Rain / snow particles
+    // Velocity-stretched rain streaks / swirling alpine snowflakes
     const precipIntensity = inTunnel || structure === 'gallery' ? 0 : weather.precipitationMmH;
     const isSnow = elevationM >= weather.freezingLevelM;
     if (precipIntensity > 0.05) {
       this.precipPoints.visible = true;
-      this.precipMaterial.opacity = Math.min(0.85, 0.28 + precipIntensity * 0.06);
-      this.precipMaterial.size = isSnow ? 0.26 : 0.13;
-      this.precipMaterial.color.setHex(isSnow ? 0xffffff : 0xd0e2f7);
+      this.precipMaterial.uniforms['uOpacity']!.value = Math.min(0.88, 0.3 + precipIntensity * 0.06);
+      this.precipMaterial.uniforms['uIsSnow']!.value = isSnow ? 1.0 : 0.0;
+      this.precipMaterial.uniforms['uPointSize']!.value = isSnow ? 5.2 : 9.5;
 
-      const fallSpeed = isSnow ? 2.4 : 17.0;
+      const fallSpeed = isSnow ? 2.2 : 18.5;
       const windRad = (weather.windFromDeg * Math.PI) / 180;
-      const wx = -Math.sin(windRad) * weather.windSpeedMs * 0.38;
-      const wz = Math.cos(windRad) * weather.windSpeedMs * 0.38;
+      const wx = -Math.sin(windRad) * weather.windSpeedMs * 0.42;
+      const wz = Math.cos(windRad) * weather.windSpeedMs * 0.42;
+      // Tilt rain streaks naturally with crosswind & speed
+      (this.precipMaterial.uniforms['uStreakDir']!.value as THREE.Vector2).set(
+        THREE.MathUtils.clamp(wx * 0.12, -0.55, 0.55),
+        1.0,
+      );
 
       const arr = this.precipPositions;
       for (let i = 0; i < PRECIP_COUNT; i++) {
-        let px = arr[i * 3]! + wx * dtSec;
+        const swayX = isSnow ? Math.sin(elapsedSec * 1.4 + i) * 0.45 : 0;
+        let px = arr[i * 3]! + (wx + swayX) * dtSec;
         let py = arr[i * 3 + 1]! - fallSpeed * dtSec;
         let pz = arr[i * 3 + 2]! + wz * dtSec;
 
-        if (py < 0) py += 28;
-        if (px > 32) px -= 64;
-        else if (px < -32) px += 64;
-        if (pz > 32) pz -= 64;
-        else if (pz < -32) pz += 64;
+        if (py < 0) py += 26;
+        if (px > 28) px -= 56;
+        else if (px < -28) px += 56;
+        if (pz > 28) pz -= 56;
+        else if (pz < -28) pz += 56;
 
         arr[i * 3] = px;
         arr[i * 3 + 1] = py;

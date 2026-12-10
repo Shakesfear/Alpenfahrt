@@ -35,6 +35,10 @@ export interface TerrainShaderUniforms {
   uOriginElevationM: { value: number };
   uSnowlineM: { value: number };
   uWetness: { value: number };
+  uCloudTime: { value: number };
+  uCloudCover: { value: number };
+  uCloudSunDir: { value: THREE.Vector3 };
+  uCloudDaylight: { value: number };
 }
 
 const CORE_ZOOM = 14; // ~850 m x 1.2 km ultra-sharp swissALTI3D corridor tiles (~5-8m vertices!)
@@ -67,6 +71,10 @@ function applyAlpineTerrainShader(
     shader.uniforms['uOriginElevationM'] = uniforms.uOriginElevationM;
     shader.uniforms['uSnowlineM'] = uniforms.uSnowlineM;
     shader.uniforms['uWetness'] = uniforms.uWetness;
+    shader.uniforms['uCloudTime'] = uniforms.uCloudTime;
+    shader.uniforms['uCloudCover'] = uniforms.uCloudCover;
+    shader.uniforms['uCloudSunDir'] = uniforms.uCloudSunDir;
+    shader.uniforms['uCloudDaylight'] = uniforms.uCloudDaylight;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -89,6 +97,10 @@ function applyAlpineTerrainShader(
         uniform float uOriginElevationM;
         uniform float uSnowlineM;
         uniform float uWetness;
+        uniform float uCloudTime;
+        uniform float uCloudCover;
+        uniform vec3 uCloudSunDir;
+        uniform float uCloudDaylight;
         varying vec3 vTerrWorldPos;
         varying vec3 vTerrWorldNormal;
 
@@ -156,7 +168,18 @@ function applyAlpineTerrainShader(
         diffuseColor.rgb = mix(diffuseColor.rgb, alpineSnow, snowMask * 0.92);
 
         // 4. Wet ground darkening in rain
-        diffuseColor.rgb *= mix(1.0, 0.76, uWetness * (1.0 - snowMask));`,
+        diffuseColor.rgb *= mix(1.0, 0.76, uWetness * (1.0 - snowMask));
+
+        // 5. Sweeping volumetric cloud shadows projected from alpine cumulus layer onto mountainsides
+        if (uCloudDaylight > 0.1 && uCloudCover > 0.08 && uCloudSunDir.y > 0.08) {
+          float cloudAlt = max(600.0, 2900.0 - absEle);
+          vec2 projXZ = vTerrWorldPos.xz + (uCloudSunDir.xz / max(0.22, uCloudSunDir.y)) * cloudAlt;
+          vec2 cUv = projXZ * 0.00042 + vec2(uCloudTime * 0.008, uCloudTime * 0.004);
+          float cDens = terrFbm(cUv);
+          float cThresh = 1.0 - clamp(0.18 + uCloudCover * 0.72, 0.12, 0.92);
+          float cShadow = smoothstep(cThresh - 0.08, cThresh + 0.18, cDens) * smoothstep(0.08, 0.35, uCloudCover) * (1.0 - uCloudCover * 0.55);
+          diffuseColor.rgb *= mix(1.0, 0.54, cShadow * uCloudDaylight);
+        }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -181,6 +204,10 @@ export class TerrainSystem {
     uOriginElevationM: { value: 1500 },
     uSnowlineM: { value: 2650 },
     uWetness: { value: 0 },
+    uCloudTime: { value: 0 },
+    uCloudCover: { value: 0.25 },
+    uCloudSunDir: { value: new THREE.Vector3(0.5, 0.7, -0.4).normalize() },
+    uCloudDaylight: { value: 1.0 },
   };
 
   private tileUrlTemplate: string | null = null;
@@ -219,10 +246,18 @@ export class TerrainSystem {
     originElevationM: number,
     freezingLevelM: number,
     wetness: number,
+    cloudTime = 0,
+    cloudCover = 0.25,
+    sunDir?: THREE.Vector3,
+    daylight = 1.0,
   ): void {
     this.uniforms.uOriginElevationM.value = originElevationM;
     this.uniforms.uSnowlineM.value = freezingLevelM + 120;
     this.uniforms.uWetness.value = Math.max(0, Math.min(1, wetness));
+    this.uniforms.uCloudTime.value = cloudTime;
+    this.uniforms.uCloudCover.value = cloudCover;
+    if (sunDir) this.uniforms.uCloudSunDir.value.copy(sunDir);
+    this.uniforms.uCloudDaylight.value = daylight;
   }
 
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {

@@ -189,6 +189,9 @@ export class RoadCorridor {
 
     // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards
     this.buildClimbSigns(route, centers, rights, forwards);
+
+    // 8. Swiss High-Alpine Snow Poles (Schneestangen >1750m) & Meadow Pasture Fences (Holzzaun)
+    this.buildAlpineSnowPolesAndFences(stations, centers, rights, forwards);
   }
 
   private buildCrownedSurfaceMesh(
@@ -777,6 +780,129 @@ export class RoadCorridor {
       }
 
       this.group.add(signGroup);
+    }
+  }
+
+  /**
+   * Places authentic Swiss high-alpine pass snow poles (orange/black striped Schneestangen > 1750 m)
+   * and weathered timber alpine pasture fences (Holzzaun) along valley meadows.
+   */
+  private buildAlpineSnowPolesAndFences(
+    stations: RoutePackage['stations'],
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    forwards: THREE.Vector3[],
+  ): void {
+    const snowPoleMatrices: THREE.Matrix4[] = [];
+    const snowTipMatrices: THREE.Matrix4[] = [];
+    const fencePostMatrices: THREE.Matrix4[] = [];
+    const fenceRailMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+
+    let lastPoleDist = -100;
+    for (let i = 0; i < stations.length - 1; i++) {
+      const s = stations[i]!;
+      if (s.structure === 'tunnel' || s.structure === 'bridge' || s.structure === 'gallery') {
+        continue;
+      }
+
+      const c = centers[i]!;
+      const r = rights[i]!;
+      const f = forwards[i]!;
+      const yaw = Math.atan2(f.x, f.z);
+
+      // Iconic tall 3.2m orange-and-black snow poles on Swiss passes above 1750 m
+      if (s.elevationM >= 1750 && s.distanceM - lastPoleDist >= 48) {
+        lastPoleDist = s.distanceM;
+        const offset = s.roadWidthM * 0.5 + 0.95;
+        for (const side of [-1, 1]) {
+          const px = c.x + r.x * offset * side;
+          const pz = c.z + r.z * offset * side;
+
+          dummy.position.set(px, c.y + 1.55, pz);
+          dummy.rotation.set(0, yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          snowPoleMatrices.push(dummy.matrix.clone());
+
+          dummy.position.set(px, c.y + 2.85, pz);
+          dummy.updateMatrix();
+          snowTipMatrices.push(dummy.matrix.clone());
+        }
+      }
+
+      // Weathered Swiss timber pasture fence along select lower meadow stretches (<1720 m)
+      if (s.elevationM < 1720 && s.surface === 'asphalt' && Math.floor(s.distanceM / 180) % 3 === 1) {
+        const nextC = centers[i + 1]!;
+        const segLen = Math.max(1, c.distanceTo(nextC));
+        const pitch = -Math.asin(THREE.MathUtils.clamp(f.y, -0.35, 0.35));
+        const side = Math.floor(s.distanceM / 180) % 2 === 0 ? 1 : -1;
+        const fOff = s.roadWidthM * 0.5 + 3.2;
+        const fx = c.x + r.x * fOff * side;
+        const fz = c.z + r.z * fOff * side;
+        const fy = c.y - 0.32;
+
+        dummy.position.set(fx, fy + 0.55, fz);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        fencePostMatrices.push(dummy.matrix.clone());
+
+        // Twin horizontal wooden pasture rails
+        for (const railY of [0.45, 0.88]) {
+          dummy.position.set(
+            fx + f.x * segLen * 0.5,
+            fy + railY + f.y * segLen * 0.5,
+            fz + f.z * segLen * 0.5,
+          );
+          dummy.rotation.order = 'YXZ';
+          dummy.rotation.set(pitch, yaw, 0);
+          dummy.scale.set(1, 1, segLen + 0.1);
+          dummy.updateMatrix();
+          fenceRailMatrices.push(dummy.matrix.clone());
+        }
+      }
+    }
+
+    if (snowPoleMatrices.length > 0) {
+      const poleGeom = new THREE.CylinderGeometry(0.032, 0.036, 3.1, 6);
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.55 });
+      const poleInst = new THREE.InstancedMesh(poleGeom, poleMat, snowPoleMatrices.length);
+
+      const tipGeom = new THREE.CylinderGeometry(0.038, 0.038, 0.52, 6);
+      const tipMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.65 });
+      const tipInst = new THREE.InstancedMesh(tipGeom, tipMat, snowTipMatrices.length);
+
+      for (let i = 0; i < snowPoleMatrices.length; i++) {
+        poleInst.setMatrixAt(i, snowPoleMatrices[i]!);
+        tipInst.setMatrixAt(i, snowTipMatrices[i]!);
+      }
+      poleInst.instanceMatrix.needsUpdate = true;
+      tipInst.instanceMatrix.needsUpdate = true;
+      poleInst.castShadow = true;
+      this.disposables.push(poleGeom, poleMat, tipGeom, tipMat);
+      this.group.add(poleInst, tipInst);
+    }
+
+    if (fencePostMatrices.length > 0) {
+      const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b533b, roughness: 0.94 });
+      const postGeom = new THREE.CylinderGeometry(0.055, 0.065, 1.15, 6);
+      const postInst = new THREE.InstancedMesh(postGeom, woodMat, fencePostMatrices.length);
+
+      const railGeom = new THREE.BoxGeometry(0.05, 0.09, 1.0);
+      const railInst = new THREE.InstancedMesh(railGeom, woodMat, fenceRailMatrices.length);
+
+      for (let i = 0; i < fencePostMatrices.length; i++) {
+        postInst.setMatrixAt(i, fencePostMatrices[i]!);
+      }
+      for (let i = 0; i < fenceRailMatrices.length; i++) {
+        railInst.setMatrixAt(i, fenceRailMatrices[i]!);
+      }
+      postInst.instanceMatrix.needsUpdate = true;
+      railInst.instanceMatrix.needsUpdate = true;
+      postInst.castShadow = true;
+      this.disposables.push(woodMat, postGeom, railGeom);
+      this.group.add(postInst, railInst);
     }
   }
 
