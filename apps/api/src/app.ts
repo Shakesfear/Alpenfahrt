@@ -4,6 +4,7 @@ import { savitzkyGolaySmooth } from '@swiss-cycling/geo';
 import { z } from 'zod';
 import { AppDatabase } from './db/database.js';
 import { seedBundledSwissRoutes } from './routes/bundledRoutes.js';
+import { OsmBuildingService } from './services/osmBuildingService.js';
 import { OverpassEnricher } from './services/overpassEnricher.js';
 import { RouteConditioner } from './services/routeConditioner.js';
 import {
@@ -51,6 +52,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const elevationOpts = options.fetchFn ? { fetchFn: options.fetchFn } : {};
   const elevationService = new SwisstopoElevationService(db, elevationOpts);
   const overpassEnricher = new OverpassEnricher(db, elevationOpts);
+  const osmBuildingService = new OsmBuildingService(db, elevationService, elevationOpts);
   const routeConditioner = new RouteConditioner(db, elevationService, overpassEnricher);
   const weatherService = new WeatherService(db, elevationOpts);
 
@@ -128,6 +130,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     }
 
     return { route };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/routes/:id/buildings', async (req, reply) => {
+    const route = db.getRoute(req.params.id);
+    if (!route) {
+      return reply.code(404).send({ error: 'Route not found' });
+    }
+    const result = await osmBuildingService.getBuildingsForRoute(route);
+    return result;
   });
 
   app.delete<{ Params: { id: string } }>('/api/routes/:id', async (req, reply) => {

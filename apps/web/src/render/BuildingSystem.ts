@@ -1,12 +1,87 @@
 import * as THREE from 'three';
 import { FloatingOrigin } from '@swiss-cycling/geo';
-import type { RoutePackage } from '@swiss-cycling/shared';
-
-type SwissHouseStyle = 'chalet' | 'village_stucco' | 'alpine_hospice';
+import type {
+  BuildingFootprint,
+  BuildingStyle,
+  RoutePackage,
+} from '@swiss-cycling/shared';
 
 interface FacadeTexturePair {
   map: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
+}
+
+interface MeshAccumulator {
+  positions: number[];
+  uvs: number[];
+  indices: number[];
+  vertexCount: number;
+}
+
+function createAccumulator(): MeshAccumulator {
+  return { positions: [], uvs: [], indices: [], vertexCount: 0 };
+}
+
+function pushQuad(
+  acc: MeshAccumulator,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+): void {
+  const base = acc.vertexCount;
+  acc.positions.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+  acc.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+  acc.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  acc.vertexCount += 4;
+}
+
+function pushTriangle(
+  acc: MeshAccumulator,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  au: number,
+  av: number,
+  bu: number,
+  bv: number,
+  cu: number,
+  cv: number,
+): void {
+  const base = acc.vertexCount;
+  acc.positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  acc.uvs.push(au, av, bu, bv, cu, cv);
+  acc.indices.push(base, base + 1, base + 2);
+  acc.vertexCount += 3;
+}
+
+function finalizeAccumulator(acc: MeshAccumulator): THREE.BufferGeometry | null {
+  if (acc.indices.length === 0) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(acc.positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uvs, 2));
+  geom.setIndex(acc.indices);
+  geom.computeVertexNormals();
+  geom.computeBoundingSphere();
+  return geom;
 }
 
 function hash1(n: number): number {
@@ -15,9 +90,10 @@ function hash1(n: number): number {
 }
 
 /**
- * Generates high-detail Swiss building facade textures (albedo + warm glowing night window emissive map).
+ * Generates repeatable tileable Swiss building facade textures (albedo + glowing night windows)
+ * across 6 authentic alpine architectural archetypes.
  */
-function createSwissFacadeTextures(style: SwissHouseStyle): FacadeTexturePair {
+function createSwissFacadeTextures(style: BuildingStyle): FacadeTexturePair {
   const w = 512;
   const h = 512;
   const canvas = document.createElement('canvas');
@@ -33,59 +109,34 @@ function createSwissFacadeTextures(style: SwissHouseStyle): FacadeTexturePair {
   emCtx.fillRect(0, 0, w, h);
 
   if (style === 'chalet') {
-    // Lower stone/plaster base (bottom 34%)
-    ctx.fillStyle = '#e5dfd2';
+    ctx.fillStyle = '#e6dfd1';
     ctx.fillRect(0, h * 0.66, w, h * 0.34);
-    // Subtle plaster texture
-    for (let i = 0; i < 600; i++) {
-      const rx = hash1(i * 3.1) * w;
-      const ry = h * 0.66 + hash1(i * 7.3) * h * 0.34;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.04)';
-      ctx.fillRect(rx, ry, 6, 6);
-    }
-
-    // Upper weathered dark Swiss larch timber planks (top 66%)
     ctx.fillStyle = '#5c3c24';
     ctx.fillRect(0, 0, w, h * 0.66);
-    const plankCount = 26;
-    const plankH = (h * 0.66) / plankCount;
-    for (let p = 0; p < plankCount; p++) {
-      const y = p * plankH;
+    const planks = 26;
+    const ph = (h * 0.66) / planks;
+    for (let p = 0; p < planks; p++) {
+      const y = p * ph;
       const shade = Math.round((hash1(p * 13.7) - 0.5) * 24);
       ctx.fillStyle = `rgb(${92 + shade}, ${60 + Math.round(shade * 0.7)}, ${36 + Math.round(shade * 0.5)})`;
-      ctx.fillRect(0, y, w, plankH - 1.5);
+      ctx.fillRect(0, y, w, ph - 1.5);
       ctx.fillStyle = '#2d1c10';
-      ctx.fillRect(0, y + plankH - 1.5, w, 1.5);
+      ctx.fillRect(0, y + ph - 1.5, w, 1.5);
     }
-    // Corner log/timber framing posts
-    ctx.fillStyle = '#3f2817';
-    ctx.fillRect(0, 0, 18, h * 0.66);
-    ctx.fillRect(w - 18, 0, 18, h * 0.66);
-    // Horizontal timber stringer beam separating stone base & timber upper
     ctx.fillStyle = '#362113';
     ctx.fillRect(0, h * 0.64, w, 14);
   } else if (style === 'village_stucco') {
-    // Classic warm Swiss cream/ochre stucco plaster
     ctx.fillStyle = '#ece4d4';
     ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 1200; i++) {
+    for (let i = 0; i < 1000; i++) {
       const rx = hash1(i * 5.7) * w;
       const ry = hash1(i * 11.3) * h;
       ctx.fillStyle = i % 2 === 0 ? 'rgba(90,75,55,0.04)' : 'rgba(255,255,255,0.05)';
       ctx.fillRect(rx, ry, 8, 8);
     }
-    // Stone plinth strip at bottom
     ctx.fillStyle = '#8b8a84';
-    ctx.fillRect(0, h - 42, w, 42);
-    // Decorative Swiss corner quoins
-    ctx.fillStyle = '#d5ccb8';
-    for (let q = 0; q < 10; q++) {
-      const y = q * 48;
-      ctx.fillRect(0, y, q % 2 === 0 ? 22 : 14, 44);
-      ctx.fillRect(w - (q % 2 === 0 ? 22 : 14), y, q % 2 === 0 ? 22 : 14, 44);
-    }
-  } else {
-    // High-altitude Ticino/Gotthard stone hospice masonry
+    ctx.fillRect(0, h - 38, w, 38);
+  } else if (style === 'alpine_hospice') {
     ctx.fillStyle = '#75746e';
     ctx.fillRect(0, 0, w, h);
     const rows = 14;
@@ -100,127 +151,167 @@ function createSwissFacadeTextures(style: SwissHouseStyle): FacadeTexturePair {
         ctx.fillRect(c * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
       }
     }
+  } else if (style === 'barn') {
+    // Weathered sun-darkened Swiss wooden alpine barn (Stall / Maiensäss)
+    ctx.fillStyle = '#473322';
+    ctx.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 24) {
+      const shade = Math.round((hash1(x * 7.1) - 0.5) * 26);
+      ctx.fillStyle = `rgb(${74 + shade}, ${54 + Math.round(shade * 0.8)}, ${38 + Math.round(shade * 0.6)})`;
+      ctx.fillRect(x, 0, 22, h);
+      ctx.fillStyle = '#23170d';
+      ctx.fillRect(x + 22, 0, 2, h);
+    }
+    // Stone lower barn base
+    ctx.fillStyle = '#797772';
+    ctx.fillRect(0, h * 0.72, w, h * 0.28);
+    // Large timber barn door
+    ctx.fillStyle = '#382516';
+    ctx.fillRect(w * 0.34, h * 0.52, w * 0.32, h * 0.48);
+  } else if (style === 'church') {
+    // Crisp whitewashed Swiss alpine parish church walls
+    ctx.fillStyle = '#f4f2ec';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#9b9a94';
+    ctx.fillRect(0, h - 46, w, 46);
+    // Tall arched lancet church windows
+    for (const cx of [w * 0.25, w * 0.5, w * 0.75]) {
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.arc(cx, h * 0.34, 24, Math.PI, 0);
+      ctx.lineTo(cx + 24, h * 0.66);
+      ctx.lineTo(cx - 24, h * 0.66);
+      ctx.closePath();
+      ctx.fill();
+
+      emCtx.fillStyle = '#ffd28a';
+      emCtx.beginPath();
+      emCtx.arc(cx, h * 0.34, 20, Math.PI, 0);
+      emCtx.lineTo(cx + 20, h * 0.64);
+      emCtx.lineTo(cx - 20, h * 0.64);
+      emCtx.closePath();
+      emCtx.fill();
+    }
+  } else {
+    // Modern Swiss concrete & glass facade
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(0, 0, w, h);
+    for (let r = 0; r < 3; r++) {
+      const y = 38 + r * 155;
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(24, y, w - 48, 92);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(0, y + 106, w, 10);
+      if (r < 2) {
+        emCtx.fillStyle = '#ffe2a8';
+        emCtx.fillRect(36, y + 8, w * 0.42, 76);
+      }
+    }
   }
 
-  // Draw Swiss shuttered windows (2 rows x 3 columns) + glowing interior map
-  const shutterColor =
-    style === 'chalet' ? '#1e4d32' : style === 'village_stucco' ? '#7f1d1d' : '#334155';
-  const rowsY = [0.22, 0.52, 0.78];
-  const colsX = [0.2, 0.5, 0.8];
+  // Draw Swiss shuttered windows for residential / chalet / hospice archetypes
+  if (style === 'chalet' || style === 'village_stucco' || style === 'alpine_hospice') {
+    const shutterColor =
+      style === 'chalet' ? '#1e4d32' : style === 'village_stucco' ? '#7f1d1d' : '#334155';
+    const rowsY = [0.22, 0.52, 0.79];
+    const colsX = [0.2, 0.5, 0.8];
 
-  for (let r = 0; r < rowsY.length; r++) {
-    for (let c = 0; c < colsX.length; c++) {
-      const cx = colsX[c]! * w;
-      const cy = rowsY[r]! * h;
-      const winW = 58;
-      const winH = 74;
-      const x0 = cx - winW / 2;
-      const y0 = cy - winH / 2;
+    for (let r = 0; r < rowsY.length; r++) {
+      for (let c = 0; c < colsX.length; c++) {
+        const cx = colsX[c]! * w;
+        const cy = rowsY[r]! * h;
+        const winW = 54;
+        const winH = 72;
+        const x0 = cx - winW / 2;
+        const y0 = cy - winH / 2;
 
-      // Ground floor middle becomes an arched Swiss timber front door
-      if (r === 2 && c === 1) {
-        ctx.fillStyle = '#472d1b';
-        ctx.fillRect(x0 - 4, y0 - 4, winW + 8, h - y0 + 4);
-        ctx.strokeStyle = '#d4c9b8';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(x0 - 4, y0 - 4, winW + 8, h - y0 + 8);
-        continue;
-      }
+        ctx.fillStyle = shutterColor;
+        ctx.fillRect(x0 - 20, y0, 18, winH);
+        ctx.fillRect(x0 + winW + 2, y0, 18, winH);
 
-      // Wooden shutters left & right
-      ctx.fillStyle = shutterColor;
-      ctx.fillRect(x0 - 24, y0, 22, winH);
-      ctx.fillRect(x0 + winW + 2, y0, 22, winH);
-      // Shutter louver lines
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      for (let ly = y0 + 6; ly < y0 + winH - 4; ly += 8) {
-        ctx.fillRect(x0 - 22, ly, 18, 2);
-        ctx.fillRect(x0 + winW + 4, ly, 18, 2);
-      }
+        ctx.fillStyle = '#f3f1ec';
+        ctx.fillRect(x0 - 3, y0 - 3, winW + 6, winH + 6);
 
-      // White Swiss window surround trim
-      ctx.fillStyle = '#f3f1ec';
-      ctx.fillRect(x0 - 3, y0 - 3, winW + 6, winH + 6);
+        const isLit = hash1(r * 19 + c * 37 + style.length * 7) > 0.42;
+        ctx.fillStyle = isLit ? '#374250' : '#1f2937';
+        ctx.fillRect(x0 + 3, y0 + 3, winW - 6, winH - 6);
 
-      // Dark reflective glass with subtle warm interior gradient
-      const isLit = hash1(r * 19 + c * 37 + (style === 'chalet' ? 1 : 5)) > 0.38;
-      const glassGrad = ctx.createLinearGradient(x0, y0, x0, y0 + winH);
-      if (isLit) {
-        glassGrad.addColorStop(0, '#2c3846');
-        glassGrad.addColorStop(1, '#4c4637');
-      } else {
-        glassGrad.addColorStop(0, '#1d2733');
-        glassGrad.addColorStop(1, '#2f3d4d');
-      }
-      ctx.fillStyle = glassGrad;
-      ctx.fillRect(x0 + 3, y0 + 3, winW - 6, winH - 6);
+        ctx.fillStyle = '#f3f1ec';
+        ctx.fillRect(cx - 2, y0, 4, winH);
+        ctx.fillRect(x0, cy - 2, winW, 4);
 
-      // Window muntins (classic Swiss crossbars)
-      ctx.fillStyle = '#f3f1ec';
-      ctx.fillRect(cx - 2, y0, 4, winH);
-      ctx.fillRect(x0, cy - 2, winW, 4);
-
-      // Geranium flowerbox on chalet windows
-      if (style === 'chalet' && r < 2) {
-        ctx.fillStyle = '#4a2e1a';
-        ctx.fillRect(x0 - 4, y0 + winH + 2, winW + 8, 12);
-        ctx.fillStyle = '#1f5e2c';
-        ctx.fillRect(x0 - 2, y0 + winH - 4, winW + 4, 8);
-        ctx.fillStyle = '#dc2626';
-        for (let fx = x0 + 4; fx < x0 + winW - 4; fx += 11) {
-          ctx.beginPath();
-          ctx.arc(fx, y0 + winH - 3, 3.8, 0, Math.PI * 2);
-          ctx.fill();
+        if (style === 'chalet' && r < 2) {
+          ctx.fillStyle = '#4a2e1a';
+          ctx.fillRect(x0 - 4, y0 + winH + 2, winW + 8, 11);
+          ctx.fillStyle = '#dc2626';
+          for (let fx = x0 + 4; fx < x0 + winW - 4; fx += 11) {
+            ctx.beginPath();
+            ctx.arc(fx, y0 + winH - 2, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
-      }
 
-      // Warm cozy interior light in emissive map
-      if (isLit) {
-        emCtx.fillStyle = '#ffbe6b';
-        emCtx.fillRect(x0 + 5, y0 + 5, winW - 10, winH - 10);
-        emCtx.fillStyle = '#000000';
-        emCtx.fillRect(cx - 2, y0, 4, winH);
-        emCtx.fillRect(x0, cy - 2, winW, 4);
+        if (isLit) {
+          emCtx.fillStyle = '#ffbe6b';
+          emCtx.fillRect(x0 + 5, y0 + 5, winW - 10, winH - 10);
+          emCtx.fillStyle = '#000000';
+          emCtx.fillRect(cx - 2, y0, 4, winH);
+          emCtx.fillRect(x0, cy - 2, winW, 4);
+        }
       }
     }
   }
 
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
   map.anisotropy = 8;
+
   const emissiveMap = new THREE.CanvasTexture(emCanvas);
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.RepeatWrapping;
   return { map, emissiveMap };
 }
 
-function createRoofTexture(kind: 'slate' | 'terracotta'): THREE.CanvasTexture {
+function createRoofTexture(kind: 'slate' | 'terracotta' | 'metal'): THREE.CanvasTexture {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = kind === 'slate' ? '#363b42' : '#8f3f2b';
-  ctx.fillRect(0, 0, size, size);
-
-  const rows = 16;
-  const cols = 12;
-  const rh = size / rows;
-  const cw = size / cols;
-
-  for (let r = 0; r < rows; r++) {
-    const off = (r % 2) * (cw * 0.5);
-    for (let c = -1; c <= cols; c++) {
-      const v = (hash1(r * 29 + c * 13) - 0.5) * 26;
-      if (kind === 'slate') {
-        const s = Math.round(62 + v);
-        ctx.fillStyle = `rgb(${s},${s + 3},${s + 7})`;
-      } else {
-        ctx.fillStyle = `rgb(${Math.round(154 + v)},${Math.round(69 + v * 0.5)},${Math.round(46 + v * 0.4)})`;
+  if (kind === 'metal') {
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(0, 0, size, size);
+    for (let x = 0; x < size; x += 20) {
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(x, 0, 3, size);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(x + 3, 0, 2, size);
+    }
+  } else {
+    ctx.fillStyle = kind === 'slate' ? '#363b42' : '#8f3f2b';
+    ctx.fillRect(0, 0, size, size);
+    const rows = 16;
+    const cols = 12;
+    const rh = size / rows;
+    const cw = size / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (cw * 0.5);
+      for (let c = -1; c <= cols; c++) {
+        const v = (hash1(r * 29 + c * 13) - 0.5) * 26;
+        if (kind === 'slate') {
+          const s = Math.round(62 + v);
+          ctx.fillStyle = `rgb(${s},${s + 3},${s + 7})`;
+        } else {
+          ctx.fillStyle = `rgb(${Math.round(154 + v)},${Math.round(69 + v * 0.5)},${Math.round(46 + v * 0.4)})`;
+        }
+        ctx.fillRect(c * cw + off + 1, r * rh + 1, cw - 2, rh - 2);
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fillRect(c * cw + off, r * rh + rh - 2, cw, 2);
       }
-      ctx.fillRect(c * cw + off + 1, r * rh + 1, cw - 2, rh - 2);
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.fillRect(c * cw + off, r * rh + rh - 2, cw, 2);
     }
   }
 
@@ -228,45 +319,34 @@ function createRoofTexture(kind: 'slate' | 'terracotta'): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 2);
   tex.anisotropy = 8;
   return tex;
 }
 
 /**
- * Builds a pitched-roof geometry (triangular gable prism with wide Swiss eave overhang).
- */
-function createGabledRoofGeometry(width: number, depth: number, ridgeH: number): THREE.BufferGeometry {
-  const hw = width * 0.5;
-  const hd = depth * 0.5;
-  const shape = new THREE.Shape();
-  shape.moveTo(-hw, 0);
-  shape.lineTo(hw, 0);
-  shape.lineTo(0, ridgeH);
-  shape.closePath();
-
-  const extrude = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: false,
-  });
-  extrude.translate(0, 0, -hd);
-  extrude.computeVertexNormals();
-  return extrude;
-}
-
-/**
- * Realistic Swiss Village & Alpine Chalet Architecture System:
- * Populates valley villages, mid-climb hamlets, and pass-summit hospices with
- * pitched-roof timber chalets, stucco village houses, stone foundations (grounded into slopes),
- * balconies, chimneys, and warm glowing dusk/night windows.
+ * Real-World OpenStreetMap + Swiss Procedural Architecture Renderer:
+ * - Renders exact real OSM building polygons (snapped to swissALTI3D ground elevation)
+ *   batched into <10 total draw calls (merged by architectural style & roof material).
+ * - Extrudes deep 7.5m stone foundations into sloping Swiss hillsides so houses never float.
+ * - Generates true overhanging pitched gabled roofs aligned to each rectangular building's
+ *   long ridge axis, sloped pyramidal roofs on irregular/church footprints, and flat roofs on modern halls.
  */
 export class BuildingSystem {
   public readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
-  private readonly facadeMaterials: THREE.MeshStandardMaterial[] = [];
+  private readonly facadeMaterials = new Map<BuildingStyle, THREE.MeshStandardMaterial>();
+  private readonly roofMaterials = new Map<'slate' | 'terracotta' | 'metal', THREE.MeshStandardMaterial>();
+  private plinthMaterial: THREE.MeshStandardMaterial | null = null;
+
+  private loadedCount = 0;
+  private sourceKind: 'osm' | 'procedural' | 'none' = 'none';
 
   constructor() {
     this.group.name = 'SwissBuildingsGroup';
+  }
+
+  public getStats(): { count: number; source: 'osm' | 'procedural' | 'none' } {
+    return { count: this.loadedCount, source: this.sourceKind };
   }
 
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {
@@ -275,7 +355,6 @@ export class BuildingSystem {
     this.group.position.z += delta.z;
   }
 
-  /** Smoothly brighten warm cozy window lights as twilight, night, or fog falls */
   public updateLighting(timeOfDayHours: number, fogDensity: number): void {
     const isEvening = timeOfDayHours > 18.2 || timeOfDayHours < 6.8;
     const duskStrength = isEvening
@@ -283,280 +362,459 @@ export class BuildingSystem {
         ? Math.min(1, (timeOfDayHours - 18.2) / 1.4)
         : Math.min(1, (6.8 - timeOfDayHours) / 1.4)
       : 0;
-    const glow = Math.max(duskStrength * 1.9, fogDensity * 0.75);
-    for (const mat of this.facadeMaterials) {
+    const glow = Math.max(duskStrength * 1.95, fogDensity * 0.72);
+    for (const mat of this.facadeMaterials.values()) {
       mat.emissiveIntensity = glow;
     }
   }
 
-  public buildForRoute(route: RoutePackage, origin: FloatingOrigin): void {
-    this.clear();
-    this.group.position.set(0, 0, 0);
+  private ensureMaterials(): void {
+    if (this.facadeMaterials.size > 0) return;
 
-    const stations = route.stations;
-    if (stations.length < 4) return;
-
-    const chaletTex = createSwissFacadeTextures('chalet');
-    const stuccoTex = createSwissFacadeTextures('village_stucco');
-    const hospiceTex = createSwissFacadeTextures('alpine_hospice');
-    const slateTex = createRoofTexture('slate');
-    const terraTex = createRoofTexture('terracotta');
-
-    this.disposables.push(
-      chaletTex.map,
-      chaletTex.emissiveMap,
-      stuccoTex.map,
-      stuccoTex.emissiveMap,
-      hospiceTex.map,
-      hospiceTex.emissiveMap,
-      slateTex,
-      terraTex,
-    );
-
-    const makeFacadeMat = (pair: FacadeTexturePair, rough: number) => {
-      const m = new THREE.MeshStandardMaterial({
+    const styles: BuildingStyle[] = [
+      'chalet',
+      'village_stucco',
+      'alpine_hospice',
+      'barn',
+      'church',
+      'modern',
+    ];
+    for (const style of styles) {
+      const pair = createSwissFacadeTextures(style);
+      const mat = new THREE.MeshStandardMaterial({
         map: pair.map,
         emissive: new THREE.Color(0xffb55a),
         emissiveMap: pair.emissiveMap,
         emissiveIntensity: 0.15,
-        roughness: rough,
-        metalness: 0.02,
+        roughness: style === 'modern' ? 0.65 : 0.86,
+        metalness: style === 'modern' ? 0.12 : 0.02,
       });
-      this.facadeMaterials.push(m);
-      this.disposables.push(m);
-      return m;
-    };
-
-    const chaletMat = makeFacadeMat(chaletTex, 0.84);
-    const stuccoMat = makeFacadeMat(stuccoTex, 0.88);
-    const hospiceMat = makeFacadeMat(hospiceTex, 0.92);
-
-    const slateRoofMat = new THREE.MeshStandardMaterial({
-      map: slateTex,
-      roughness: 0.78,
-      metalness: 0.06,
-    });
-    const terraRoofMat = new THREE.MeshStandardMaterial({
-      map: terraTex,
-      roughness: 0.82,
-      metalness: 0.02,
-    });
-    const plinthMat = new THREE.MeshStandardMaterial({
-      color: 0x6b6a66,
-      roughness: 0.95,
-    });
-    const timberMat = new THREE.MeshStandardMaterial({
-      color: 0x4b2f1c,
-      roughness: 0.88,
-    });
-    this.disposables.push(slateRoofMat, terraRoofMat, plinthMat, timberMat);
-
-    // Shared normalized unit geometries for instanced batching (keeps draw calls tiny!)
-    const bodyGeom = new THREE.BoxGeometry(1, 1, 1);
-    const plinthGeom = new THREE.BoxGeometry(1.03, 1, 1.03);
-    const roofGeom = createGabledRoofGeometry(1.22, 1.18, 0.42);
-    const balconyGeom = new THREE.BoxGeometry(0.9, 0.12, 0.18);
-    const chimneyGeom = new THREE.BoxGeometry(0.09, 0.35, 0.09);
-    this.disposables.push(bodyGeom, plinthGeom, roofGeom, balconyGeom, chimneyGeom);
-
-    interface HousePlacement {
-      style: SwissHouseStyle;
-      x: number;
-      y: number;
-      z: number;
-      yaw: number;
-      width: number;
-      height: number;
-      depth: number;
+      this.facadeMaterials.set(style, mat);
+      this.disposables.push(pair.map, pair.emissiveMap, mat);
     }
 
-    const placements: HousePlacement[] = [];
-    const localScratch = { x: 0, y: 0, z: 0 };
-    const prevScratch = { x: 0, y: 0, z: 0 };
-    const totalDist = Math.max(1, route.totalDistanceM);
+    for (const kind of ['slate', 'terracotta', 'metal'] as const) {
+      const tex = createRoofTexture(kind);
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: kind === 'metal' ? 0.48 : 0.8,
+        metalness: kind === 'metal' ? 0.45 : 0.04,
+        side: THREE.DoubleSide,
+      });
+      this.roofMaterials.set(kind, mat);
+      this.disposables.push(tex, mat);
+    }
 
-    // Identify authentic Swiss village zones (start town, mid-valley hamlet, pass summit hospice)
+    this.plinthMaterial = new THREE.MeshStandardMaterial({
+      color: 0x676661,
+      roughness: 0.95,
+      metalness: 0.0,
+    });
+    this.disposables.push(this.plinthMaterial);
+  }
+
+  /**
+   * Build merged high-performance 3D meshes from real OpenStreetMap building footprints.
+   */
+  public buildFromOsmFootprints(
+    buildings: readonly BuildingFootprint[],
+    origin: FloatingOrigin,
+  ): void {
+    this.clearMeshesOnly();
+    this.ensureMaterials();
+    this.group.position.set(0, 0, 0);
+
+    if (buildings.length === 0) {
+      this.loadedCount = 0;
+      this.sourceKind = 'none';
+      return;
+    }
+
+    const wallAccs: Record<BuildingStyle, MeshAccumulator> = {
+      chalet: createAccumulator(),
+      village_stucco: createAccumulator(),
+      alpine_hospice: createAccumulator(),
+      barn: createAccumulator(),
+      church: createAccumulator(),
+      modern: createAccumulator(),
+    };
+    const roofAccs: Record<'slate' | 'terracotta' | 'metal', MeshAccumulator> = {
+      slate: createAccumulator(),
+      terracotta: createAccumulator(),
+      metal: createAccumulator(),
+    };
+    const plinthAcc = createAccumulator();
+
+    const localScratch = { x: 0, y: 0, z: 0 };
+
+    for (const b of buildings) {
+      const wallAcc = wallAccs[b.style];
+      const roofAcc = roofAccs[b.roofMaterial];
+
+      // Convert real OSM LV95 footprint vertices into FloatingOrigin local (x, z)
+      origin.lv95ToLocal(b.centroidLV95, localScratch);
+      const groundY = localScratch.y;
+      const topY = groundY + b.heightM;
+      const plinthBottomY = groundY - 7.5;
+
+      const pts: Array<[number, number]> = [];
+      let cx = 0;
+      let cz = 0;
+      for (const [east, north] of b.footprintLV95) {
+        origin.lv95ToLocal({ east, north, elevation: b.centroidLV95.elevation }, localScratch);
+        pts.push([localScratch.x, localScratch.z]);
+        cx += localScratch.x;
+        cz += localScratch.z;
+      }
+      cx /= pts.length;
+      cz /= pts.length;
+
+      // In Three.js (x = East, z = -North), LV95 CCW becomes CW when viewed from +Y.
+      // Check signed area in (x, z) so wall outward normals always face exterior!
+      let areaXZ = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const [x0, z0] = pts[i]!;
+        const [x1, z1] = pts[(i + 1) % pts.length]!;
+        areaXZ += x0 * z1 - x1 * z0;
+      }
+      // Make clockwise in (x, z) so edge (p0 -> p1) with +Y up gives outward normal via right-hand rule
+      if (areaXZ > 0) pts.reverse();
+
+      // 1. Extrude Walls & Deep Slope-Grounding Stone Plinth along exact OSM polygon edges
+      let perimU = 0;
+      const vRepeat = Math.max(1, Math.round(b.heightM / 7.5));
+      for (let i = 0; i < pts.length; i++) {
+        const [x0, z0] = pts[i]!;
+        const [x1, z1] = pts[(i + 1) % pts.length]!;
+        const edgeLen = Math.hypot(x1 - x0, z1 - z0);
+        if (edgeLen < 0.2) continue;
+
+        const nextU = perimU + edgeLen / 9.0;
+        // Main facade wall
+        pushQuad(
+          wallAcc,
+          x0, groundY, z0,
+          x1, groundY, z1,
+          x1, topY, z1,
+          x0, topY, z0,
+          perimU, 0,
+          nextU, vRepeat,
+        );
+        // Deep foundation stone plinth (extends 7.5m down into alpine hillside)
+        pushQuad(
+          plinthAcc,
+          x0, plinthBottomY, z0,
+          x1, plinthBottomY, z1,
+          x1, groundY + 0.25, z1,
+          x0, groundY + 0.25, z0,
+          0, 0,
+          1, 1,
+        );
+        perimU = nextU;
+      }
+
+      // 2. Build Authentic Real-Footprint 3D Roof
+      if (b.roofShape === 'flat') {
+        this.appendFlatRoof(roofAcc, pts, topY);
+      } else if (pts.length === 4 && (b.roofShape === 'gabled' || b.roofShape === 'hipped')) {
+        this.appendGabledQuadRoof(wallAcc, roofAcc, pts, topY, b.roofHeightM);
+      } else {
+        this.appendPitchedPolygonRoof(roofAcc, pts, cx, cz, topY, b.roofHeightM);
+      }
+    }
+
+    // Emit one merged Mesh per active architectural style & roof material (~8 draw calls total!)
+    for (const [style, acc] of Object.entries(wallAccs) as Array<[BuildingStyle, MeshAccumulator]>) {
+      const geom = finalizeAccumulator(acc);
+      if (!geom) continue;
+      this.disposables.push(geom);
+      const mesh = new THREE.Mesh(geom, this.facadeMaterials.get(style)!);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+
+    for (const [rm, acc] of Object.entries(roofAccs) as Array<
+      ['slate' | 'terracotta' | 'metal', MeshAccumulator]
+    >) {
+      const geom = finalizeAccumulator(acc);
+      if (!geom) continue;
+      this.disposables.push(geom);
+      const mesh = new THREE.Mesh(geom, this.roofMaterials.get(rm)!);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+
+    const plinthGeom = finalizeAccumulator(plinthAcc);
+    if (plinthGeom && this.plinthMaterial) {
+      this.disposables.push(plinthGeom);
+      const mesh = new THREE.Mesh(plinthGeom, this.plinthMaterial);
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+
+    this.loadedCount = buildings.length;
+    this.sourceKind = 'osm';
+  }
+
+  /**
+   * Builds a true overhanging gabled Swiss roof aligned cleanly to the longest edge (ridge axis)
+   * of a 4-vertex rectangular OSM building footprint, plus closed triangular gable walls!
+   */
+  private appendGabledQuadRoof(
+    wallAcc: MeshAccumulator,
+    roofAcc: MeshAccumulator,
+    pts: ReadonlyArray<[number, number]>,
+    topY: number,
+    roofH: number,
+  ): void {
+    const p0 = pts[0]!;
+    const p1 = pts[1]!;
+    const p2 = pts[2]!;
+    const p3 = pts[3]!;
+
+    const len01 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const len12 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+
+    // Orient so (a0->a1) and (b0->b1) are the two long eave sides, and (a0-b0) / (a1-b1) are gable ends
+    let a0: [number, number], a1: [number, number], b1: [number, number], b0: [number, number];
+    if (len01 >= len12) {
+      a0 = p0;
+      a1 = p1;
+      b1 = p2;
+      b0 = p3;
+    } else {
+      a0 = p1;
+      a1 = p2;
+      b1 = p3;
+      b0 = p0;
+    }
+
+    const ridge0x = (a0[0] + b0[0]) * 0.5;
+    const ridge0z = (a0[1] + b0[1]) * 0.5;
+    const ridge1x = (a1[0] + b1[0]) * 0.5;
+    const ridge1z = (a1[1] + b1[1]) * 0.5;
+    const ridgeY = topY + roofH;
+
+    // Closed triangular gable end walls matching facade material
+    pushTriangle(
+      wallAcc,
+      b0[0], topY, b0[1],
+      a0[0], topY, a0[1],
+      ridge0x, ridgeY, ridge0z,
+      0, 0.5, 1, 0.5, 0.5, 1,
+    );
+    pushTriangle(
+      wallAcc,
+      a1[0], topY, a1[1],
+      b1[0], topY, b1[1],
+      ridge1x, ridgeY, ridge1z,
+      0, 0.5, 1, 0.5, 0.5, 1,
+    );
+
+    // Expand roof eaves outward by 0.65m for authentic overhanging Swiss chalet eaves
+    const eaveOverhang = 0.65;
+    const ridgeDirX = ridge1x - ridge0x;
+    const ridgeDirZ = ridge1z - ridge0z;
+    const ridgeLen = Math.hypot(ridgeDirX, ridgeDirZ) || 1;
+    const rux = ridgeDirX / ridgeLen;
+    const ruz = ridgeDirZ / ridgeLen;
+
+    const expandPt = (px: number, pz: number, rx: number, rz: number, endSign: number): [number, number] => {
+      const outX = px - rx;
+      const outZ = pz - rz;
+      const outL = Math.hypot(outX, outZ) || 1;
+      return [
+        px + (outX / outL) * eaveOverhang + rux * eaveOverhang * endSign,
+        pz + (outZ / outL) * eaveOverhang + ruz * eaveOverhang * endSign,
+      ];
+    };
+
+    const ea0 = expandPt(a0[0], a0[1], ridge0x, ridge0z, -1);
+    const ea1 = expandPt(a1[0], a1[1], ridge1x, ridge1z, 1);
+    const eb0 = expandPt(b0[0], b0[1], ridge0x, ridge0z, -1);
+    const eb1 = expandPt(b1[0], b1[1], ridge1x, ridge1z, 1);
+
+    const er0x = ridge0x - rux * eaveOverhang;
+    const er0z = ridge0z - ruz * eaveOverhang;
+    const er1x = ridge1x + rux * eaveOverhang;
+    const er1z = ridge1z + ruz * eaveOverhang;
+    const eaveY = topY - 0.22;
+
+    const uRep = Math.max(1, ridgeLen / 4.0);
+    const slopeLen = Math.hypot(Math.hypot(a0[0] - ridge0x, a0[1] - ridge0z), roofH);
+    const vRep = Math.max(1, slopeLen / 3.5);
+
+    // Side A roof slope
+    pushQuad(
+      roofAcc,
+      ea0[0], eaveY, ea0[1],
+      ea1[0], eaveY, ea1[1],
+      er1x, ridgeY, er1z,
+      er0x, ridgeY, er0z,
+      0, 0, uRep, vRep,
+    );
+    // Side B roof slope
+    pushQuad(
+      roofAcc,
+      eb1[0], eaveY, eb1[1],
+      eb0[0], eaveY, eb0[1],
+      er0x, ridgeY, er0z,
+      er1x, ridgeY, er1z,
+      0, 0, uRep, vRep,
+    );
+  }
+
+  /**
+   * Sloped pyramidal/hipped roof for churches, chapels, and irregular multi-vertex footprints.
+   */
+  private appendPitchedPolygonRoof(
+    roofAcc: MeshAccumulator,
+    pts: ReadonlyArray<[number, number]>,
+    cx: number,
+    cz: number,
+    topY: number,
+    roofH: number,
+  ): void {
+    const peakY = topY + roofH;
+    const overhang = 0.45;
+    const eaveY = topY - 0.14;
+
+    const expanded = pts.map(([x, z]): [number, number] => {
+      const dx = x - cx;
+      const dz = z - cz;
+      const len = Math.hypot(dx, dz) || 1;
+      return [x + (dx / len) * overhang, z + (dz / len) * overhang];
+    });
+
+    for (let i = 0; i < expanded.length; i++) {
+      const [x0, z0] = expanded[i]!;
+      const [x1, z1] = expanded[(i + 1) % expanded.length]!;
+      const uLen = Math.hypot(x1 - x0, z1 - z0) / 3.5;
+      pushTriangle(
+        roofAcc,
+        x0, eaveY, z0,
+        x1, eaveY, z1,
+        cx, peakY, cz,
+        0, 0, uLen, 0, uLen * 0.5, 1.5,
+      );
+    }
+  }
+
+  /**
+   * Triangulated flat roof (handles arbitrary convex or concave L-shaped footprints).
+   */
+  private appendFlatRoof(
+    roofAcc: MeshAccumulator,
+    pts: ReadonlyArray<[number, number]>,
+    topY: number,
+  ): void {
+    const contour = pts.map(([x, z]) => new THREE.Vector2(x, z));
+    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+    for (const [i0, i1, i2] of tris) {
+      const a = pts[i0!]!;
+      const b = pts[i1!]!;
+      const c = pts[i2!]!;
+      pushTriangle(
+        roofAcc,
+        a[0], topY, a[1],
+        c[0], topY, c[1],
+        b[0], topY, b[1],
+        a[0] * 0.15, a[1] * 0.15,
+        c[0] * 0.15, c[1] * 0.15,
+        b[0] * 0.15, b[1] * 0.15,
+      );
+    }
+  }
+
+  /**
+   * Procedural fallback village generator used only when OSM Overpass is unavailable or empty.
+   */
+  public buildProceduralFallback(route: RoutePackage, origin: FloatingOrigin): void {
+    const stations = route.stations;
+    if (stations.length < 4) return;
+
+    const synthetic: BuildingFootprint[] = [];
+    const totalDist = Math.max(1, route.totalDistanceM);
     let peakIdx = 0;
     for (let i = 1; i < stations.length; i++) {
       if (stations[i]!.elevationM > stations[peakIdx]!.elevationM) peakIdx = i;
     }
 
-    for (let i = 2; i < stations.length - 1; i += 3) {
+    for (let i = 2; i < stations.length - 1; i += 4) {
       const s = stations[i]!;
-      if (s.structure === 'tunnel' || s.structure === 'bridge' || s.structure === 'gallery') {
-        continue;
-      }
+      if (s.structure === 'tunnel' || s.structure === 'bridge' || s.structure === 'gallery') continue;
 
       const frac = s.distanceM / totalDist;
-      const nearStartVillage = frac < 0.18 && s.elevationM < 1700;
-      const nearMidHamlet = Math.abs(frac - 0.46) < 0.06 && s.elevationM < 1950;
-      const nearSummitHospice = Math.abs(i - peakIdx) <= 4;
-      const scatteredAlpineBarn = s.elevationM < 2050 && hash1(i * 19.3) > 0.91;
+      const nearStart = frac < 0.16 && s.elevationM < 1700;
+      const nearSummit = Math.abs(i - peakIdx) === 2;
+      if (!nearStart && !nearSummit) continue;
 
-      if (!nearStartVillage && !nearMidHamlet && !nearSummitHospice && !scatteredAlpineBarn) {
-        continue;
-      }
+      const prev = stations[i - 1]!;
+      const de = s.east - prev.east;
+      const dn = s.north - prev.north;
+      const len = Math.hypot(de, dn) || 1;
+      const ux = de / len;
+      const un = dn / len;
+      const rx = un;
+      const rn = -ux;
 
-      origin.lv95ToLocal({ east: s.east, north: s.north, elevation: s.elevationM }, localScratch);
-      const sp = stations[i - 1]!;
-      origin.lv95ToLocal({ east: sp.east, north: sp.north, elevation: sp.elevationM }, prevScratch);
+      const side = hash1(i * 17.3) > 0.5 ? 1 : -1;
+      const w = nearSummit ? 15 : 10 + hash1(i * 7.1) * 4;
+      const d = nearSummit ? 10 : 8 + hash1(i * 11.9) * 3;
+      const distOff = s.roadWidthM * 0.5 + d * 0.5 + 10 + hash1(i * 23.3) * 14;
 
-      const fx = localScratch.x - prevScratch.x;
-      const fz = localScratch.z - prevScratch.z;
-      const fLen = Math.hypot(fx, fz) || 1;
-      const rx = -fz / fLen;
-      const rz = fx / fLen;
-      const roadYaw = Math.atan2(fx, fz);
+      const ce = s.east + rx * distOff * side;
+      const cn = s.north + rn * distOff * side;
+      const hw = w * 0.5;
+      const hd = d * 0.5;
 
-      const sides: Array<-1 | 1> = nearStartVillage ? [-1, 1] : [hash1(i * 7.7) > 0.5 ? 1 : -1];
+      const footprintLV95: Array<[number, number]> = [
+        [ce - ux * hw - rx * hd, cn - un * hw - rn * hd],
+        [ce + ux * hw - rx * hd, cn + un * hw - rn * hd],
+        [ce + ux * hw + rx * hd, cn + un * hw + rn * hd],
+        [ce - ux * hw + rx * hd, cn - un * hw + rn * hd],
+      ];
 
-      for (const side of sides) {
-        const rnd = hash1(i * 31.7 + side * 13.1);
-        if (nearStartVillage && rnd > 0.62) continue;
-        if (nearMidHamlet && rnd > 0.48) continue;
-        if (nearSummitHospice && (side < 0 || i !== peakIdx - 2)) continue;
-
-        const rnd2 = hash1(i * 53.3 + side * 29.7);
-        const rnd3 = hash1(i * 91.1 + side * 7.3);
-
-        const style: SwissHouseStyle = nearSummitHospice
-          ? 'alpine_hospice'
-          : s.elevationM > 1450 || rnd2 > 0.45
-            ? 'chalet'
-            : 'village_stucco';
-
-        const width = nearSummitHospice ? 16 : 8.5 + rnd2 * 4.5;
-        const depth = nearSummitHospice ? 11 : 7.5 + rnd3 * 4.0;
-        const height = nearSummitHospice ? 9.5 : 6.2 + rnd * 3.8;
-
-        // Place comfortably outside road shoulder + embankment
-        const offsetDist = s.roadWidthM * 0.5 + depth * 0.5 + 8.5 + rnd3 * 16;
-        const hx = localScratch.x + rx * offsetDist * side;
-        const hz = localScratch.z + rz * offsetDist * side;
-        // Seat naturally along alpine slope
-        const hy = localScratch.y - (nearSummitHospice ? 0.2 : 1.0 + rnd3 * 1.8);
-
-        placements.push({
-          style,
-          x: hx,
-          y: hy,
-          z: hz,
-          yaw: roadYaw + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + (rnd2 - 0.5) * 0.22,
-          width,
-          height,
-          depth,
-        });
-      }
+      synthetic.push({
+        id: `fallback-${i}`,
+        footprintLV95,
+        centroidLV95: { east: ce, north: cn, elevation: s.elevationM - 0.8 },
+        heightM: nearSummit ? 8.5 : 6.5 + hash1(i * 5.3) * 2.5,
+        roofHeightM: 2.8,
+        roofShape: 'gabled',
+        style: nearSummit ? 'alpine_hospice' : s.elevationM > 1400 ? 'chalet' : 'village_stucco',
+        roofMaterial: s.elevationM > 1400 ? 'slate' : 'terracotta',
+      });
     }
 
-    if (placements.length === 0) return;
+    this.buildFromOsmFootprints(synthetic, origin);
+    this.sourceKind = 'procedural';
+  }
 
-    // Partition placements by architectural style for batched InstancedMeshes
-    const byStyle: Record<SwissHouseStyle, HousePlacement[]> = {
-      chalet: [],
-      village_stucco: [],
-      alpine_hospice: [],
-    };
-    for (const p of placements) byStyle[p.style].push(p);
-
-    const dummy = new THREE.Object3D();
-
-    const addStyleBatch = (
-      list: HousePlacement[],
-      facadeMat: THREE.Material,
-      roofMat: THREE.Material,
-      withBalcony: boolean,
-    ) => {
-      if (list.length === 0) return;
-
-      const bodyInst = new THREE.InstancedMesh(bodyGeom, facadeMat, list.length);
-      const plinthInst = new THREE.InstancedMesh(plinthGeom, plinthMat, list.length);
-      const roofInst = new THREE.InstancedMesh(roofGeom, roofMat, list.length);
-      const chimneyInst = new THREE.InstancedMesh(chimneyGeom, plinthMat, list.length);
-      const balconyInst = withBalcony
-        ? new THREE.InstancedMesh(balconyGeom, timberMat, list.length)
-        : null;
-
-      for (let i = 0; i < list.length; i++) {
-        const p = list[i]!;
-
-        // Main building walls
-        dummy.position.set(p.x, p.y + p.height * 0.5, p.z);
-        dummy.rotation.set(0, p.yaw, 0);
-        dummy.scale.set(p.width, p.height, p.depth);
-        dummy.updateMatrix();
-        bodyInst.setMatrixAt(i, dummy.matrix);
-
-        // Deep stone foundation plinth extending 7m into hillside so chalet never floats
-        const plinthH = 7.0;
-        dummy.position.set(p.x, p.y - plinthH * 0.5 + 0.3, p.z);
-        dummy.rotation.set(0, p.yaw, 0);
-        dummy.scale.set(p.width, plinthH, p.depth);
-        dummy.updateMatrix();
-        plinthInst.setMatrixAt(i, dummy.matrix);
-
-        // Overhanging pitched Swiss gabled roof
-        dummy.position.set(p.x, p.y + p.height - 0.15, p.z);
-        dummy.rotation.set(0, p.yaw, 0);
-        dummy.scale.set(p.width, p.width * 0.85, p.depth);
-        dummy.updateMatrix();
-        roofInst.setMatrixAt(i, dummy.matrix);
-
-        // Stone chimney rising through roof
-        const sinY = Math.sin(p.yaw);
-        const cosY = Math.cos(p.yaw);
-        dummy.position.set(
-          p.x + cosY * p.width * 0.22,
-          p.y + p.height + p.width * 0.28,
-          p.z - sinY * p.width * 0.22,
-        );
-        dummy.rotation.set(0, p.yaw, 0);
-        dummy.scale.set(p.width, p.height * 0.8, p.width);
-        dummy.updateMatrix();
-        chimneyInst.setMatrixAt(i, dummy.matrix);
-
-        // Front timber chalet balcony
-        if (balconyInst) {
-          dummy.position.set(
-            p.x + sinY * (p.depth * 0.5 + 0.55),
-            p.y + p.height * 0.52,
-            p.z + cosY * (p.depth * 0.5 + 0.55),
-          );
-          dummy.rotation.set(0, p.yaw, 0);
-          dummy.scale.set(p.width * 0.85, 1.0, 6.5);
-          dummy.updateMatrix();
-          balconyInst.setMatrixAt(i, dummy.matrix);
-        }
+  private clearMeshesOnly(): void {
+    while (this.group.children.length > 0) {
+      const child = this.group.children[0]!;
+      this.group.remove(child);
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
       }
-
-      for (const inst of [bodyInst, plinthInst, roofInst, chimneyInst]) {
-        inst.instanceMatrix.needsUpdate = true;
-        inst.castShadow = true;
-        inst.receiveShadow = true;
-        this.group.add(inst);
-      }
-      if (balconyInst) {
-        balconyInst.instanceMatrix.needsUpdate = true;
-        balconyInst.castShadow = true;
-        this.group.add(balconyInst);
-      }
-    };
-
-    addStyleBatch(byStyle.chalet, chaletMat, slateRoofMat, true);
-    addStyleBatch(byStyle.village_stucco, stuccoMat, terraRoofMat, false);
-    addStyleBatch(byStyle.alpine_hospice, hospiceMat, slateRoofMat, false);
+    }
   }
 
   public clear(): void {
-    while (this.group.children.length > 0) {
-      this.group.remove(this.group.children[0]!);
-    }
-    this.facadeMaterials.length = 0;
-    for (const d of this.disposables) d.dispose();
-    this.disposables.length = 0;
+    this.clearMeshesOnly();
+    this.loadedCount = 0;
+    this.sourceKind = 'none';
   }
 
   public dispose(): void {
     this.clear();
+    for (const d of this.disposables) d.dispose();
+    this.disposables.length = 0;
+    this.facadeMaterials.clear();
+    this.roofMaterials.clear();
+    this.plinthMaterial = null;
   }
 }

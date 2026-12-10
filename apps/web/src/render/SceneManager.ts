@@ -4,6 +4,7 @@ import { CyclingPhysicsEngine } from '@swiss-cycling/physics';
 import {
   DEFAULT_RIDER_CONFIG,
   DEFAULT_WEATHER_STATE,
+  type BuildingFootprint,
   type RoutePackage,
   type RouteStation,
   type TelemetryFrame,
@@ -21,6 +22,7 @@ export interface SimulationSnapshot {
   fps: number;
   drawCalls: number;
   terrain: TerrainStatus;
+  buildings: { count: number; source: 'osm' | 'procedural' | 'none' };
 }
 
 /**
@@ -115,12 +117,21 @@ export class SceneManager {
     this.physics.reset(0, 2.5);
     this.terrain.clear();
     this.road.build(route, this.origin);
-    this.buildings.buildForRoute(route, this.origin);
+    this.buildings.clear();
     this.nature.buildForRoute(route, this.origin);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
     this.terrain.update(first.lat, first.lon, this.origin);
+  }
+
+  public setOsmBuildings(buildings: readonly BuildingFootprint[]): void {
+    if (!this.route || !this.origin) return;
+    if (buildings.length > 0) {
+      this.buildings.buildFromOsmFootprints(buildings, this.origin);
+    } else {
+      this.buildings.buildProceduralFallback(this.route, this.origin);
+    }
   }
 
   public setWeather(weather: WeatherState): void {
@@ -285,6 +296,7 @@ export class SceneManager {
           fps: Math.round(this.fpsSmoothed),
           drawCalls: this.renderer.info.render.calls,
           terrain: this.terrain.getStatus(),
+          buildings: this.buildings.getStats(),
         });
       }
     }

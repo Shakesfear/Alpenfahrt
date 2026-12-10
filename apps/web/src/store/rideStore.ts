@@ -33,6 +33,7 @@ interface RideStoreState {
   fps: number;
   drawCalls: number;
   terrain: TerrainStatus;
+  buildings: { count: number; source: 'osm' | 'procedural' | 'none' };
 
   setRoutes: (routes: RouteSummaryItem[]) => void;
   setActiveRoute: (route: RoutePackage) => void;
@@ -49,6 +50,7 @@ interface RideStoreState {
     fps: number,
     drawCalls: number,
     terrain: TerrainStatus,
+    buildings: { count: number; source: 'osm' | 'procedural' | 'none' },
   ) => void;
 }
 
@@ -66,6 +68,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   fps: 60,
   drawCalls: 0,
   terrain: { nearLoaded: 0, farLoaded: 0, pending: 0, error: null },
+  buildings: { count: 0, source: 'none' },
 
   setRoutes: (routes) => set({ routes }),
   setActiveRoute: (activeRoute) => set({ activeRoute, importError: null }),
@@ -80,6 +83,6 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   setPaused: (paused) => set({ paused }),
   setLoadingRoute: (loadingRoute) => set({ loadingRoute }),
   setImportError: (importError) => set({ importError }),
-  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain) =>
-    set({ telemetry, fps, drawCalls, terrain }),
+  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain, buildings) =>
+    set({ telemetry, fps, drawCalls, terrain, buildings }),
 }));

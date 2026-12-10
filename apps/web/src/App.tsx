@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { RoutePackage, WeatherPreset, WeatherState } from '@swiss-cycling/shared';
+import type {
+  BuildingFootprint,
+  RoutePackage,
+  WeatherPreset,
+  WeatherState,
+} from '@swiss-cycling/shared';
 import { ElevationProfile } from './components/ElevationProfile.js';
 import type { CameraMode } from './render/CameraRig.js';
 import { SceneManager } from './render/SceneManager.js';
@@ -35,6 +40,7 @@ export const App: React.FC = () => {
     fps,
     drawCalls,
     terrain,
+    buildings,
     setRoutes,
     setActiveRoute,
     setWeatherPresets,
@@ -54,7 +60,13 @@ export const App: React.FC = () => {
     if (!el) return;
 
     const mgr = new SceneManager(el, (snap) => {
-      updateSimulationSnapshot(snap.telemetry, snap.fps, snap.drawCalls, snap.terrain);
+      updateSimulationSnapshot(
+        snap.telemetry,
+        snap.fps,
+        snap.drawCalls,
+        snap.terrain,
+        snap.buildings,
+      );
     });
     sceneRef.current = mgr;
     mgr.start();
@@ -172,6 +184,25 @@ export const App: React.FC = () => {
     };
   }, [setCameraMode, setPaused, setPowerW]);
 
+  async function fetchOsmBuildingsForRoute(routeId: string) {
+    try {
+      const res = await fetch(`/api/routes/${encodeURIComponent(routeId)}/buildings`);
+      if (!res.ok) {
+        sceneRef.current?.setOsmBuildings([]);
+        return;
+      }
+      const data = (await res.json()) as { buildings: BuildingFootprint[] };
+      // Only apply if user hasn't already switched to a different route
+      if (useRideStore.getState().activeRoute?.id === routeId) {
+        sceneRef.current?.setOsmBuildings(data.buildings ?? []);
+      }
+    } catch {
+      if (useRideStore.getState().activeRoute?.id === routeId) {
+        sceneRef.current?.setOsmBuildings([]);
+      }
+    }
+  }
+
   async function fetchAndActivateRoute(id: string) {
     setLoadingRoute(true);
     setImportError(null);
@@ -181,6 +212,7 @@ export const App: React.FC = () => {
       const data = (await res.json()) as { route: RoutePackage };
       setActiveRoute(data.route);
       sceneRef.current?.loadRoute(data.route);
+      void fetchOsmBuildingsForRoute(data.route.id);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Failed to load route');
     } finally {
@@ -209,6 +241,7 @@ export const App: React.FC = () => {
       const data = (await res.json()) as { route: RoutePackage };
       setActiveRoute(data.route);
       sceneRef.current?.loadRoute(data.route);
+      void fetchOsmBuildingsForRoute(data.route.id);
 
       const listRes = await fetch('/api/routes');
       if (listRes.ok) {
@@ -265,8 +298,9 @@ export const App: React.FC = () => {
             <div className="brand-sub">swisstopo 3D · 60 Hz Physics Preview</div>
           </div>
           <span className="perf-pill">
-            {fps} FPS · {drawCalls} DC · Terrain {terrain.nearLoaded + terrain.farLoaded}
-            {terrain.pending > 0 ? ` (+${terrain.pending})` : ''}
+            {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} · B:
+            {buildings.count}
+            {buildings.source === 'osm' ? ' OSM' : ''}
           </span>
         </div>
 

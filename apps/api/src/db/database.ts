@@ -61,6 +61,12 @@ export class AppDatabase {
         expires_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS buildings_cache (
+        route_key TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS routes (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -158,6 +164,30 @@ export class AppDatabase {
          ON CONFLICT(grid_key) DO UPDATE SET payload_json = excluded.payload_json, expires_at = excluded.expires_at`,
       )
       .run(gridKey, payloadJson, expiresAt);
+  }
+
+  public getBuildingsCache(routeKey: string): string | null {
+    const row = this.db
+      .prepare('SELECT payload_json, expires_at FROM buildings_cache WHERE route_key = ?')
+      .get(routeKey) as { payload_json: string; expires_at: number } | undefined;
+
+    if (!row) return null;
+    if (Date.now() > row.expires_at) {
+      this.db.prepare('DELETE FROM buildings_cache WHERE route_key = ?').run(routeKey);
+      return null;
+    }
+    return row.payload_json;
+  }
+
+  public putBuildingsCache(routeKey: string, payloadJson: string, ttlMs: number): void {
+    const expiresAt = Date.now() + ttlMs;
+    this.db
+      .prepare(
+        `INSERT INTO buildings_cache (route_key, payload_json, expires_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(route_key) DO UPDATE SET payload_json = excluded.payload_json, expires_at = excluded.expires_at`,
+      )
+      .run(routeKey, payloadJson, expiresAt);
   }
 
   public saveRoute(route: RoutePackage, isBundled = false): void {

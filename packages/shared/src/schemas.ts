@@ -159,6 +159,33 @@ export const RiderConfigSchema = z.object({
 });
 export type RiderConfig = z.infer<typeof RiderConfigSchema>;
 
+export const BuildingStyleSchema = z.enum([
+  'chalet',
+  'village_stucco',
+  'alpine_hospice',
+  'barn',
+  'church',
+  'modern',
+]);
+export type BuildingStyle = z.infer<typeof BuildingStyleSchema>;
+
+export const RoofShapeSchema = z.enum(['gabled', 'hipped', 'pyramidal', 'flat']);
+export type RoofShape = z.infer<typeof RoofShapeSchema>;
+
+export const BuildingFootprintSchema = z.object({
+  id: z.string(),
+  /** Ordered polygon footprint vertices in Swiss LV95 [east, north] (meters) */
+  footprintLV95: z.array(z.tuple([z.number(), z.number()])).min(3),
+  centroidLV95: LV95CoordinateSchema,
+  heightM: z.number().positive(),
+  roofHeightM: z.number().nonnegative(),
+  roofShape: RoofShapeSchema,
+  style: BuildingStyleSchema,
+  roofMaterial: z.enum(['slate', 'terracotta', 'metal']),
+  name: z.string().optional(),
+});
+export type BuildingFootprint = z.infer<typeof BuildingFootprintSchema>;
+
 export interface TelemetryFrame {
   timestampMs: number;
   distanceM: number;
