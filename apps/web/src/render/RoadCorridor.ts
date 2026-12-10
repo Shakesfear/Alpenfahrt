@@ -1,114 +1,59 @@
 import * as THREE from 'three';
 import { FloatingOrigin } from '@swiss-cycling/geo';
 import type { RoutePackage, SurfaceType } from '@swiss-cycling/shared';
+import {
+  computeBarrierPlacements,
+  computeClimbMilestones,
+  findStructureRuns,
+} from './roadLayout.js';
+import {
+  createKmMilestoneSignTexture,
+  createRoadMaterialSuite,
+  createSwissPassSignTexture,
+  type RoadMaterialSuite,
+} from './roadMaterials.js';
 
-function createAsphaltTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+const ALL_SURFACES: SurfaceType[] = [
+  'asphalt',
+  'cobblestone',
+  'gravel',
+  'concrete',
+  'wood',
+];
 
-  // Base dark Swiss alpine asphalt
-  ctx.fillStyle = '#33363b';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Fine mineral aggregate noise
-  const imgData = ctx.getImageData(0, 0, 512, 512);
-  const d = imgData.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const n = ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 18 - 9;
-    d[i] = Math.max(0, Math.min(255, d[i]! + n));
-    d[i + 1] = Math.max(0, Math.min(255, d[i + 1]! + n));
-    d[i + 2] = Math.max(0, Math.min(255, d[i + 2]! + n));
-  }
-  ctx.putImageData(imgData, 0, 0);
-
-  // Subtle darker tire wear tracks
-  const grad = ctx.createLinearGradient(0, 0, 512, 0);
-  grad.addColorStop(0.0, 'rgba(20,22,25,0.25)');
-  grad.addColorStop(0.25, 'rgba(10,12,15,0.18)');
-  grad.addColorStop(0.5, 'rgba(65,68,72,0.08)');
-  grad.addColorStop(0.75, 'rgba(10,12,15,0.18)');
-  grad.addColorStop(1.0, 'rgba(20,22,25,0.25)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Crisp Swiss white road edge lines
-  ctx.fillStyle = 'rgba(238, 240, 242, 0.9)';
-  ctx.fillRect(24, 0, 10, 512);
-  ctx.fillRect(478, 0, 10, 512);
-
-  // Dashed center lane line
-  ctx.fillStyle = 'rgba(235, 238, 240, 0.82)';
-  ctx.fillRect(252, 48, 8, 180);
-  ctx.fillRect(252, 304, 8, 180);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
-  return tex;
-}
-
-function createCobblestoneTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
-
-  // Dark mortar joints (Gotthard Tremola granite setts)
-  ctx.fillStyle = '#2d2b28';
-  ctx.fillRect(0, 0, 512, 512);
-
-  const rows = 16;
-  const cols = 12;
-  const cellH = 512 / rows;
-  const cellW = 512 / cols;
-
-  for (let r = 0; r < rows; r++) {
-    const offset = (r % 2) * (cellW * 0.5);
-    for (let c = -1; c <= cols; c++) {
-      const seed = Math.sin((r * 31 + c * 17) * 12.9898) * 43758.5453;
-      const frac = seed - Math.floor(seed);
-      const shade = Math.floor(108 + frac * 54);
-      const warm = Math.floor(frac * 12);
-      ctx.fillStyle = `rgb(${shade + warm}, ${shade + Math.floor(warm * 0.5)}, ${shade - 4})`;
-      const x = c * cellW + offset + 2.5;
-      const y = r * cellH + 2.5;
-      ctx.fillRect(x, y, cellW - 5, cellH - 5);
-    }
-  }
-
-  // Granite curb borders along Tremola
-  ctx.fillStyle = '#8b8a86';
-  ctx.fillRect(0, 0, 18, 512);
-  ctx.fillRect(494, 0, 18, 512);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
-  return tex;
-}
+const SURFACE_UV_REPEAT: Record<SurfaceType, number> = {
+  asphalt: 0.1,
+  cobblestone: 0.24,
+  gravel: 0.16,
+  concrete: 0.12,
+  wood: 0.22,
+};
 
 /**
- * Builds the 3D road corridor mesh along a RoutePackage:
- * - Conformal spline road surface split by surface type (asphalt vs. cobblestone)
- * - Terrain-stitching alpine stone embankment skirts on both edges
- * - Instanced Swiss roadside delineator posts (Leitpfosten)
- * - Concrete tunnel & avalanche gallery arches
- * - Preview alpine spruce trees along subalpine road verges
+ * Production Week 4 Swiss Road & Corridor Engine:
+ * - Crowned 3-vertex cross-section split across all 5 PBR surface materials
+ * - Real-time wet puddle + animated raindrop ripple shaders
+ * - Ashlar dry-stone Swiss retaining walls (Stützmauer) & concrete bridges
+ * - Lit rock tunnels (portals + emissive ceiling luminaires + moving PointLights)
+ * - Open-side pillared alpine avalanche galleries (Galerie)
+ * - Instanced steel guardrails (Leitplanken), Tremola granite parapets (Wehrsteine),
+ *   reflective Swiss Leitpfosten, and authentic Swiss pass-summit & km signs
  */
 export class RoadCorridor {
   public readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
-  private asphaltMaterial: THREE.MeshStandardMaterial | null = null;
-  private cobbleMaterial: THREE.MeshStandardMaterial | null = null;
+  private materials: RoadMaterialSuite | null = null;
+  private readonly tunnelLightAnchors: THREE.Vector3[] = [];
+  private readonly tunnelPointLights: THREE.PointLight[] = [];
 
   constructor() {
     this.group.name = 'RoadCorridorGroup';
+    // Pool of 3 dynamic point lights that track the closest ceiling luminaires inside tunnels
+    for (let i = 0; i < 3; i++) {
+      const pl = new THREE.PointLight(0xffb454, 0, 32, 1.6);
+      this.tunnelPointLights.push(pl);
+      this.group.add(pl);
+    }
   }
 
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {
@@ -117,17 +62,56 @@ export class RoadCorridor {
     this.group.position.z += delta.z;
   }
 
-  public setWetness(wetness: number): void {
-    const w = Math.max(0, Math.min(1, wetness));
-    if (this.asphaltMaterial) {
-      this.asphaltMaterial.roughness = 0.86 - w * 0.68; // Dry matte -> wet reflective
-      this.asphaltMaterial.metalness = w * 0.18;
-      this.asphaltMaterial.color.setScalar(1.0 - w * 0.32);
+  /**
+   * Update real-time wet-road shader uniforms & dynamic tunnel overhead point lights.
+   */
+  public updateWeatherAndLighting(
+    elapsedSec: number,
+    wetness: number,
+    rainIntensityMmH: number,
+    riderLocalPos: THREE.Vector3,
+    isInsideCoveredStructure: boolean,
+  ): void {
+    if (this.materials) {
+      this.materials.uniforms.uTime.value = elapsedSec;
+      this.materials.uniforms.uWetness.value = Math.max(0, Math.min(1, wetness));
+      this.materials.uniforms.uRainIntensity.value = Math.max(0, rainIntensityMmH);
     }
-    if (this.cobbleMaterial) {
-      this.cobbleMaterial.roughness = 0.9 - w * 0.58;
-      this.cobbleMaterial.metalness = w * 0.12;
-      this.cobbleMaterial.color.setScalar(1.0 - w * 0.28);
+
+    // Activate nearest 3 tunnel ceiling point lights when cyclist is inside/near a tunnel or gallery
+    if (!isInsideCoveredStructure || this.tunnelLightAnchors.length === 0) {
+      for (const pl of this.tunnelPointLights) pl.intensity = 0;
+      return;
+    }
+
+    // Convert riderLocalPos into RoadCorridor local space
+    const rx = riderLocalPos.x - this.group.position.x;
+    const ry = riderLocalPos.y - this.group.position.y;
+    const rz = riderLocalPos.z - this.group.position.z;
+
+    const nearest: Array<{ idx: number; distSq: number }> = [];
+    for (let i = 0; i < this.tunnelLightAnchors.length; i++) {
+      const a = this.tunnelLightAnchors[i]!;
+      const dx = a.x - rx;
+      const dy = a.y - ry;
+      const dz = a.z - rz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < 45 * 45) {
+        nearest.push({ idx: i, distSq: dSq });
+      }
+    }
+    nearest.sort((a, b) => a.distSq - b.distSq);
+
+    for (let i = 0; i < this.tunnelPointLights.length; i++) {
+      const pl = this.tunnelPointLights[i]!;
+      const match = nearest[i];
+      if (match) {
+        const anchor = this.tunnelLightAnchors[match.idx]!;
+        pl.position.copy(anchor);
+        pl.intensity = 16;
+      } else {
+        pl.intensity = 0;
+      }
     }
   }
 
@@ -138,39 +122,9 @@ export class RoadCorridor {
     const stations = route.stations;
     if (stations.length < 2) return;
 
-    const asphaltTex = createAsphaltTexture();
-    const cobbleTex = createCobblestoneTexture();
-    this.disposables.push(asphaltTex, cobbleTex);
+    this.materials = createRoadMaterialSuite();
 
-    this.asphaltMaterial = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: 0.86,
-      metalness: 0.0,
-    });
-    this.cobbleMaterial = new THREE.MeshStandardMaterial({
-      map: cobbleTex,
-      roughness: 0.9,
-      metalness: 0.0,
-    });
-    const skirtMaterial = new THREE.MeshStandardMaterial({
-      color: 0x62605b,
-      roughness: 0.96,
-      metalness: 0.0,
-    });
-    const tunnelMaterial = new THREE.MeshStandardMaterial({
-      color: 0x46484c,
-      roughness: 0.92,
-      metalness: 0.05,
-      side: THREE.DoubleSide,
-    });
-    this.disposables.push(
-      this.asphaltMaterial,
-      this.cobbleMaterial,
-      skirtMaterial,
-      tunnelMaterial,
-    );
-
-    // Precompute local positions & lateral right vectors for all stations
+    // Precompute local centerlines, right vectors, and forward tangents
     const centers: THREE.Vector3[] = new Array(stations.length);
     const rights: THREE.Vector3[] = new Array(stations.length);
     const forwards: THREE.Vector3[] = new Array(stations.length);
@@ -179,8 +133,7 @@ export class RoadCorridor {
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
       origin.lv95ToLocal({ east: s.east, north: s.north, elevation: s.elevationM }, localScratch);
-      // Raise road surface slightly (+0.15m) so it clears quantized-mesh chords cleanly
-      centers[i] = new THREE.Vector3(localScratch.x, localScratch.y + 0.15, localScratch.z);
+      centers[i] = new THREE.Vector3(localScratch.x, localScratch.y + 0.16, localScratch.z);
     }
 
     const up = new THREE.Vector3(0, 1, 0);
@@ -194,146 +147,236 @@ export class RoadCorridor {
       rights[i] = new THREE.Vector3().crossVectors(fwd, up).normalize();
     }
 
-    // 1. Build road surface meshes grouped by surface type (asphalt vs. cobblestone)
-    const buildSurfaceMesh = (targetSurface: SurfaceType, mat: THREE.Material) => {
-      const pos: number[] = [];
-      const uvs: number[] = [];
-      const idx: number[] = [];
-      let vCursor = 0;
+    // 1. Crowned multi-surface road deck (asphalt, cobblestone, gravel, concrete, wood)
+    for (const surf of ALL_SURFACES) {
+      this.buildCrownedSurfaceMesh(
+        stations,
+        centers,
+        rights,
+        surf,
+        this.materials.surfaces[surf],
+      );
+    }
 
-      for (let i = 0; i < stations.length - 1; i++) {
-        const s0 = stations[i]!;
-        const s1 = stations[i + 1]!;
-        const isMatch =
-          targetSurface === 'cobblestone'
-            ? s0.surface === 'cobblestone'
-            : s0.surface !== 'cobblestone';
-        if (!isMatch) continue;
+    // 2. Dry-stone Swiss retaining wall embankments (skipped on bridge spans)
+    this.buildRetainingWalls(stations, centers, rights, this.materials.retainingWall);
 
-        const c0 = centers[i]!;
-        const c1 = centers[i + 1]!;
-        const r0 = rights[i]!;
-        const r1 = rights[i + 1]!;
-        const hw0 = s0.roadWidthM * 0.5;
-        const hw1 = s1.roadWidthM * 0.5;
+    // 3. Concrete Bridge decks, side parapets & piers
+    this.buildBridges(stations, centers, rights, this.materials.bridgeConcrete);
 
-        const l0x = c0.x - r0.x * hw0;
-        const l0y = c0.y;
-        const l0z = c0.z - r0.z * hw0;
-        const r0x = c0.x + r0.x * hw0;
-        const r0y = c0.y;
-        const r0z = c0.z + r0.z * hw0;
+    // 4. Tunnels (portals + arch lining + luminaires) & Pillared Avalanche Galleries
+    this.buildTunnelsAndGalleries(
+      stations,
+      centers,
+      rights,
+      forwards,
+      this.materials.tunnelLining,
+      this.materials.bridgeConcrete,
+    );
 
-        const l1x = c1.x - r1.x * hw1;
-        const l1y = c1.y;
-        const l1z = c1.z - r1.z * hw1;
-        const r1x = c1.x + r1.x * hw1;
-        const r1y = c1.y;
-        const r1z = c1.z + r1.z * hw1;
+    // 5. Instanced Steel Guardrails (Leitplanken) & Tremola Granite Parapets (Wehrsteine)
+    this.buildBarriers(stations, centers, rights, forwards, this.materials.guardrailSteel);
 
-        const vScale = targetSurface === 'cobblestone' ? 0.25 : 0.1;
-        const v0 = s0.distanceM * vScale;
-        const v1 = s1.distanceM * vScale;
+    // 6. Authentic Multi-Part Swiss Leitpfosten (white post + black top band + reflector)
+    this.buildSwissLeitpfosten(stations, centers, rights, forwards);
 
-        pos.push(l0x, l0y, l0z, r0x, r0y, r0z, l1x, l1y, l1z, r1x, r1y, r1z);
-        uvs.push(0, v0, 1, v0, 0, v1, 1, v1);
-        idx.push(vCursor, vCursor + 1, vCursor + 2, vCursor + 1, vCursor + 3, vCursor + 2);
-        vCursor += 4;
-      }
+    // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards
+    this.buildClimbSigns(route, centers, rights, forwards);
 
-      if (vCursor === 0) return;
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      geom.setIndex(idx);
-      geom.computeVertexNormals();
-      this.disposables.push(geom);
+    // 8. Preview Instanced Alpine Spruce Trees (upgraded to KTX2/Meshopt biome system in Week 7)
+    this.buildPreviewAlpineSpruce(stations, centers, rights);
+  }
 
-      const mesh = new THREE.Mesh(geom, mat);
-      mesh.receiveShadow = true;
-      mesh.castShadow = false;
-      this.group.add(mesh);
-    };
-
-    buildSurfaceMesh('asphalt', this.asphaltMaterial);
-    buildSurfaceMesh('cobblestone', this.cobbleMaterial);
-
-    // 2. Build downward alpine embankment skirts on both road edges (anchors road into steep terrain)
-    const skirtPos: number[] = [];
-    const skirtIdx: number[] = [];
-    let sCursor = 0;
-    const skirtDropM = 18;
-    const skirtOutM = 2.8;
+  private buildCrownedSurfaceMesh(
+    stations: RoutePackage['stations'],
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    targetSurface: SurfaceType,
+    mat: THREE.Material,
+  ): void {
+    const pos: number[] = [];
+    const uvs: number[] = [];
+    const idx: number[] = [];
+    let cursor = 0;
+    const crownM = 0.045; // Subtle realistic drainage crown at road centerline
+    const vScale = SURFACE_UV_REPEAT[targetSurface];
 
     for (let i = 0; i < stations.length - 1; i++) {
+      const s0 = stations[i]!;
+      const s1 = stations[i + 1]!;
+      if (s0.surface !== targetSurface) continue;
+
       const c0 = centers[i]!;
       const c1 = centers[i + 1]!;
       const r0 = rights[i]!;
       const r1 = rights[i + 1]!;
-      const hw0 = stations[i]!.roadWidthM * 0.5;
-      const hw1 = stations[i + 1]!.roadWidthM * 0.5;
+      const hw0 = s0.roadWidthM * 0.5;
+      const hw1 = s1.roadWidthM * 0.5;
+      const v0 = s0.distanceM * vScale;
+      const v1 = s1.distanceM * vScale;
 
-      for (const side of [-1, 1]) {
-        const top0x = c0.x + r0.x * hw0 * side;
-        const top0y = c0.y - 0.03;
-        const top0z = c0.z + r0.z * hw0 * side;
+      // 3-vertex cross section: Left, Center (crowned), Right
+      pos.push(
+        c0.x - r0.x * hw0, c0.y, c0.z - r0.z * hw0,
+        c0.x, c0.y + crownM, c0.z,
+        c0.x + r0.x * hw0, c0.y, c0.z + r0.z * hw0,
+        c1.x - r1.x * hw1, c1.y, c1.z - r1.z * hw1,
+        c1.x, c1.y + crownM, c1.z,
+        c1.x + r1.x * hw1, c1.y, c1.z + r1.z * hw1,
+      );
+      uvs.push(0, v0, 0.5, v0, 1, v0, 0, v1, 0.5, v1, 1, v1);
 
-        const bot0x = c0.x + r0.x * (hw0 + skirtOutM) * side;
-        const bot0y = c0.y - skirtDropM;
-        const bot0z = c0.z + r0.z * (hw0 + skirtOutM) * side;
-
-        const top1x = c1.x + r1.x * hw1 * side;
-        const top1y = c1.y - 0.03;
-        const top1z = c1.z + r1.z * hw1 * side;
-
-        const bot1x = c1.x + r1.x * (hw1 + skirtOutM) * side;
-        const bot1y = c1.y - skirtDropM;
-        const bot1z = c1.z + r1.z * (hw1 + skirtOutM) * side;
-
-        skirtPos.push(
-          top0x, top0y, top0z,
-          bot0x, bot0y, bot0z,
-          top1x, top1y, top1z,
-          bot1x, bot1y, bot1z,
-        );
-        if (side > 0) {
-          skirtIdx.push(sCursor, sCursor + 1, sCursor + 2, sCursor + 1, sCursor + 3, sCursor + 2);
-        } else {
-          skirtIdx.push(sCursor, sCursor + 2, sCursor + 1, sCursor + 1, sCursor + 2, sCursor + 3);
-        }
-        sCursor += 4;
-      }
+      // Left lane strip + Right lane strip
+      idx.push(
+        cursor, cursor + 1, cursor + 3,
+        cursor + 1, cursor + 4, cursor + 3,
+        cursor + 1, cursor + 2, cursor + 4,
+        cursor + 2, cursor + 5, cursor + 4,
+      );
+      cursor += 6;
     }
 
-    const skirtGeom = new THREE.BufferGeometry();
-    skirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(skirtPos, 3));
-    skirtGeom.setIndex(skirtIdx);
-    skirtGeom.computeVertexNormals();
-    this.disposables.push(skirtGeom);
-    const skirtMesh = new THREE.Mesh(skirtGeom, skirtMaterial);
-    skirtMesh.receiveShadow = true;
-    this.group.add(skirtMesh);
+    if (cursor === 0) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(idx);
+    geom.computeVertexNormals();
+    this.disposables.push(geom);
 
-    // 3. Build Tunnel & Avalanche Gallery concrete arches
-    this.buildTunnelsAndGalleries(stations, centers, rights, tunnelMaterial);
-
-    // 4. Instanced Swiss Roadside Delineator Posts (Leitpfosten) every ~35m
-    this.buildLeitpfosten(stations, centers, rights, forwards);
-
-    // 5. Preview GPU-Instanced Alpine Spruce Trees (below 1950m treeline)
-    this.buildPreviewAlpineSpruce(stations, centers, rights);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    this.group.add(mesh);
   }
 
-  private buildTunnelsAndGalleries(
+  private buildRetainingWalls(
     stations: RoutePackage['stations'],
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     mat: THREE.Material,
   ): void {
     const pos: number[] = [];
+    const uvs: number[] = [];
     const idx: number[] = [];
     let cursor = 0;
-    const archSteps = 8;
+    const dropM = 18;
+    const batterOutM = 2.6;
+
+    for (let i = 0; i < stations.length - 1; i++) {
+      const s0 = stations[i]!;
+      if (s0.structure === 'bridge') continue;
+
+      const c0 = centers[i]!;
+      const c1 = centers[i + 1]!;
+      const r0 = rights[i]!;
+      const r1 = rights[i + 1]!;
+      const hw0 = s0.roadWidthM * 0.5;
+      const hw1 = stations[i + 1]!.roadWidthM * 0.5;
+      const u0 = s0.distanceM * 0.16;
+      const u1 = stations[i + 1]!.distanceM * 0.16;
+
+      for (const side of [-1, 1]) {
+        pos.push(
+          c0.x + r0.x * hw0 * side, c0.y - 0.02, c0.z + r0.z * hw0 * side,
+          c0.x + r0.x * (hw0 + batterOutM) * side, c0.y - dropM, c0.z + r0.z * (hw0 + batterOutM) * side,
+          c1.x + r1.x * hw1 * side, c1.y - 0.02, c1.z + r1.z * hw1 * side,
+          c1.x + r1.x * (hw1 + batterOutM) * side, c1.y - dropM, c1.z + r1.z * (hw1 + batterOutM) * side,
+        );
+        uvs.push(u0, 0, u0, 3.2, u1, 0, u1, 3.2);
+        if (side > 0) {
+          idx.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
+        } else {
+          idx.push(cursor, cursor + 2, cursor + 1, cursor + 1, cursor + 2, cursor + 3);
+        }
+        cursor += 4;
+      }
+    }
+
+    if (cursor === 0) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(idx);
+    geom.computeVertexNormals();
+    this.disposables.push(geom);
+
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+  }
+
+  private buildBridges(
+    stations: RoutePackage['stations'],
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    concreteMat: THREE.Material,
+  ): void {
+    const runs = findStructureRuns(stations, 'bridge');
+    if (runs.length === 0) return;
+
+    const pos: number[] = [];
+    const idx: number[] = [];
+    let cursor = 0;
+
+    for (const run of runs) {
+      for (let i = run.startIndex; i < Math.min(run.endIndex + 1, stations.length - 1); i++) {
+        const c0 = centers[i]!;
+        const c1 = centers[i + 1]!;
+        const r0 = rights[i]!;
+        const r1 = rights[i + 1]!;
+        const hw0 = stations[i]!.roadWidthM * 0.5 + 0.35;
+        const hw1 = stations[i + 1]!.roadWidthM * 0.5 + 0.35;
+
+        // Concrete bridge deck side curb/parapet walls (0.95m high, 1.4m deep girder fascia)
+        for (const side of [-1, 1]) {
+          pos.push(
+            c0.x + r0.x * hw0 * side, c0.y + 0.95, c0.z + r0.z * hw0 * side,
+            c0.x + r0.x * hw0 * side, c0.y - 1.4, c0.z + r0.z * hw0 * side,
+            c1.x + r1.x * hw1 * side, c1.y + 0.95, c1.z + r1.z * hw1 * side,
+            c1.x + r1.x * hw1 * side, c1.y - 1.4, c1.z + r1.z * hw1 * side,
+          );
+          idx.push(
+            cursor, cursor + 1, cursor + 2,
+            cursor + 1, cursor + 3, cursor + 2,
+            cursor, cursor + 2, cursor + 1,
+            cursor + 1, cursor + 2, cursor + 3,
+          );
+          cursor += 4;
+        }
+      }
+    }
+
+    if (cursor === 0) return;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geom.setIndex(idx);
+    geom.computeVertexNormals();
+    this.disposables.push(geom);
+    const mesh = new THREE.Mesh(geom, concreteMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+  }
+
+  private buildTunnelsAndGalleries(
+    stations: RoutePackage['stations'],
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    forwards: THREE.Vector3[],
+    tunnelMat: THREE.Material,
+    concreteMat: THREE.Material,
+  ): void {
+    const pos: number[] = [];
+    const idx: number[] = [];
+    let cursor = 0;
+    const archSteps = 10;
+
+    const pillarMatrices: THREE.Matrix4[] = [];
+    const luminaireMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    let lastLightDist = -100;
+    let lastPillarDist = -100;
 
     for (let i = 0; i < stations.length - 1; i++) {
       const s0 = stations[i]!;
@@ -343,12 +386,13 @@ export class RoadCorridor {
       const c1 = centers[i + 1]!;
       const r0 = rights[i]!;
       const r1 = rights[i + 1]!;
-      const radius0 = s0.roadWidthM * 0.58;
-      const radius1 = stations[i + 1]!.roadWidthM * 0.58;
-      const height = 4.8;
+      const f0 = forwards[i]!;
+      const radius0 = s0.roadWidthM * 0.6;
+      const radius1 = stations[i + 1]!.roadWidthM * 0.6;
+      const height = 5.0;
 
-      // Full arch for tunnel; open-right mountain gallery roof for avalanche gallery
-      const startAngle = s0.structure === 'gallery' ? Math.PI * 0.15 : 0;
+      const isGallery = s0.structure === 'gallery';
+      const startAngle = isGallery ? Math.PI * 0.14 : 0;
       const endAngle = Math.PI;
 
       for (let a = 0; a < archSteps; a++) {
@@ -359,7 +403,6 @@ export class RoadCorridor {
         const y00 = Math.sin(ang0) * height;
         const x01 = Math.cos(ang1) * radius0;
         const y01 = Math.sin(ang1) * height;
-
         const x10 = Math.cos(ang0) * radius1;
         const y10 = Math.sin(ang0) * height;
         const x11 = Math.cos(ang1) * radius1;
@@ -374,62 +417,312 @@ export class RoadCorridor {
         idx.push(cursor, cursor + 2, cursor + 1, cursor + 1, cursor + 2, cursor + 3);
         cursor += 4;
       }
+
+      const yaw = Math.atan2(f0.x, f0.z);
+
+      // Rhythmic concrete valley-side support pillars along Swiss avalanche galleries
+      if (isGallery && s0.distanceM - lastPillarDist >= 8) {
+        lastPillarDist = s0.distanceM;
+        const px = c0.x + r0.x * (radius0 * Math.cos(startAngle));
+        const pz = c0.z + r0.z * (radius0 * Math.cos(startAngle));
+        const pillarH = height * Math.sin(startAngle) + 1.0;
+        dummy.position.set(px, c0.y + pillarH * 0.5, pz);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, pillarH, 1);
+        dummy.updateMatrix();
+        pillarMatrices.push(dummy.matrix.clone());
+      }
+
+      // Emissive warm overhead luminaires every 22m inside tunnels & galleries
+      if (s0.distanceM - lastLightDist >= 22) {
+        lastLightDist = s0.distanceM;
+        const ly = c0.y + height - 0.25;
+        dummy.position.set(c0.x, ly, c0.z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        luminaireMatrices.push(dummy.matrix.clone());
+        this.tunnelLightAnchors.push(new THREE.Vector3(c0.x, ly - 0.4, c0.z));
+      }
     }
 
-    if (cursor === 0) return;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geom.setIndex(idx);
-    geom.computeVertexNormals();
-    this.disposables.push(geom);
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.group.add(mesh);
+    if (cursor > 0) {
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geom.setIndex(idx);
+      geom.computeVertexNormals();
+      this.disposables.push(geom);
+      const mesh = new THREE.Mesh(geom, tunnelMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.group.add(mesh);
+    }
+
+    if (pillarMatrices.length > 0) {
+      const pGeom = new THREE.BoxGeometry(0.55, 1.0, 0.75);
+      const inst = new THREE.InstancedMesh(pGeom, concreteMat, pillarMatrices.length);
+      for (let i = 0; i < pillarMatrices.length; i++) inst.setMatrixAt(i, pillarMatrices[i]!);
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = true;
+      this.disposables.push(pGeom);
+      this.group.add(inst);
+    }
+
+    if (luminaireMatrices.length > 0) {
+      const lGeom = new THREE.BoxGeometry(0.45, 0.14, 1.6);
+      const lMat = new THREE.MeshStandardMaterial({
+        color: 0xffe4b5,
+        emissive: new THREE.Color(0xffaa33),
+        emissiveIntensity: 3.2,
+        roughness: 0.2,
+      });
+      const inst = new THREE.InstancedMesh(lGeom, lMat, luminaireMatrices.length);
+      for (let i = 0; i < luminaireMatrices.length; i++) {
+        inst.setMatrixAt(i, luminaireMatrices[i]!);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      this.disposables.push(lGeom, lMat);
+      this.group.add(inst);
+    }
   }
 
-  private buildLeitpfosten(
+  private buildBarriers(
+    stations: RoutePackage['stations'],
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    forwards: THREE.Vector3[],
+    steelMat: THREE.Material,
+  ): void {
+    const placements = computeBarrierPlacements(stations);
+    if (placements.length === 0) return;
+
+    const railBeamMatrices: THREE.Matrix4[] = [];
+    const railPostMatrices: THREE.Matrix4[] = [];
+    const graniteMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+
+    for (const p of placements) {
+      const i = p.stationIndex;
+      const s = stations[i]!;
+      const c = centers[i]!;
+      const r = rights[i]!;
+      const f = forwards[i]!;
+      const offset = s.roadWidthM * 0.5 + 0.32;
+      const yaw = Math.atan2(f.x, f.z);
+      const pitch = -Math.asin(THREE.MathUtils.clamp(f.y, -0.4, 0.4));
+
+      if (p.kind === 'guardrail') {
+        const nextC = centers[Math.min(stations.length - 1, i + 1)]!;
+        const segLen = Math.max(1, c.distanceTo(nextC));
+        const x = c.x + r.x * offset * p.side;
+        const z = c.z + r.z * offset * p.side;
+
+        // Galvanized W-beam horizontal rail spanning toward next station
+        dummy.position.set(x + f.x * segLen * 0.5, c.y + 0.62 + f.y * segLen * 0.5, z + f.z * segLen * 0.5);
+        dummy.rotation.order = 'YXZ';
+        dummy.rotation.set(pitch, yaw, 0);
+        dummy.scale.set(1, 1, segLen + 0.15);
+        dummy.updateMatrix();
+        railBeamMatrices.push(dummy.matrix.clone());
+
+        // Vertical steel support post
+        dummy.position.set(x, c.y + 0.38, z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        railPostMatrices.push(dummy.matrix.clone());
+      } else {
+        // Historic Swiss alpine pass granite parapet blocks (Wehrsteine) every station
+        const x = c.x + r.x * (offset + 0.1) * p.side;
+        const z = c.z + r.z * (offset + 0.1) * p.side;
+        dummy.position.set(x, c.y + 0.46, z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        graniteMatrices.push(dummy.matrix.clone());
+      }
+    }
+
+    if (railBeamMatrices.length > 0) {
+      const beamGeom = new THREE.BoxGeometry(0.08, 0.3, 1.0);
+      const beamInst = new THREE.InstancedMesh(beamGeom, steelMat, railBeamMatrices.length);
+      for (let i = 0; i < railBeamMatrices.length; i++) {
+        beamInst.setMatrixAt(i, railBeamMatrices[i]!);
+      }
+      beamInst.instanceMatrix.needsUpdate = true;
+      beamInst.castShadow = true;
+
+      const postGeom = new THREE.BoxGeometry(0.1, 0.85, 0.1);
+      const postInst = new THREE.InstancedMesh(postGeom, steelMat, railPostMatrices.length);
+      for (let i = 0; i < railPostMatrices.length; i++) {
+        postInst.setMatrixAt(i, railPostMatrices[i]!);
+      }
+      postInst.instanceMatrix.needsUpdate = true;
+      this.disposables.push(beamGeom, postGeom);
+      this.group.add(beamInst, postInst);
+    }
+
+    if (graniteMatrices.length > 0) {
+      const stoneGeom = new THREE.BoxGeometry(0.36, 0.92, 0.42);
+      const stoneMat = new THREE.MeshStandardMaterial({
+        color: 0x939590,
+        roughness: 0.9,
+        metalness: 0.02,
+      });
+      const stoneInst = new THREE.InstancedMesh(stoneGeom, stoneMat, graniteMatrices.length);
+      for (let i = 0; i < graniteMatrices.length; i++) {
+        stoneInst.setMatrixAt(i, graniteMatrices[i]!);
+      }
+      stoneInst.instanceMatrix.needsUpdate = true;
+      stoneInst.castShadow = true;
+      stoneInst.receiveShadow = true;
+      this.disposables.push(stoneGeom, stoneMat);
+      this.group.add(stoneInst);
+    }
+  }
+
+  private buildSwissLeitpfosten(
     stations: RoutePackage['stations'],
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
   ): void {
-    const matrices: THREE.Matrix4[] = [];
+    const bodyMatrices: THREE.Matrix4[] = [];
+    const capMatrices: THREE.Matrix4[] = [];
+    const reflectorMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
     let lastDist = -100;
 
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
-      if (s.distanceM - lastDist < 35) continue;
-      if (s.structure === 'tunnel') continue;
+      if (s.distanceM - lastDist < 38) continue;
+      if (s.structure === 'tunnel' || s.surface === 'cobblestone') continue;
       lastDist = s.distanceM;
 
       const c = centers[i]!;
       const r = rights[i]!;
       const f = forwards[i]!;
-      const offset = s.roadWidthM * 0.5 + 0.45;
+      const offset = s.roadWidthM * 0.5 + 0.52;
       const yaw = Math.atan2(f.x, f.z);
 
       for (const side of [-1, 1]) {
-        dummy.position.set(c.x + r.x * offset * side, c.y + 0.5, c.z + r.z * offset * side);
+        const px = c.x + r.x * offset * side;
+        const pz = c.z + r.z * offset * side;
+
+        dummy.position.set(px, c.y + 0.48, pz);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        matrices.push(dummy.matrix.clone());
+        bodyMatrices.push(dummy.matrix.clone());
+
+        dummy.position.set(px, c.y + 0.84, pz);
+        dummy.updateMatrix();
+        capMatrices.push(dummy.matrix.clone());
+
+        dummy.position.set(px - f.x * 0.032, c.y + 0.82, pz - f.z * 0.032);
+        dummy.updateMatrix();
+        reflectorMatrices.push(dummy.matrix.clone());
       }
     }
 
-    if (matrices.length === 0) return;
-    const postGeom = new THREE.BoxGeometry(0.11, 1.0, 0.05);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0xf1f3f5, roughness: 0.5 });
-    const inst = new THREE.InstancedMesh(postGeom, postMat, matrices.length);
-    for (let i = 0; i < matrices.length; i++) {
-      inst.setMatrixAt(i, matrices[i]!);
+    if (bodyMatrices.length === 0) return;
+
+    const bodyGeom = new THREE.BoxGeometry(0.11, 0.96, 0.055);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.48 });
+    const bodyInst = new THREE.InstancedMesh(bodyGeom, bodyMat, bodyMatrices.length);
+
+    const capGeom = new THREE.BoxGeometry(0.116, 0.22, 0.06);
+    const capMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.65 });
+    const capInst = new THREE.InstancedMesh(capGeom, capMat, capMatrices.length);
+
+    const refGeom = new THREE.BoxGeometry(0.05, 0.12, 0.015);
+    const refMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: new THREE.Color(0xfef08a),
+      emissiveIntensity: 0.85,
+      roughness: 0.2,
+    });
+    const refInst = new THREE.InstancedMesh(refGeom, refMat, reflectorMatrices.length);
+
+    for (let i = 0; i < bodyMatrices.length; i++) {
+      bodyInst.setMatrixAt(i, bodyMatrices[i]!);
+      capInst.setMatrixAt(i, capMatrices[i]!);
+      refInst.setMatrixAt(i, reflectorMatrices[i]!);
     }
-    inst.instanceMatrix.needsUpdate = true;
-    inst.castShadow = true;
-    this.disposables.push(postGeom, postMat);
-    this.group.add(inst);
+    bodyInst.instanceMatrix.needsUpdate = true;
+    capInst.instanceMatrix.needsUpdate = true;
+    refInst.instanceMatrix.needsUpdate = true;
+    bodyInst.castShadow = true;
+
+    this.disposables.push(bodyGeom, bodyMat, capGeom, capMat, refGeom, refMat);
+    this.group.add(bodyInst, capInst, refInst);
+  }
+
+  private buildClimbSigns(
+    route: RoutePackage,
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    forwards: THREE.Vector3[],
+  ): void {
+    const milestones = computeClimbMilestones(route);
+    if (milestones.length === 0) return;
+
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x9ca3af,
+      roughness: 0.45,
+      metalness: 0.7,
+    });
+    const poleGeom = new THREE.CylinderGeometry(0.035, 0.035, 2.4, 8);
+    this.disposables.push(poleMat, poleGeom);
+
+    for (const ms of milestones) {
+      const s = route.stations[ms.stationIndex]!;
+      const c = centers[ms.stationIndex]!;
+      const r = rights[ms.stationIndex]!;
+      const f = forwards[ms.stationIndex]!;
+
+      const isSummit = ms.kind === 'summit';
+      const offset = s.roadWidthM * 0.5 + 1.35;
+      const sx = c.x + r.x * offset;
+      const sz = c.z + r.z * offset;
+      const yaw = Math.atan2(-f.x, -f.z); // Face oncoming rider
+
+      const signGroup = new THREE.Group();
+      signGroup.position.set(sx, c.y, sz);
+      signGroup.rotation.y = yaw;
+
+      const signTex = isSummit
+        ? createSwissPassSignTexture(ms.title, ms.elevationM)
+        : createKmMilestoneSignTexture(ms.kmRemaining, ms.avgGradePct);
+      const boardW = isSummit ? 2.1 : 1.05;
+      const boardH = isSummit ? 1.05 : 0.78;
+      const boardGeom = new THREE.BoxGeometry(boardW, boardH, 0.06);
+      const boardMat = new THREE.MeshStandardMaterial({
+        map: signTex,
+        roughness: 0.35,
+        metalness: 0.05,
+      });
+      this.disposables.push(signTex, boardGeom, boardMat);
+
+      const board = new THREE.Mesh(boardGeom, boardMat);
+      board.position.set(0, isSummit ? 2.15 : 1.85, 0);
+      board.castShadow = true;
+      signGroup.add(board);
+
+      if (isSummit) {
+        const leftPole = new THREE.Mesh(poleGeom, poleMat);
+        leftPole.position.set(-0.75, 1.1, -0.04);
+        const rightPole = new THREE.Mesh(poleGeom, poleMat);
+        rightPole.position.set(0.75, 1.1, -0.04);
+        signGroup.add(leftPole, rightPole);
+      } else {
+        const pole = new THREE.Mesh(poleGeom, poleMat);
+        pole.position.set(0, 1.05, -0.04);
+        signGroup.add(pole);
+      }
+
+      this.group.add(signGroup);
+    }
   }
 
   private buildPreviewAlpineSpruce(
@@ -443,7 +736,6 @@ export class RoadCorridor {
 
     for (let i = 0; i < stations.length; i += 2) {
       const s = stations[i]!;
-      // Alpine treeline cutoff (~1950m)
       if (s.elevationM > 1960 || s.structure === 'tunnel') continue;
 
       const density = s.elevationM > 1750 ? 0.35 : 0.75;
@@ -455,9 +747,8 @@ export class RoadCorridor {
         if (hash > density) continue;
 
         const hash2 = Math.abs(Math.sin(i * 93.989 + side * 19.1) * 29183.21) % 1;
-        const distFromRoad = s.roadWidthM * 0.5 + 5 + hash2 * 28;
+        const distFromRoad = s.roadWidthM * 0.5 + 5.5 + hash2 * 28;
         const scale = (0.75 + hash * 0.85) * (s.elevationM > 1700 ? 0.78 : 1.0);
-        // Slightly sink base so trees seat naturally on alpine slopes
         const x = c.x + r.x * distFromRoad * side;
         const z = c.z + r.z * distFromRoad * side;
         const y = c.y - 1.4 - hash2 * 2.5;
@@ -499,15 +790,23 @@ export class RoadCorridor {
   }
 
   public clear(): void {
-    while (this.group.children.length > 0) {
-      this.group.remove(this.group.children[0]!);
+    // Preserve our 3 reusable tunnel point lights while clearing route geometry
+    for (let i = this.group.children.length - 1; i >= 0; i--) {
+      const child = this.group.children[i]!;
+      if (!this.tunnelPointLights.includes(child as THREE.PointLight)) {
+        this.group.remove(child);
+      }
     }
-    for (const d of this.disposables) {
-      d.dispose();
-    }
+    for (const pl of this.tunnelPointLights) pl.intensity = 0;
+    this.tunnelLightAnchors.length = 0;
+
+    for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
-    this.asphaltMaterial = null;
-    this.cobbleMaterial = null;
+
+    if (this.materials) {
+      this.materials.dispose();
+      this.materials = null;
+    }
   }
 
   public dispose(): void {

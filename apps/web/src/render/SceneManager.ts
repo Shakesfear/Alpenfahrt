@@ -101,7 +101,6 @@ export class SceneManager {
     this.physics.reset(0, 2.5); // Start rolling smoothly
     this.terrain.clear();
     this.road.build(route, this.origin);
-    this.road.setWetness(this.weather.wetness);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
@@ -110,7 +109,6 @@ export class SceneManager {
 
   public setWeather(weather: WeatherState): void {
     this.weather = { ...weather };
-    this.road.setWetness(weather.wetness);
   }
 
   public setPowerW(watts: number): void {
@@ -239,6 +237,19 @@ export class SceneManager {
         st.elevationM,
         st.structure,
         this.weather,
+      );
+
+      const isCovered = st.structure === 'tunnel' || st.structure === 'gallery';
+      const rainOutside =
+        isCovered || st.elevationM >= this.weather.freezingLevelM
+          ? 0
+          : this.weather.precipitationMmH;
+      this.road.updateWeatherAndLighting(
+        nowMs * 0.001,
+        isCovered ? this.weather.wetness * 0.25 : this.weather.wetness,
+        rainOutside,
+        this.riderVec,
+        isCovered,
       );
 
       // Emit throttled (~12 Hz) HUD snapshot so React UI stays silky smooth
