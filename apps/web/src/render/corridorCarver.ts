@@ -1,14 +1,31 @@
 import type { RoutePackage } from '@swiss-cycling/shared';
 
 const CELL_SIZE_M = 40;
-const CARVE_OUTER_BLEND_M = 28;
-const ROAD_BED_CLEARANCE_M = 0.16;
+const CARVE_OUTER_BLEND_M = 26;
+const ROAD_BED_CLEARANCE_M = 0.24;
+
+export interface CorridorQueryResult {
+  dist: number;
+  roadEleM: number;
+  halfWidthM: number;
+}
+
+export interface RefinedTerrainMesh {
+  /** Interleaved LV95 coordinates [east, north, elevation, ...] */
+  easts: number[];
+  norths: number[];
+  elevations: number[];
+  /** Mercator UV [u, v, ...] */
+  uvs: number[];
+  indices: number[];
+}
 
 /**
- * O(1) 2D LV95 spatial hash index along a RoutePackage that smoothly carves & conforms
- * swisstopo Quantized Mesh terrain vertices right underneath the road ribbon so:
- * - Zero terrain triangles ever poke up through the road asphalt/cobbles
- * - Terrain banks smoothly right up to the road shoulders with zero floating gaps
+ * O(1) 2D LV95 spatial hash index along a RoutePackage that:
+ * 1. Adaptively subdivides ONLY terrain triangles crossing the road corridor (down to ~3.5m edges)
+ *    so uphill-to-downhill terrain chords can never bridge over the asphalt.
+ * 2. Smoothly carves & conforms every vertex near the route to sit cleanly below the road bed
+ *    and blend back into natural swissALTI3D alpine hillsides.
  */
 export class RouteCorridorCarver {
   private readonly cells = new Map<string, number[]>();
@@ -31,16 +48,12 @@ export class RouteCorridorCarver {
     }
   }
 
-  /**
-   * Adjusts a raw `swissALTI3D` terrain vertex elevation at LV95 `(east, north)`
-   * if it lies inside the route corridor blend band (~30 m around centerline).
-   */
-  public carveElevation(east: number, north: number, rawTerrainEleM: number): number {
+  public queryNearest(east: number, north: number): CorridorQueryResult | null {
     const cx = Math.floor(east / CELL_SIZE_M);
     const cy = Math.floor(north / CELL_SIZE_M);
 
     let bestDistSq = Infinity;
-    let bestEle = rawTerrainEleM;
+    let bestEle = 0;
     let bestHalfWidth = 3.0;
 
     for (let dx = -1; dx <= 1; dx++) {
@@ -53,7 +66,6 @@ export class RouteCorridorCarver {
           const s0 = this.stations[idx]!;
           const s1 = this.stations[Math.min(this.stations.length - 1, idx + 1)]!;
 
-          // Exact projection onto segment [s0, s1] in planar LV95
           const abx = s1.east - s0.east;
           const aby = s1.north - s0.north;
           const abLenSq = abx * abx + aby * aby;
@@ -76,22 +88,126 @@ export class RouteCorridorCarver {
       }
     }
 
-    const outerRadius = bestHalfWidth + CARVE_OUTER_BLEND_M;
-    if (bestDistSq >= outerRadius * outerRadius) {
-      return rawTerrainEleM;
-    }
+    if (!Number.isFinite(bestDistSq)) return null;
+    return {
+      dist: Math.sqrt(bestDistSq),
+      roadEleM: bestEle,
+      halfWidthM: bestHalfWidth,
+    };
+  }
 
-    const dist = Math.sqrt(bestDistSq);
-    const targetBedEle = bestEle - ROAD_BED_CLEARANCE_M;
-    const innerRadius = bestHalfWidth + 2.6;
+  /**
+   * Adjusts a raw `swissALTI3D` terrain vertex elevation at LV95 `(east, north)`
+   * if it lies inside the route corridor blend band (~30 m around centerline).
+   */
+  public carveElevation(east: number, north: number, rawTerrainEleM: number): number {
+    const q = this.queryNearest(east, north);
+    if (!q) return rawTerrainEleM;
 
-    if (dist <= innerRadius) {
+    const outerRadius = q.halfWidthM + CARVE_OUTER_BLEND_M;
+    if (q.dist >= outerRadius) return rawTerrainEleM;
+
+    const targetBedEle = q.roadEleM - ROAD_BED_CLEARANCE_M;
+    const innerRadius = q.halfWidthM + 4.2;
+
+    if (q.dist <= innerRadius) {
       return targetBedEle;
     }
 
-    // Smooth cubic Hermite transition from road shoulder back into natural swissALTI3D terrain
-    const u = (dist - innerRadius) / (outerRadius - innerRadius);
-    const smooth = u * u * (3 - 2 * u);
-    return targetBedEle + (rawTerrainEleM - targetBedEle) * smooth;
+    const u = (q.dist - innerRadius) / (outerRadius - innerRadius);
+    // Use gentler quadratic ease-in when terrain sits uphill above the road so slopes stay clear of the edge
+    const blend = rawTerrainEleM > targetBedEle ? u * u : u * u * (3 - 2 * u);
+    return targetBedEle + (rawTerrainEleM - targetBedEle) * blend;
+  }
+
+  /**
+   * Adaptively subdivides ONLY terrain triangles whose edges cross near the road corridor
+   * (up to 3 passes -> ~3.5m vertex resolution along the road), then carves all vertices cleanly
+   * so no terrain triangle face can ever bridge over the road surface.
+   */
+  public refineAndCarveMesh(
+    easts: number[],
+    norths: number[],
+    elevations: number[],
+    uvs: number[],
+    indices: number[],
+    maxSubdivPasses = 3,
+  ): RefinedTerrainMesh {
+    let curIndices = indices;
+
+    for (let pass = 0; pass < maxSubdivPasses; pass++) {
+      const nextIndices: number[] = [];
+      const edgeMidCache = new Map<string, number>();
+      const minEdgeToSplitSq = pass === 0 ? 10 * 10 : pass === 1 ? 6 * 6 : 3.8 * 3.8;
+      const corridorCheckDist = pass === 0 ? 34 : pass === 1 ? 22 : 13;
+
+      const getMidpoint = (i0: number, i1: number): number => {
+        const key = i0 < i1 ? `${i0}:${i1}` : `${i1}:${i0}`;
+        const cached = edgeMidCache.get(key);
+        if (cached !== undefined) return cached;
+
+        const newIdx = easts.length;
+        easts.push((easts[i0]! + easts[i1]!) * 0.5);
+        norths.push((norths[i0]! + norths[i1]!) * 0.5);
+        elevations.push((elevations[i0]! + elevations[i1]!) * 0.5);
+        uvs.push(
+          (uvs[i0 * 2]! + uvs[i1 * 2]!) * 0.5,
+          (uvs[i0 * 2 + 1]! + uvs[i1 * 2 + 1]!) * 0.5,
+        );
+        edgeMidCache.set(key, newIdx);
+        return newIdx;
+      };
+
+      let splitCount = 0;
+      for (let t = 0; t + 2 < curIndices.length; t += 3) {
+        const a = curIndices[t]!;
+        const b = curIndices[t + 1]!;
+        const c = curIndices[t + 2]!;
+
+        const ea = easts[a]!, na = norths[a]!;
+        const eb = easts[b]!, nb = norths[b]!;
+        const ec = easts[c]!, nc = norths[c]!;
+
+        const maxEdgeSq = Math.max(
+          (eb - ea) * (eb - ea) + (nb - na) * (nb - na),
+          (ec - eb) * (ec - eb) + (nc - nb) * (nc - nb),
+          (ea - ec) * (ea - ec) + (na - nc) * (na - nc),
+        );
+
+        let shouldSplit = false;
+        if (maxEdgeSq > minEdgeToSplitSq) {
+          // Check centroid & edge midpoints for proximity to road corridor
+          const centE = (ea + eb + ec) / 3;
+          const centN = (na + nb + nc) / 3;
+          const q = this.queryNearest(centE, centN);
+          if (q && q.dist < corridorCheckDist) {
+            shouldSplit = true;
+          } else {
+            const q0 = this.queryNearest((ea + eb) * 0.5, (na + nb) * 0.5);
+            if (q0 && q0.dist < corridorCheckDist * 0.75) shouldSplit = true;
+          }
+        }
+
+        if (shouldSplit) {
+          const ab = getMidpoint(a, b);
+          const bc = getMidpoint(b, c);
+          const ca = getMidpoint(c, a);
+          nextIndices.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+          splitCount++;
+        } else {
+          nextIndices.push(a, b, c);
+        }
+      }
+
+      curIndices = nextIndices;
+      if (splitCount === 0) break;
+    }
+
+    // Carve every vertex (both original and newly subdivided) against the road bed
+    for (let i = 0; i < easts.length; i++) {
+      elevations[i] = this.carveElevation(easts[i]!, norths[i]!, elevations[i]!);
+    }
+
+    return { easts, norths, elevations, uvs, indices: curIndices };
   }
 }

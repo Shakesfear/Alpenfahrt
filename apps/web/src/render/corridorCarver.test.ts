@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RoutePackage, RouteStation } from '@swiss-cycling/shared';
 import { RouteCorridorCarver } from './corridorCarver.js';
 
-describe('Phase R2 RouteCorridorCarver (Road-to-Terrain Alignment)', () => {
+describe('Phase R2 RouteCorridorCarver (Adaptive Subdivision & Road-to-Terrain Alignment)', () => {
   const stations: RouteStation[] = [];
   for (let i = 0; i <= 20; i++) {
     stations.push({
@@ -36,19 +36,44 @@ describe('Phase R2 RouteCorridorCarver (Road-to-Terrain Alignment)', () => {
     stations,
   };
 
-  it('snaps terrain right beneath road centerline to roadY - 0.16m, blends smoothly at shoulders, and leaves distant terrain untouched', () => {
+  it('snaps terrain right beneath road centerline to roadY - 0.24m, blends smoothly at shoulders, and leaves distant terrain untouched', () => {
     const carver = new RouteCorridorCarver(route);
 
     // On centerline (station 10 -> road elevation 1505.0m), even if raw terrain pokes +6m up or dips -8m down
-    expect(carver.carveElevation(2_685_000, 1_156_100, 1511)).toBeCloseTo(1504.84, 2);
-    expect(carver.carveElevation(2_685_000, 1_156_100, 1497)).toBeCloseTo(1504.84, 2);
+    expect(carver.carveElevation(2_685_000, 1_156_100, 1511)).toBeCloseTo(1504.76, 2);
+    expect(carver.carveElevation(2_685_000, 1_156_100, 1497)).toBeCloseTo(1504.76, 2);
 
-    // Mid-shoulder blend (~18m off centerline): smoothly between road bed (1504.84) and raw terrain (1520)
+    // Mid-shoulder blend (~18m off centerline): smoothly between road bed (1504.76) and raw terrain (1520)
     const shoulder = carver.carveElevation(2_685_018, 1_156_100, 1520);
-    expect(shoulder).toBeGreaterThan(1506);
-    expect(shoulder).toBeLessThan(1519);
+    expect(shoulder).toBeGreaterThan(1505.5);
+    expect(shoulder).toBeLessThan(1518);
 
     // Far away (50m off centerline): untouched raw terrain
     expect(carver.carveElevation(2_685_050, 1_156_100, 1542.5)).toBe(1542.5);
+  });
+
+  it('subdivides a wide 36m hillside triangle spanning across the road so no midpoint pokes over the asphalt', () => {
+    const carver = new RouteCorridorCarver(route);
+
+    // Single huge hillside triangle spanning straight across the road at North=1156100 (roadY = 1505.0m):
+    // Left vertex (-18m uphill, 1517m), Right vertex (+18m downhill, 1503m), North vertex (0m, +30m, 1509m)
+    const easts = [2_685_000 - 18, 2_685_000 + 18, 2_685_000];
+    const norths = [1_156_100, 1_156_100, 1_156_130];
+    const elevations = [1517, 1503, 1509];
+    const uvs = [0, 0, 1, 0, 0.5, 1];
+    const indices = [0, 1, 2];
+
+    const refined = carver.refineAndCarveMesh(easts, norths, elevations, uvs, indices, 3);
+
+    // Verify adaptive subdivision added corridor vertices
+    expect(refined.easts.length).toBeGreaterThan(10);
+
+    // Every single subdivided vertex within 5m of road centerline must lie strictly BELOW road elevation!
+    for (let i = 0; i < refined.easts.length; i++) {
+      const q = carver.queryNearest(refined.easts[i]!, refined.norths[i]!);
+      if (q && q.dist < 5.0) {
+        expect(refined.elevations[i]!).toBeLessThan(q.roadEleM - 0.2);
+      }
+    }
   });
 });

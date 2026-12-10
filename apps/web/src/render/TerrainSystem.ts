@@ -415,9 +415,6 @@ export class TerrainSystem {
       const decoded = parseQuantizedMesh(buf);
       const bounds = geodeticTileBounds(x, y, z);
 
-      const positions = new Float32Array(decoded.vertexCount * 3);
-      const uvs = new Float32Array(decoded.vertexCount * 2);
-
       const imgZoom =
         tier === 'core'
           ? SWISSIMAGE_CORE_Z
@@ -435,8 +432,13 @@ export class TerrainSystem {
       const spanTy = maxTy - minTy + 1;
 
       // Slight tier hierarchy prevents LOD overlap Z-fighting while keeping z=14 exact at road level
-      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -1.8 : -14.0;
+      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -2.2 : -14.0;
       const localScratch = { x: 0, y: 0, z: 0 };
+
+      const easts = new Array<number>(decoded.vertexCount);
+      const norths = new Array<number>(decoded.vertexCount);
+      const elevations = new Array<number>(decoded.vertexCount);
+      const uvList = new Array<number>(decoded.vertexCount * 2);
 
       for (let i = 0; i < decoded.vertexCount; i++) {
         const u = decoded.uNorm[i]!;
@@ -446,28 +448,52 @@ export class TerrainSystem {
         const rawOrthoH = decoded.heights[i]! + CESIUM_TO_ORTHO_OFFSET_M;
 
         const lv = wgs84ToLV95({ lat: latDeg, lon: lonDeg, elevation: rawOrthoH });
-        // Smoothly carve corridor terrain vertices under the active road spline on core & near rings
-        const carvedH =
-          isNear && this.carver
-            ? this.carver.carveElevation(lv.east, lv.north, rawOrthoH)
-            : rawOrthoH;
-        lv.elevation = carvedH + verticalBias;
+        easts[i] = lv.east;
+        norths[i] = lv.north;
+        elevations[i] = rawOrthoH;
 
-        origin.lv95ToLocal(lv, localScratch);
+        const m = lonLatToMercatorTileFrac(lonDeg, latDeg, imgZoom);
+        uvList[i * 2] = (m.tx - minTx) / spanTx;
+        uvList[i * 2 + 1] = 1 - (m.ty - minTy) / spanTy;
+      }
 
+      let finalIndices: number[] | Uint16Array | Uint32Array = decoded.indices;
+      if (isNear && this.carver) {
+        // Adaptively refine & carve triangles crossing the road corridor so terrain NEVER bridges over the road!
+        const subdivPasses = tier === 'core' ? 3 : 2;
+        const refined = this.carver.refineAndCarveMesh(
+          easts,
+          norths,
+          elevations,
+          uvList,
+          Array.from(decoded.indices),
+          subdivPasses,
+        );
+        finalIndices = refined.indices;
+      }
+
+      const finalVertCount = easts.length;
+      const positions = new Float32Array(finalVertCount * 3);
+      const uvs = new Float32Array(uvList);
+
+      for (let i = 0; i < finalVertCount; i++) {
+        origin.lv95ToLocal(
+          { east: easts[i]!, north: norths[i]!, elevation: elevations[i]! + verticalBias },
+          localScratch,
+        );
         positions[i * 3] = localScratch.x;
         positions[i * 3 + 1] = localScratch.y;
         positions[i * 3 + 2] = localScratch.z;
-
-        const m = lonLatToMercatorTileFrac(lonDeg, latDeg, imgZoom);
-        uvs[i * 2] = (m.tx - minTx) / spanTx;
-        uvs[i * 2 + 1] = 1 - (m.ty - minTy) / spanTy;
       }
 
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-      geometry.setIndex(new THREE.BufferAttribute(decoded.indices, 1));
+      if (Array.isArray(finalIndices)) {
+        geometry.setIndex(finalIndices);
+      } else {
+        geometry.setIndex(new THREE.BufferAttribute(finalIndices, 1));
+      }
       geometry.computeVertexNormals();
       geometry.computeBoundingSphere();
 
@@ -476,8 +502,8 @@ export class TerrainSystem {
         roughness: 0.94,
         metalness: 0.0,
         polygonOffset: true,
-        polygonOffsetFactor: isNear ? 1 : 3,
-        polygonOffsetUnits: isNear ? 1 : 4,
+        polygonOffsetFactor: tier === 'core' ? 2 : tier === 'near' ? 3 : 5,
+        polygonOffsetUnits: tier === 'core' ? 3 : tier === 'near' ? 4 : 6,
       });
       applyAlpineTerrainShader(material, this.uniforms, isNear);
 
