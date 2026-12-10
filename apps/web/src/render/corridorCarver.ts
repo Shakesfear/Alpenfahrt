@@ -1,8 +1,8 @@
 import type { RoutePackage } from '@swiss-cycling/shared';
 
 const CELL_SIZE_M = 40;
-const CARVE_OUTER_BLEND_M = 26;
-const ROAD_BED_CLEARANCE_M = 0.24;
+const CARVE_OUTER_BLEND_M = 32;
+const ROAD_BED_CLEARANCE_M = 0.36;
 
 export interface CorridorQueryResult {
   dist: number;
@@ -108,15 +108,15 @@ export class RouteCorridorCarver {
     if (q.dist >= outerRadius) return rawTerrainEleM;
 
     const targetBedEle = q.roadEleM - ROAD_BED_CLEARANCE_M;
-    const innerRadius = q.halfWidthM + 4.2;
+    const innerRadius = q.halfWidthM + 6.5;
 
     if (q.dist <= innerRadius) {
       return targetBedEle;
     }
 
     const u = (q.dist - innerRadius) / (outerRadius - innerRadius);
-    // Use gentler quadratic ease-in when terrain sits uphill above the road so slopes stay clear of the edge
-    const blend = rawTerrainEleM > targetBedEle ? u * u : u * u * (3 - 2 * u);
+    // Steep cubic ease-in when terrain sits uphill above road so no hillside triangle ever clips the road
+    const blend = rawTerrainEleM > targetBedEle ? u * u * u : u * u * (3 - 2 * u);
     return targetBedEle + (rawTerrainEleM - targetBedEle) * blend;
   }
 
@@ -183,8 +183,19 @@ export class RouteCorridorCarver {
           if (q && q.dist < corridorCheckDist) {
             shouldSplit = true;
           } else {
+            const thresh = corridorCheckDist * 0.8;
             const q0 = this.queryNearest((ea + eb) * 0.5, (na + nb) * 0.5);
-            if (q0 && q0.dist < corridorCheckDist * 0.75) shouldSplit = true;
+            if (q0 && q0.dist < thresh) {
+              shouldSplit = true;
+            } else {
+              const q1 = this.queryNearest((eb + ec) * 0.5, (nb + nc) * 0.5);
+              if (q1 && q1.dist < thresh) {
+                shouldSplit = true;
+              } else {
+                const q2 = this.queryNearest((ec + ea) * 0.5, (nc + na) * 0.5);
+                if (q2 && q2.dist < thresh) shouldSplit = true;
+              }
+            }
           }
         }
 

@@ -36,15 +36,15 @@ describe('Phase R2 RouteCorridorCarver (Adaptive Subdivision & Road-to-Terrain A
     stations,
   };
 
-  it('snaps terrain right beneath road centerline to roadY - 0.24m, blends smoothly at shoulders, and leaves distant terrain untouched', () => {
+  it('snaps terrain right beneath road centerline to roadY - 0.36m, blends smoothly at shoulders, and leaves distant terrain untouched', () => {
     const carver = new RouteCorridorCarver(route);
 
     // On centerline (station 10 -> road elevation 1505.0m), even if raw terrain pokes +6m up or dips -8m down
-    expect(carver.carveElevation(2_685_000, 1_156_100, 1511)).toBeCloseTo(1504.76, 2);
-    expect(carver.carveElevation(2_685_000, 1_156_100, 1497)).toBeCloseTo(1504.76, 2);
+    expect(carver.carveElevation(2_685_000, 1_156_100, 1511)).toBeCloseTo(1504.64, 2);
+    expect(carver.carveElevation(2_685_000, 1_156_100, 1497)).toBeCloseTo(1504.64, 2);
 
-    // Mid-shoulder blend (~18m off centerline): smoothly between road bed (1504.76) and raw terrain (1520)
-    const shoulder = carver.carveElevation(2_685_018, 1_156_100, 1520);
+    // Mid-shoulder blend (~22m off centerline): smoothly between road bed (1504.64) and raw terrain (1520)
+    const shoulder = carver.carveElevation(2_685_022, 1_156_100, 1520);
     expect(shoulder).toBeGreaterThan(1505.5);
     expect(shoulder).toBeLessThan(1518);
 

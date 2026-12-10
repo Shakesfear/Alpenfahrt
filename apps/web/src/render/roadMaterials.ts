@@ -582,9 +582,10 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
     metalness: 0.05,
   });
   const guardrailSteel = new THREE.MeshStandardMaterial({
-    color: 0xb8c0c8,
-    roughness: 0.42,
-    metalness: 0.72,
+    color: 0x788088,
+    roughness: 0.48,
+    metalness: 0.55,
+    side: THREE.DoubleSide,
   });
   disposables.push(tunnelLining, bridgeConcrete, guardrailSteel);
 

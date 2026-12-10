@@ -119,10 +119,52 @@ export class RoadCorridor {
     this.clear();
     this.group.position.set(0, 0, 0);
 
-    const stations = route.stations;
-    if (stations.length < 2) return;
+    const rawStations = route.stations;
+    if (rawStations.length < 2) return;
 
     this.materials = createRoadMaterialSuite();
+
+    // Smoothly densify route stations to ~2.5m Catmull-Rom spacing so curves, lane lines,
+    // and guardrails sweep smoothly with zero polygonal kinks!
+    const subdivPerSeg = Math.max(1, Math.min(4, Math.round(route.stationSpacingM / 2.5)));
+    const stations: RoutePackage['stations'] = [];
+    const cr = (p0: number, p1: number, p2: number, p3: number, t: number) => {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return (
+        0.5 *
+        (2 * p1 +
+          (-p0 + p2) * t +
+          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+          (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+      );
+    };
+
+    const lastRaw = rawStations.length - 1;
+    for (let i = 0; i < lastRaw; i++) {
+      const s0 = rawStations[Math.max(0, i - 1)]!;
+      const s1 = rawStations[i]!;
+      const s2 = rawStations[i + 1]!;
+      const s3 = rawStations[Math.min(lastRaw, i + 2)]!;
+      const steps = subdivPerSeg;
+      for (let k = 0; k < steps; k++) {
+        const t = k / steps;
+        if (k === 0) {
+          stations.push(s1);
+        } else {
+          stations.push({
+            ...s1,
+            distanceM: s1.distanceM + (s2.distanceM - s1.distanceM) * t,
+            east: cr(s0.east, s1.east, s2.east, s3.east, t),
+            north: cr(s0.north, s1.north, s2.north, s3.north, t),
+            elevationM: cr(s0.elevationM, s1.elevationM, s2.elevationM, s3.elevationM, t),
+            curvature: s1.curvature + (s2.curvature - s1.curvature) * t,
+            roadWidthM: s1.roadWidthM + (s2.roadWidthM - s1.roadWidthM) * t,
+          });
+        }
+      }
+    }
+    stations.push(rawStations[lastRaw]!);
 
     // Precompute local centerlines, right vectors, and forward tangents
     const centers: THREE.Vector3[] = new Array(stations.length);
@@ -133,7 +175,7 @@ export class RoadCorridor {
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
       origin.lv95ToLocal({ east: s.east, north: s.north, elevation: s.elevationM }, localScratch);
-      // Terrain underneath is carved cleanly to -0.16m, so +0.06m keeps road flush with ground!
+      // Terrain underneath is carved cleanly to -0.36m, so +0.06m keeps road flush with ground!
       centers[i] = new THREE.Vector3(localScratch.x, localScratch.y + 0.06, localScratch.z);
     }
 
@@ -187,8 +229,8 @@ export class RoadCorridor {
     // 6. Authentic Multi-Part Swiss Leitpfosten (white post + black top band + reflector)
     this.buildSwissLeitpfosten(stations, centers, rights, forwards);
 
-    // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards
-    this.buildClimbSigns(route, centers, rights, forwards);
+    // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards (mapped to densified stations)
+    this.buildClimbSigns(route, centers, rights, forwards, subdivPerSeg);
 
     // 8. Swiss High-Alpine Snow Poles (Schneestangen >1750m) & Meadow Pasture Fences (Holzzaun)
     this.buildAlpineSnowPolesAndFences(stations, centers, rights, forwards);
@@ -554,46 +596,29 @@ export class RoadCorridor {
     const placements = computeBarrierPlacements(stations);
     if (placements.length === 0) return;
 
-    const railBeamMatrices: THREE.Matrix4[] = [];
-    const railPostMatrices: THREE.Matrix4[] = [];
+    // Group guardrail stations into continuous side-keyed sets so we extrude ONE seamless curved W-beam!
+    const guardrailBySide = new Map<number, Set<number>>([
+      [-1, new Set()],
+      [1, new Set()],
+    ]);
     const graniteMatrices: THREE.Matrix4[] = [];
+    const railPostMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
 
+    let lastGraniteDist = -100;
     for (const p of placements) {
-      const i = p.stationIndex;
-      const s = stations[i]!;
-      const c = centers[i]!;
-      const r = rights[i]!;
-      const f = forwards[i]!;
-      const offset = s.roadWidthM * 0.5 + 0.32;
-      const yaw = Math.atan2(f.x, f.z);
-      const pitch = -Math.asin(THREE.MathUtils.clamp(f.y, -0.4, 0.4));
-
       if (p.kind === 'guardrail') {
-        const nextC = centers[Math.min(stations.length - 1, i + 1)]!;
-        const segLen = Math.max(1, c.distanceTo(nextC));
-        const x = c.x + r.x * offset * p.side;
-        const z = c.z + r.z * offset * p.side;
-
-        // Galvanized W-beam horizontal rail spanning toward next station
-        dummy.position.set(x + f.x * segLen * 0.5, c.y + 0.62 + f.y * segLen * 0.5, z + f.z * segLen * 0.5);
-        dummy.rotation.order = 'YXZ';
-        dummy.rotation.set(pitch, yaw, 0);
-        dummy.scale.set(1, 1, segLen + 0.15);
-        dummy.updateMatrix();
-        railBeamMatrices.push(dummy.matrix.clone());
-
-        // Vertical steel support post
-        dummy.position.set(x, c.y + 0.38, z);
-        dummy.rotation.set(0, yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        railPostMatrices.push(dummy.matrix.clone());
+        guardrailBySide.get(p.side)!.add(p.stationIndex);
       } else {
-        // Historic Swiss alpine pass granite parapet blocks (Wehrsteine) every station
-        const x = c.x + r.x * (offset + 0.1) * p.side;
-        const z = c.z + r.z * (offset + 0.1) * p.side;
-        dummy.position.set(x, c.y + 0.46, z);
+        const s = stations[p.stationIndex]!;
+        if (s.distanceM - lastGraniteDist < 4.5) continue;
+        lastGraniteDist = s.distanceM;
+        const c = centers[p.stationIndex]!;
+        const r = rights[p.stationIndex]!;
+        const f = forwards[p.stationIndex]!;
+        const offset = s.roadWidthM * 0.5 + 0.42;
+        const yaw = Math.atan2(f.x, f.z);
+        dummy.position.set(c.x + r.x * offset * p.side, c.y + 0.46, c.z + r.z * offset * p.side);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -601,23 +626,92 @@ export class RoadCorridor {
       }
     }
 
-    if (railBeamMatrices.length > 0) {
-      const beamGeom = new THREE.BoxGeometry(0.08, 0.3, 1.0);
-      const beamInst = new THREE.InstancedMesh(beamGeom, steelMat, railBeamMatrices.length);
-      for (let i = 0; i < railBeamMatrices.length; i++) {
-        beamInst.setMatrixAt(i, railBeamMatrices[i]!);
-      }
-      beamInst.instanceMatrix.needsUpdate = true;
-      beamInst.castShadow = true;
+    // Extrude continuous smooth W-beam steel guardrail ribbon (zero gaps on curves!)
+    const railPos: number[] = [];
+    const railIdx: number[] = [];
+    let rCursor = 0;
 
-      const postGeom = new THREE.BoxGeometry(0.1, 0.85, 0.1);
+    // W-beam profile (3 height samples: bottom lip, middle recessed crease, top lip)
+    const profile: Array<[number, number]> = [
+      [0.48, 0.0],
+      [0.62, -0.05],
+      [0.76, 0.0],
+    ];
+
+    for (const side of [-1, 1] as const) {
+      const idxSet = guardrailBySide.get(side)!;
+      let lastPostDist = -100;
+
+      for (let i = 0; i < stations.length - 1; i++) {
+        if (!idxSet.has(i) || !idxSet.has(i + 1)) continue;
+
+        const s0 = stations[i]!;
+        const s1 = stations[i + 1]!;
+        const c0 = centers[i]!;
+        const c1 = centers[i + 1]!;
+        const r0 = rights[i]!;
+        const r1 = rights[i + 1]!;
+        const f0 = forwards[i]!;
+        const off0 = s0.roadWidthM * 0.5 + 0.34;
+        const off1 = s1.roadWidthM * 0.5 + 0.34;
+
+        // Place vertical steel I-beam support post every 3.5m
+        if (s0.distanceM - lastPostDist >= 3.5) {
+          lastPostDist = s0.distanceM;
+          dummy.position.set(
+            c0.x + r0.x * (off0 + 0.06) * side,
+            c0.y + 0.34,
+            c0.z + r0.z * (off0 + 0.06) * side,
+          );
+          dummy.rotation.set(0, Math.atan2(f0.x, f0.z), 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          railPostMatrices.push(dummy.matrix.clone());
+        }
+
+        // Extrude 2-band contoured W-beam across [i -> i+1]
+        for (let b = 0; b < profile.length - 1; b++) {
+          const [yA, depthA] = profile[b]!;
+          const [yB, depthB] = profile[b + 1]!;
+          const d0A = off0 + depthA;
+          const d0B = off0 + depthB;
+          const d1A = off1 + depthA;
+          const d1B = off1 + depthB;
+
+          railPos.push(
+            c0.x + r0.x * d0A * side, c0.y + yA, c0.z + r0.z * d0A * side,
+            c0.x + r0.x * d0B * side, c0.y + yB, c0.z + r0.z * d0B * side,
+            c1.x + r1.x * d1A * side, c1.y + yA, c1.z + r1.z * d1A * side,
+            c1.x + r1.x * d1B * side, c1.y + yB, c1.z + r1.z * d1B * side,
+          );
+          railIdx.push(rCursor, rCursor + 1, rCursor + 2, rCursor + 1, rCursor + 3, rCursor + 2);
+          rCursor += 4;
+        }
+      }
+    }
+
+    if (rCursor > 0) {
+      const beamGeom = new THREE.BufferGeometry();
+      beamGeom.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
+      beamGeom.setIndex(railIdx);
+      beamGeom.computeVertexNormals();
+      this.disposables.push(beamGeom);
+      const beamMesh = new THREE.Mesh(beamGeom, steelMat);
+      beamMesh.castShadow = true;
+      beamMesh.receiveShadow = true;
+      this.group.add(beamMesh);
+    }
+
+    if (railPostMatrices.length > 0) {
+      const postGeom = new THREE.BoxGeometry(0.08, 0.8, 0.08);
       const postInst = new THREE.InstancedMesh(postGeom, steelMat, railPostMatrices.length);
       for (let i = 0; i < railPostMatrices.length; i++) {
         postInst.setMatrixAt(i, railPostMatrices[i]!);
       }
       postInst.instanceMatrix.needsUpdate = true;
-      this.disposables.push(beamGeom, postGeom);
-      this.group.add(beamInst, postInst);
+      postInst.castShadow = true;
+      this.disposables.push(postGeom);
+      this.group.add(postInst);
     }
 
     if (graniteMatrices.length > 0) {
@@ -721,6 +815,7 @@ export class RoadCorridor {
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
+    subdivPerSeg = 1,
   ): void {
     const milestones = computeClimbMilestones(route);
     if (milestones.length === 0) return;
@@ -735,9 +830,10 @@ export class RoadCorridor {
 
     for (const ms of milestones) {
       const s = route.stations[ms.stationIndex]!;
-      const c = centers[ms.stationIndex]!;
-      const r = rights[ms.stationIndex]!;
-      const f = forwards[ms.stationIndex]!;
+      const denseIdx = Math.min(centers.length - 1, ms.stationIndex * subdivPerSeg);
+      const c = centers[denseIdx]!;
+      const r = rights[denseIdx]!;
+      const f = forwards[denseIdx]!;
 
       const isSummit = ms.kind === 'summit';
       const offset = s.roadWidthM * 0.5 + 1.35;

@@ -365,8 +365,8 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
   let cursor = 0;
 
-  const w = 0.65;
-  const h = 0.78;
+  const w = 0.72;
+  const h = 0.36;
 
   for (let p = 0; p < 3; p++) {
     const ang = (p / 3) * Math.PI;
@@ -492,9 +492,9 @@ export class NatureSystem {
       const hw = s.roadWidthM * 0.5;
       const ele = s.elevationM;
 
-      // 1. Dense Roadside Alpine Grass & Wildflowers (0.3m -> 11m off road edge)
+      // 1. Low Sunlit Roadside Alpine Meadow Grass & Wildflowers (placed cleanly outside gravel shoulder)
       if (s.structure !== 'bridge' && ele < 2380) {
-        const tuftsPerSide = ele < 2000 ? 4 : 2;
+        const tuftsPerSide = ele < 2000 ? 3 : 2;
         for (const side of [-1, 1]) {
           for (let g = 0; g < tuftsPerSide; g++) {
             const h1 = hash(i * 41.3 + side * 17.7 + g * 97.1);
@@ -505,22 +505,21 @@ export class NatureSystem {
                 ? new THREE.Vector3().subVectors(centers[i + 1]!, c).normalize()
                 : new THREE.Vector3(0, 0, -1);
 
-            const latOff = hw + 0.35 + Math.pow(h2, 1.45) * 9.5;
+            const latOff = hw + 1.65 + Math.pow(h2, 1.35) * 11.0;
             const gx = c.x + r.x * latOff * side + fwd.x * along;
             const gz = c.z + r.z * latOff * side + fwd.z * along;
-            // Gently follow embankment slope near edge
-            const gy = c.y - Math.max(0, (latOff - hw - 1.2) * 0.22);
+            const gy = c.y - 0.24 - Math.max(0, (latOff - hw - 1.8) * 0.12);
 
             const mBits = sampleMaskLocal(gx, gy, gz);
             if (mBits !== null && (mBits & (LANDCOVER_BITS.WATER | LANDCOVER_BITS.BUILDING)) !== 0) {
               continue;
             }
 
-            const scale = (0.7 + h1 * 0.85) * (ele > 2050 ? 0.65 : 1.0);
+            const scale = (0.75 + h1 * 0.7) * (ele > 2050 ? 0.65 : 1.0);
             const tint = new THREE.Color().setHSL(
-              0.24 + (h2 - 0.5) * 0.06,
-              0.42 + h1 * 0.16,
-              0.45 + (ele > 1900 ? -0.06 : 0.06) + h2 * 0.14,
+              0.23 + (h2 - 0.5) * 0.05,
+              0.36 + h1 * 0.14,
+              0.54 + (ele > 1900 ? -0.05 : 0.08) + h2 * 0.12,
             );
             grassList.push({ x: gx, y: gy, z: gz, s: scale, rot: h1 * Math.PI * 2, tint });
           }
@@ -591,8 +590,9 @@ export class NatureSystem {
                 continue;
               }
               const inRealForest = (mBits & LANDCOVER_BITS.FOREST) !== 0;
-              // Dense inside real Swiss forest polygons; occasional solitary tree in meadows
-              if (!inRealForest && th > 0.04) continue;
+              // Dense inside real Swiss forest polygons; realistic orchard/hedgerow trees along valleys
+              const openValleyTreeChance = ele < 1350 ? 0.15 : 0.05;
+              if (!inRealForest && th > openValleyTreeChance) continue;
               if (inRealForest && th > 0.92) continue;
             } else if (th > fallbackDensity) {
               continue;

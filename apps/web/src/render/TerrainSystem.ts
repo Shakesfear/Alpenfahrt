@@ -333,7 +333,18 @@ export class TerrainSystem {
     const nearCenter = lonLatToGeodeticTile(lon, lat, NEAR_ZOOM);
     const farCenter = lonLatToGeodeticTile(lon, lat, FAR_ZOOM);
 
-    // 1. Ultra-sharp z=14 core right around the rider
+    // Compute geographic bounds covered by the finer rings so coarse tiles NEVER overlap underneath & poke through!
+    const coreMinX = coreCenter.x - CORE_RADIUS;
+    const coreMaxX = coreCenter.x + CORE_RADIUS;
+    const coreMinY = coreCenter.y - CORE_RADIUS;
+    const coreMaxY = coreCenter.y + CORE_RADIUS;
+
+    const nearMinX = nearCenter.x - NEAR_RADIUS;
+    const nearMaxX = nearCenter.x + NEAR_RADIUS;
+    const nearMinY = nearCenter.y - NEAR_RADIUS;
+    const nearMaxY = nearCenter.y + NEAR_RADIUS;
+
+    // 1. Ultra-sharp z=14 core right around the rider (3x3)
     for (let dx = -CORE_RADIUS; dx <= CORE_RADIUS; dx++) {
       for (let dy = -CORE_RADIUS; dy <= CORE_RADIUS; dy++) {
         const x = coreCenter.x + dx;
@@ -346,11 +357,19 @@ export class TerrainSystem {
       }
     }
 
-    // 2. Mid-field z=13 ring (~9x12 km)
+    // 2. Mid-field z=13 ring (~9x12 km) — skip tiles completely covered by z=14 core
     for (let dx = -NEAR_RADIUS; dx <= NEAR_RADIUS; dx++) {
       for (let dy = -NEAR_RADIUS; dy <= NEAR_RADIUS; dy++) {
         const x = nearCenter.x + dx;
         const y = nearCenter.y + dy;
+        // A z=13 tile (x,y) maps to z=14 children [2x..2x+1, 2y..2y+1]
+        const fullyCoveredByCore =
+          x * 2 >= coreMinX &&
+          x * 2 + 1 <= coreMaxX &&
+          y * 2 >= coreMinY &&
+          y * 2 + 1 <= coreMaxY;
+        if (fullyCoveredByCore) continue;
+
         const key = `${NEAR_ZOOM}/${x}/${y}`;
         desiredKeys.add(key);
         if (!this.loadedTiles.has(key) && !this.pendingKeys.has(key) && !this.failedKeys.has(key)) {
@@ -359,11 +378,24 @@ export class TerrainSystem {
       }
     }
 
-    // 3. Far alpine horizon z=11 ring (~50 km panorama)
+    // 3. Far alpine horizon z=11 ring (~50 km panorama) — skip tiles covered by z=13 near ring!
     for (let dx = -FAR_RADIUS; dx <= FAR_RADIUS; dx++) {
       for (let dy = -FAR_RADIUS; dy <= FAR_RADIUS; dy++) {
         const x = farCenter.x + dx;
         const y = farCenter.y + dy;
+        // A z=11 tile (x,y) overlaps z=13 range [4x..4x+3, 4y..4y+3]; skip center tile that sits right on rider!
+        const overlapsRiderCenter =
+          nearCenter.x >= x * 4 &&
+          nearCenter.x <= x * 4 + 3 &&
+          nearCenter.y >= y * 4 &&
+          nearCenter.y <= y * 4 + 3;
+        const fullyCoveredByNear =
+          x * 4 >= nearMinX &&
+          x * 4 + 3 <= nearMaxX &&
+          y * 4 >= nearMinY &&
+          y * 4 + 3 <= nearMaxY;
+        if (overlapsRiderCenter || fullyCoveredByNear) continue;
+
         const key = `${FAR_ZOOM}/${x}/${y}`;
         desiredKeys.add(key);
         if (!this.loadedTiles.has(key) && !this.pendingKeys.has(key) && !this.failedKeys.has(key)) {
@@ -432,7 +464,7 @@ export class TerrainSystem {
       const spanTy = maxTy - minTy + 1;
 
       // Slight tier hierarchy prevents LOD overlap Z-fighting while keeping z=14 exact at road level
-      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -2.2 : -14.0;
+      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -1.4 : -8.0;
       const localScratch = { x: 0, y: 0, z: 0 };
 
       const easts = new Array<number>(decoded.vertexCount);
@@ -542,9 +574,11 @@ export class TerrainSystem {
     minTy: number,
     maxTy: number,
   ): Promise<void> {
-    const cols = Math.min(8, maxTx - minTx + 1);
-    const rows = Math.min(8, maxTy - minTy + 1);
-    const tilePx = cols > 5 || rows > 5 ? 128 : 256;
+    // Exact tile span matching vertex UV spanTx/spanTy (fixes flat grey/beige edge clamping!)
+    const cols = maxTx - minTx + 1;
+    const rows = maxTy - minTy + 1;
+    const maxDim = Math.max(cols, rows);
+    const tilePx = maxDim > 8 ? 64 : maxDim > 4 ? 128 : 256;
 
     const canvas = document.createElement('canvas');
     canvas.width = cols * tilePx;
