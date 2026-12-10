@@ -10,6 +10,7 @@
     "preview": "vite preview --port 5173"
   },
   "dependencies": {
+    "@swiss-cycling/ble": "*",
     "@swiss-cycling/geo": "*",
     "@swiss-cycling/physics": "*",
     "@swiss-cycling/shared": "*",

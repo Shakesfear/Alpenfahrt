@@ -25,6 +25,7 @@ interface RideStoreState {
   weatherPresets: Record<string, WeatherState>;
   weather: WeatherState;
   powerW: number;
+  trainerDifficulty: number;
   cameraMode: CameraMode;
   paused: boolean;
   loadingRoute: boolean;
@@ -41,6 +42,7 @@ interface RideStoreState {
   setWeather: (weather: WeatherState) => void;
   selectWeatherPreset: (preset: Exclude<WeatherPreset, 'live'>) => void;
   setPowerW: (watts: number) => void;
+  setTrainerDifficulty: (difficulty: number) => void;
   setCameraMode: (mode: CameraMode) => void;
   setPaused: (paused: boolean) => void;
   setLoadingRoute: (loading: boolean) => void;
@@ -60,6 +62,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   weatherPresets: {},
   weather: { ...DEFAULT_WEATHER_STATE },
   powerW: 240,
+  trainerDifficulty: 1.0,
   cameraMode: 'cockpit',
   paused: false,
   loadingRoute: false,
@@ -79,6 +82,8 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
     if (found) set({ weather: { ...found } });
   },
   setPowerW: (watts) => set({ powerW: Math.max(0, Math.min(800, Math.round(watts))) }),
+  setTrainerDifficulty: (trainerDifficulty) =>
+    set({ trainerDifficulty: Math.max(0, Math.min(1, trainerDifficulty)) }),
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setPaused: (paused) => set({ paused }),
   setLoadingRoute: (loadingRoute) => set({ loadingRoute }),

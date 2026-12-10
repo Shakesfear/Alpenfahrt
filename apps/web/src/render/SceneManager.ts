@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BleDeviceManager } from '@swiss-cycling/ble';
 import { FloatingOrigin, sampleRouteAtDistance } from '@swiss-cycling/geo';
 import { CyclingPhysicsEngine } from '@swiss-cycling/physics';
 import {
@@ -45,6 +46,7 @@ export class SceneManager {
   private readonly buildings: BuildingSystem;
   private readonly nature: NatureSystem;
   private readonly physics: CyclingPhysicsEngine;
+  private readonly ble: BleDeviceManager;
 
   private route: RoutePackage | null = null;
   private origin: FloatingOrigin | null = null;
@@ -74,8 +76,10 @@ export class SceneManager {
 
   constructor(
     container: HTMLElement,
+    ble: BleDeviceManager,
     onSnapshot: (snap: SimulationSnapshot) => void,
   ) {
+    this.ble = ble;
     this.onSnapshot = onSnapshot;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -142,6 +146,12 @@ export class SceneManager {
     this.targetPowerW = Math.max(0, Math.min(1500, watts));
   }
 
+  public setTrainerDifficulty(difficulty: number): void {
+    this.physics.updateConfig({
+      trainerDifficulty: Math.max(0, Math.min(1, difficulty)),
+    });
+  }
+
   public setBrake(brake: number): void {
     this.brakeInput = Math.max(0, Math.min(1, brake));
   }
@@ -183,20 +193,39 @@ export class SceneManager {
   private frame(dtSec: number, nowMs: number): void {
     if (this.route && this.origin) {
       const elapsedSec = nowMs * 0.001;
-      const estimatedCadence =
-        this.targetPowerW > 5 ? Math.round(62 + Math.min(40, this.targetPowerW * 0.11)) : 0;
+      const trainerLive = this.ble.isTrainerConnected();
+      const activePowerW = trainerLive ? this.ble.getLivePowerW() : this.targetPowerW;
+      const activeCadenceRpm = trainerLive
+        ? this.ble.getLiveCadenceRpm()
+        : activePowerW > 5
+          ? Math.round(62 + Math.min(40, activePowerW * 0.11))
+          : 0;
+      const activeHeartRateBpm = this.ble.getLiveHeartRateBpm();
 
       if (!this.paused) {
         this.physics.advance(
           dtSec,
           {
-            powerW: this.targetPowerW,
-            cadenceRpm: estimatedCadence,
+            powerW: activePowerW,
+            cadenceRpm: activeCadenceRpm,
+            heartRateBpm: activeHeartRateBpm,
             brake: this.brakeInput,
           },
           this.route,
           this.weather,
         );
+      }
+
+      // Send live gradient, headwind, Crr, Cw, and Tacx NEO Road Feel surface to paired trainer (~3 Hz debounced)
+      if (trainerLive && !this.paused) {
+        const simTarget = this.physics.getTrainerSimulationTarget();
+        this.ble.sendSimulationTarget({
+          effectiveGrade: simTarget.effectiveGrade,
+          headwindMs: simTarget.headwindMs,
+          crr: simTarget.crr,
+          cw: simTarget.cw,
+          surface: simTarget.surface,
+        });
       }
 
       const dist = this.physics.getDistanceM();

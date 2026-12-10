@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BleDeviceManager, type BleStatusEvent } from '@swiss-cycling/ble';
 import type {
   BuildingFootprint,
   RoutePackage,
@@ -20,18 +21,31 @@ const PRESET_LABELS: Array<{ key: Exclude<WeatherPreset, 'live'>; label: string 
   { key: 'alpine_night', label: 'Alpine Night' },
 ];
 
+function hrZoneColor(bpm: number | null): string {
+  if (bpm === null || bpm <= 0) return '#94a3b8';
+  if (bpm >= 172) return '#f43f5e';
+  if (bpm >= 156) return '#fb923c';
+  if (bpm >= 138) return '#facc15';
+  if (bpm >= 118) return '#4ade80';
+  return '#38bdf8';
+}
+
 export const App: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<SceneManager | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bleManager = useMemo(() => new BleDeviceManager(), []);
+
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
+  const [bleStatus, setBleStatus] = useState<BleStatusEvent>(() => bleManager.getStatus());
 
   const {
     routes,
     activeRoute,
     weather,
     powerW,
+    trainerDifficulty,
     cameraMode,
     paused,
     loadingRoute,
@@ -47,6 +61,7 @@ export const App: React.FC = () => {
     setWeather,
     selectWeatherPreset,
     setPowerW,
+    setTrainerDifficulty,
     setCameraMode,
     setPaused,
     setLoadingRoute,
@@ -54,12 +69,20 @@ export const App: React.FC = () => {
     updateSimulationSnapshot,
   } = useRideStore();
 
+  // 0. Subscribe to live Web Bluetooth trainer & HRM state
+  useEffect(() => {
+    const unsub = bleManager.subscribe(setBleStatus);
+    return () => {
+      unsub();
+    };
+  }, [bleManager]);
+
   // 1. Mount Three.js SceneManager
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
-    const mgr = new SceneManager(el, (snap) => {
+    const mgr = new SceneManager(el, bleManager, (snap) => {
       updateSimulationSnapshot(
         snap.telemetry,
         snap.fps,
@@ -83,7 +106,7 @@ export const App: React.FC = () => {
       mgr.dispose();
       sceneRef.current = null;
     };
-  }, [updateSimulationSnapshot]);
+  }, [bleManager, updateSimulationSnapshot]);
 
   // 2. Load bundled Swiss routes & weather presets from @swiss-cycling/api
   useEffect(() => {
@@ -107,7 +130,6 @@ export const App: React.FC = () => {
           setWeatherPresets(presetsData.presets);
         }
 
-        // Load Gotthard Tremola (or first available route) automatically
         const preferred =
           routesData.routes.find((r) => r.id === 'swiss-gotthard-tremola') ??
           routesData.routes[0];
@@ -139,6 +161,10 @@ export const App: React.FC = () => {
   }, [powerW]);
 
   useEffect(() => {
+    sceneRef.current?.setTrainerDifficulty(trainerDifficulty);
+  }, [trainerDifficulty]);
+
+  useEffect(() => {
     sceneRef.current?.setWeather(weather);
   }, [weather]);
 
@@ -150,7 +176,7 @@ export const App: React.FC = () => {
     sceneRef.current?.setPaused(paused);
   }, [paused]);
 
-  // 4. Keyboard controls (W/S power, Space brake, C camera, P pause)
+  // 4. Keyboard controls (W/S virtual power, Space brake, C camera, P pause)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
@@ -192,7 +218,6 @@ export const App: React.FC = () => {
         return;
       }
       const data = (await res.json()) as { buildings: BuildingFootprint[] };
-      // Only apply if user hasn't already switched to a different route
       if (useRideStore.getState().activeRoute?.id === routeId) {
         sceneRef.current?.setOsmBuildings(data.buildings ?? []);
       }
@@ -278,6 +303,13 @@ export const App: React.FC = () => {
     }
   }
 
+  const trainerConnected = bleStatus.trainer.state === 'connected';
+  const hrmConnected = bleStatus.hrm.state === 'connected';
+
+  const displayedPowerW = Math.round(telemetry?.powerW ?? (trainerConnected ? bleStatus.trainer.powerW : powerW));
+  const displayedCadence = Math.round(telemetry?.cadenceRpm ?? bleStatus.trainer.cadenceRpm);
+  const displayedHr = telemetry?.heartRateBpm ?? bleStatus.hrm.bpm;
+
   const speedKmh = (telemetry?.speedMs ?? 0) * 3.6;
   const gradePct = (telemetry?.grade ?? 0) * 100;
   const elevationM = telemetry?.elevationM ?? activeRoute?.originLV95.elevation ?? 0;
@@ -289,13 +321,17 @@ export const App: React.FC = () => {
     <div className="viewport-root">
       <div ref={containerRef} className="canvas-container" />
 
-      {/* Top Left: Swiss Brand & Active Telemetry */}
+      {/* Top Left: Swiss Brand & Live Cycling Computer Telemetry */}
       <div className="hud-top-left glass-panel">
         <div className="brand-row">
           <span className="swiss-badge">+</span>
           <div>
             <div className="brand-title">ALPENRIDE</div>
-            <div className="brand-sub">swisstopo 3D · 60 Hz Physics Preview</div>
+            <div className="brand-sub">
+              {trainerConnected
+                ? `Tacx Live (${bleStatus.trainer.protocol.toUpperCase()})`
+                : 'swisstopo 3D · 60 Hz Physics'}
+            </div>
           </div>
           <span className="perf-pill">
             {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} · B:
@@ -304,14 +340,41 @@ export const App: React.FC = () => {
           </span>
         </div>
 
-        <div className="metrics-grid">
+        <div className="metrics-grid metrics-grid-5">
           <div className="metric-card accent">
-            <div className="metric-label">POWER</div>
+            <div className="metric-label">
+              {trainerConnected ? 'TACX PWR' : 'POWER'}
+            </div>
             <div className="metric-value">
-              {powerW}
+              {displayedPowerW}
               <span className="metric-unit">W</span>
             </div>
-            <div className="metric-sub">{(powerW / 75).toFixed(2)} W/kg</div>
+            <div className="metric-sub">
+              {(displayedPowerW / 75).toFixed(2)} W/kg · {displayedCadence} rpm
+            </div>
+          </div>
+
+          <div
+            className={`metric-card ${hrmConnected ? 'hr-live' : 'hr-clickable'}`}
+            onClick={() => {
+              if (!hrmConnected && bleStatus.supported) void bleManager.connectHrm();
+            }}
+            title={hrmConnected ? `${bleStatus.hrm.deviceName ?? 'HRM'}` : 'Click to pair BLE Heart Rate Monitor'}
+          >
+            <div className="metric-label">
+              <span className={hrmConnected ? 'heart-dot pulsing' : 'heart-dot'}>♥</span> HR
+            </div>
+            <div className="metric-value" style={{ color: hrZoneColor(displayedHr) }}>
+              {displayedHr !== null && displayedHr > 0 ? displayedHr : '--'}
+              <span className="metric-unit">bpm</span>
+            </div>
+            <div className="metric-sub">
+              {hrmConnected
+                ? bleStatus.hrm.batteryPct !== null
+                  ? `Bat ${bleStatus.hrm.batteryPct}%`
+                  : 'Connected'
+                : 'Click to pair'}
+            </div>
           </div>
 
           <div className="metric-card">
@@ -341,14 +404,14 @@ export const App: React.FC = () => {
           </div>
 
           <div className="metric-card">
-            <div className="metric-label">DISTANCE</div>
+            <div className="metric-label">DIST</div>
             <div className="metric-value">
               {distKm.toFixed(2)}
               <span className="metric-unit">km</span>
             </div>
             <div className="metric-sub">
               Wind {headwindKmh >= 0 ? '+' : ''}
-              {headwindKmh.toFixed(0)} km/h · ρ {airDensity.toFixed(2)}
+              {headwindKmh.toFixed(0)} · ρ {airDensity.toFixed(2)}
             </div>
           </div>
         </div>
@@ -357,23 +420,154 @@ export const App: React.FC = () => {
           <div className="surface-strip">
             <span className={`chip chip-${telemetry.surface}`}>
               Surface: {telemetry.surface.toUpperCase()}
-              {telemetry.surface === 'cobblestone' ? ' (Tacx Road Feel)' : ''}
+              {telemetry.surface === 'cobblestone' && trainerConnected && bleStatus.trainer.roadFeelEnabled
+                ? ' · NEO Road Feel Active'
+                : ''}
             </span>
             {telemetry.structure !== 'normal' && (
               <span className="chip chip-structure">{telemetry.structure.toUpperCase()}</span>
+            )}
+            {trainerConnected && (
+              <span className="chip chip-ble">
+                Trainer Sim: {bleStatus.trainer.lastSentGradePct >= 0 ? '+' : ''}
+                {bleStatus.trainer.lastSentGradePct.toFixed(1)}%
+              </span>
             )}
           </div>
         )}
       </div>
 
-      {/* Top Right: Collapsible Route, GPX & Weather Drawer */}
+      {/* Top Right: Collapsible BLE Devices, Route, GPX & Weather Drawer */}
       <div className="hud-top-right">
         <button className="drawer-toggle glass-panel" onClick={() => setDrawerOpen((v) => !v)}>
-          {drawerOpen ? 'Hide Controls' : 'Routes & Weather'}
+          {drawerOpen ? 'Hide Controls' : 'Sensors & Routes'}
         </button>
 
         {drawerOpen && (
           <div className="control-drawer glass-panel">
+            {/* Bluetooth Hardware Section: Tacx NEO Bike + Heart Rate Monitor */}
+            <div className="section-title">Bluetooth Sensors (Web BLE)</div>
+            {!bleStatus.supported && (
+              <div className="error-text">
+                Web Bluetooth requires Chrome, Edge, or Brave on desktop/Android.
+              </div>
+            )}
+
+            <div className="ble-device-row">
+              <div className="ble-info">
+                <span
+                  className={`ble-dot ${
+                    trainerConnected
+                      ? 'ok'
+                      : bleStatus.trainer.state === 'reconnecting'
+                        ? 'warn'
+                        : bleStatus.trainer.state === 'error'
+                          ? 'err'
+                          : ''
+                  }`}
+                />
+                <div>
+                  <div className="ble-name">
+                    {bleStatus.trainer.deviceName ?? 'Tacx NEO Bike / Trainer'}
+                  </div>
+                  <div className="ble-sub">
+                    {trainerConnected
+                      ? `${bleStatus.trainer.protocol.toUpperCase()} · ${bleStatus.trainer.powerW} W · ${Math.round(bleStatus.trainer.cadenceRpm)} rpm`
+                      : bleStatus.trainer.state === 'idle'
+                        ? 'Not connected (Virtual mode)'
+                        : bleStatus.trainer.state}
+                  </div>
+                </div>
+              </div>
+              {trainerConnected ? (
+                <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectTrainer()}>
+                  Disconnect
+                </button>
+              ) : (
+                <button
+                  className="btn-ble-connect"
+                  disabled={!bleStatus.supported || bleStatus.trainer.state === 'scanning'}
+                  onClick={() => void bleManager.connectTrainer()}
+                >
+                  {bleStatus.trainer.state === 'scanning' ? 'Pairing...' : 'Connect'}
+                </button>
+              )}
+            </div>
+            {bleStatus.trainer.error && (
+              <div className="error-text">{bleStatus.trainer.error}</div>
+            )}
+
+            <div className="ble-device-row">
+              <div className="ble-info">
+                <span
+                  className={`ble-dot ${
+                    hrmConnected
+                      ? 'ok'
+                      : bleStatus.hrm.state === 'reconnecting'
+                        ? 'warn'
+                        : bleStatus.hrm.state === 'error'
+                          ? 'err'
+                          : ''
+                  }`}
+                />
+                <div>
+                  <div className="ble-name">
+                    {bleStatus.hrm.deviceName ?? 'Heart Rate Monitor'}
+                  </div>
+                  <div className="ble-sub">
+                    {hrmConnected
+                      ? `${bleStatus.hrm.bpm ?? '--'} bpm${
+                          bleStatus.hrm.batteryPct !== null
+                            ? ` · ${bleStatus.hrm.batteryPct}% bat`
+                            : ''
+                        }`
+                      : bleStatus.hrm.state === 'idle'
+                        ? 'BLE 0x180D strap / watch'
+                        : bleStatus.hrm.state}
+                  </div>
+                </div>
+              </div>
+              {hrmConnected ? (
+                <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectHrm()}>
+                  Disconnect
+                </button>
+              ) : (
+                <button
+                  className="btn-ble-connect"
+                  disabled={!bleStatus.supported || bleStatus.hrm.state === 'scanning'}
+                  onClick={() => void bleManager.connectHrm()}
+                >
+                  {bleStatus.hrm.state === 'scanning' ? 'Pairing...' : 'Connect'}
+                </button>
+              )}
+            </div>
+            {bleStatus.hrm.error && <div className="error-text">{bleStatus.hrm.error}</div>}
+
+            {trainerConnected && (
+              <div className="trainer-opts">
+                <div className="slider-row">
+                  <span className="mini-label">Grade Scale</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(trainerDifficulty * 100)}
+                    onChange={(e) => setTrainerDifficulty(Number(e.target.value) / 100)}
+                  />
+                  <span className="slider-val">{Math.round(trainerDifficulty * 100)}%</span>
+                </div>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={bleStatus.trainer.roadFeelEnabled}
+                    onChange={(e) => bleManager.setRoadFeelEnabled(e.target.checked)}
+                  />
+                  <span>Tacx NEO Road Feel (Cobbles / Gravel / Bridges)</span>
+                </label>
+              </div>
+            )}
+
             <div className="section-title">Swiss Pass / Route</div>
             <select
               className="control-select"
@@ -413,18 +607,22 @@ export const App: React.FC = () => {
             </div>
             {importError && <div className="error-text">{importError}</div>}
 
-            <div className="section-title">Virtual Power (W/S Keys)</div>
-            <div className="slider-row">
-              <input
-                type="range"
-                min={0}
-                max={600}
-                step={5}
-                value={powerW}
-                onChange={(e) => setPowerW(Number(e.target.value))}
-              />
-              <span className="slider-val">{powerW} W</span>
-            </div>
+            {!trainerConnected && (
+              <>
+                <div className="section-title">Virtual Power (W/S Keys)</div>
+                <div className="slider-row">
+                  <input
+                    type="range"
+                    min={0}
+                    max={600}
+                    step={5}
+                    value={powerW}
+                    onChange={(e) => setPowerW(Number(e.target.value))}
+                  />
+                  <span className="slider-val">{powerW} W</span>
+                </div>
+              </>
+            )}
 
             <div className="section-title">Camera Mode (C Key)</div>
             <div className="segmented">
@@ -462,7 +660,7 @@ export const App: React.FC = () => {
             </div>
             {liveWeatherStatus && <div className="hint-text">{liveWeatherStatus}</div>}
 
-            <div className="slider-row" style={{ marginTop: 8 }}>
+            <div className="slider-row" style={{ marginTop: 6 }}>
               <span className="mini-label">Sun</span>
               <input
                 type="range"
@@ -481,7 +679,7 @@ export const App: React.FC = () => {
             </div>
 
             <div className="attribution">
-              Terrain & Imagery: © swisstopo · Keys: W/S Power, Space Brake, C Camera
+              © swisstopo · Tip: Close Tacx app &amp; enable Open Bluetooth if bike isn&apos;t listed.
             </div>
           </div>
         )}

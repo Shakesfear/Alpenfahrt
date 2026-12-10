@@ -36,7 +36,7 @@ body,
   top: 16px;
   left: 16px;
   padding: 14px 16px;
-  width: 470px;
+  width: 575px;
   max-width: calc(100vw - 32px);
 }
 
@@ -86,6 +86,37 @@ body,
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
+}
+
+.metrics-grid-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.metric-card.hr-live {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.42);
+}
+
+.metric-card.hr-clickable {
+  cursor: pointer;
+}
+
+.metric-card.hr-clickable:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.heart-dot {
+  color: #f43f5e;
+  margin-right: 2px;
+}
+
+@keyframes pulseHeart {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.heart-dot.pulsing {
+  animation: pulseHeart 1s infinite;
 }
 
 .metric-card {
@@ -159,6 +190,12 @@ body,
   border: 1px solid rgba(56, 189, 248, 0.4);
 }
 
+.chip-ble {
+  background: rgba(34, 197, 94, 0.2);
+  color: #bbf7d0;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+}
+
 .hud-top-right {
   position: absolute;
   top: 16px;
@@ -167,7 +204,8 @@ body,
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  width: 310px;
+  width: 326px;
+  max-height: calc(100vh - 32px);
 }
 
 .drawer-toggle {
@@ -184,6 +222,109 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
+}
+
+.ble-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 9px;
+  padding: 7px 9px;
+}
+
+.ble-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ble-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.ble-dot.ok {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+
+.ble-dot.warn {
+  background: #f59e0b;
+}
+
+.ble-dot.err {
+  background: #ef4444;
+}
+
+.ble-name {
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ble-sub {
+  font-size: 10px;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-ble-connect {
+  background: #2563eb;
+  color: #fff;
+  border: none;
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-ble-connect:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.btn-ble-connect:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-ble-disconnect {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.trainer-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #cbd5e1;
+  cursor: pointer;
 }
 
 .section-title {
