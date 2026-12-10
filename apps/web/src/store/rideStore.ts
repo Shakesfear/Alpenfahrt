@@ -1,0 +1,85 @@
+import { create } from 'zustand';
+import {
+  DEFAULT_WEATHER_STATE,
+  type RoutePackage,
+  type TelemetryFrame,
+  type WeatherPreset,
+  type WeatherState,
+} from '@swiss-cycling/shared';
+import type { CameraMode } from '../render/CameraRig.js';
+import type { TerrainStatus } from '../render/TerrainSystem.js';
+
+export interface RouteSummaryItem {
+  id: string;
+  name: string;
+  region: string | null;
+  isBundled: boolean;
+  totalDistanceM: number;
+  totalAscentM: number;
+  maxElevationM: number;
+}
+
+interface RideStoreState {
+  routes: RouteSummaryItem[];
+  activeRoute: RoutePackage | null;
+  weatherPresets: Record<string, WeatherState>;
+  weather: WeatherState;
+  powerW: number;
+  cameraMode: CameraMode;
+  paused: boolean;
+  loadingRoute: boolean;
+  importError: string | null;
+  telemetry: TelemetryFrame | null;
+  fps: number;
+  drawCalls: number;
+  terrain: TerrainStatus;
+
+  setRoutes: (routes: RouteSummaryItem[]) => void;
+  setActiveRoute: (route: RoutePackage) => void;
+  setWeatherPresets: (presets: Record<string, WeatherState>) => void;
+  setWeather: (weather: WeatherState) => void;
+  selectWeatherPreset: (preset: Exclude<WeatherPreset, 'live'>) => void;
+  setPowerW: (watts: number) => void;
+  setCameraMode: (mode: CameraMode) => void;
+  setPaused: (paused: boolean) => void;
+  setLoadingRoute: (loading: boolean) => void;
+  setImportError: (err: string | null) => void;
+  updateSimulationSnapshot: (
+    telemetry: TelemetryFrame,
+    fps: number,
+    drawCalls: number,
+    terrain: TerrainStatus,
+  ) => void;
+}
+
+export const useRideStore = create<RideStoreState>((set, get) => ({
+  routes: [],
+  activeRoute: null,
+  weatherPresets: {},
+  weather: { ...DEFAULT_WEATHER_STATE },
+  powerW: 240,
+  cameraMode: 'cockpit',
+  paused: false,
+  loadingRoute: false,
+  importError: null,
+  telemetry: null,
+  fps: 60,
+  drawCalls: 0,
+  terrain: { nearLoaded: 0, farLoaded: 0, pending: 0, error: null },
+
+  setRoutes: (routes) => set({ routes }),
+  setActiveRoute: (activeRoute) => set({ activeRoute, importError: null }),
+  setWeatherPresets: (weatherPresets) => set({ weatherPresets }),
+  setWeather: (weather) => set({ weather }),
+  selectWeatherPreset: (preset) => {
+    const found = get().weatherPresets[preset];
+    if (found) set({ weather: { ...found } });
+  },
+  setPowerW: (watts) => set({ powerW: Math.max(0, Math.min(800, Math.round(watts))) }),
+  setCameraMode: (cameraMode) => set({ cameraMode }),
+  setPaused: (paused) => set({ paused }),
+  setLoadingRoute: (loadingRoute) => set({ loadingRoute }),
+  setImportError: (importError) => set({ importError }),
+  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain) =>
+    set({ telemetry, fps, drawCalls, terrain }),
+}));

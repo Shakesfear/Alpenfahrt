@@ -1,0 +1,154 @@
+import cors from '@fastify/cors';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { AppDatabase } from './db/database.js';
+import { seedBundledSwissRoutes } from './routes/bundledRoutes.js';
+import { OverpassEnricher } from './services/overpassEnricher.js';
+import { RouteConditioner } from './services/routeConditioner.js';
+import {
+  SwisstopoElevationService,
+  type FetchLike,
+} from './services/swisstopoElevation.js';
+import { WeatherService } from './services/weatherService.js';
+
+export interface CreateAppOptions {
+  dbPath?: string;
+  fetchFn?: FetchLike;
+  logger?: boolean;
+  seedBundledRoutes?: boolean;
+}
+
+const ImportRouteBodySchema = z.object({
+  gpxXml: z.string().min(20).max(15_000_000),
+  name: z.string().min(1).max(120).optional(),
+  region: z.string().min(1).max(120).optional(),
+  stationSpacingM: z.number().min(2).max(50).optional(),
+  skipElevationFetch: z.boolean().optional(),
+  skipOsmEnrichment: z.boolean().optional(),
+});
+
+const WeatherQuerySchema = z.object({
+  lat: z.coerce.number().min(-90).max(90),
+  lon: z.coerce.number().min(-180).max(180),
+  elevation: z.coerce.number().min(-500).max(6000).optional(),
+});
+
+export interface AppInstance {
+  app: FastifyInstance;
+  db: AppDatabase;
+  close: () => Promise<void>;
+}
+
+export async function createApp(options: CreateAppOptions = {}): Promise<AppInstance> {
+  const db = new AppDatabase(options.dbPath ?? ':memory:');
+  if (options.seedBundledRoutes !== false) {
+    seedBundledSwissRoutes(db);
+  }
+
+  const elevationOpts = options.fetchFn ? { fetchFn: options.fetchFn } : {};
+  const elevationService = new SwisstopoElevationService(db, elevationOpts);
+  const overpassEnricher = new OverpassEnricher(db, elevationOpts);
+  const routeConditioner = new RouteConditioner(db, elevationService, overpassEnricher);
+  const weatherService = new WeatherService(db, elevationOpts);
+
+  const app = Fastify({
+    logger: options.logger ?? false,
+    bodyLimit: 16 * 1024 * 1024, // 16 MB for large GPX files
+  });
+
+  await app.register(cors, {
+    origin: true,
+    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+  });
+
+  app.get('/api/health', async () => ({
+    status: 'ok',
+    service: '@swiss-cycling/api',
+    cache: db.getCacheStats(),
+  }));
+
+  app.get('/api/routes', async () => ({
+    routes: db.listRoutes(),
+  }));
+
+  app.get<{ Params: { id: string } }>('/api/routes/:id', async (req, reply) => {
+    const route = db.getRoute(req.params.id);
+    if (!route) {
+      return reply.code(404).send({ error: 'Route not found' });
+    }
+    return { route };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/routes/:id', async (req, reply) => {
+    const existing = db.getRoute(req.params.id);
+    if (!existing) {
+      return reply.code(404).send({ error: 'Route not found' });
+    }
+    const deleted = db.deleteRoute(req.params.id);
+    if (!deleted) {
+      return reply.code(400).send({ error: 'Bundled Swiss routes cannot be deleted' });
+    }
+    return { deleted: true, id: req.params.id };
+  });
+
+  app.post('/api/routes/import', async (req, reply) => {
+    const parsedBody = ImportRouteBodySchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      return reply.code(400).send({
+        error: 'Invalid GPX import payload',
+        details: parsedBody.error.flatten(),
+      });
+    }
+
+    try {
+      const condOpts: Parameters<RouteConditioner['conditionGpx']>[1] = {};
+      if (parsedBody.data.name !== undefined) condOpts.name = parsedBody.data.name;
+      if (parsedBody.data.region !== undefined) condOpts.region = parsedBody.data.region;
+      if (parsedBody.data.stationSpacingM !== undefined) {
+        condOpts.stationSpacingM = parsedBody.data.stationSpacingM;
+      }
+      if (parsedBody.data.skipElevationFetch !== undefined) {
+        condOpts.skipElevationFetch = parsedBody.data.skipElevationFetch;
+      }
+      if (parsedBody.data.skipOsmEnrichment !== undefined) {
+        condOpts.skipOsmEnrichment = parsedBody.data.skipOsmEnrichment;
+      }
+
+      const result = await routeConditioner.conditionGpx(parsedBody.data.gpxXml, condOpts);
+      return reply.code(201).send(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to parse GPX route';
+      return reply.code(422).send({ error: message });
+    }
+  });
+
+  app.get('/api/weather/presets', async () => ({
+    presets: weatherService.getPresets(),
+  }));
+
+  app.get('/api/weather', async (req, reply) => {
+    const parsedQuery = WeatherQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      return reply.code(400).send({
+        error: 'Invalid weather query parameters (lat, lon required)',
+        details: parsedQuery.error.flatten(),
+      });
+    }
+
+    const result = await weatherService.getLiveWeather(
+      parsedQuery.data.lat,
+      parsedQuery.data.lon,
+      parsedQuery.data.elevation,
+    );
+    return result;
+  });
+
+  return {
+    app,
+    db,
+    close: async () => {
+      await app.close();
+      db.close();
+    },
+  };
+}

@@ -75,4 +75,5 @@ export const SWISSTOPO_ENDPOINTS = {
   names3dTiles:
     'https://3d.geo.admin.ch/ch.swisstopo.swissnames3d.3d/v1/tileset.json',
   heightRestApi: 'https://api3.geo.admin.ch/rest/services/height',
+  profileRestApi: 'https://api3.geo.admin.ch/rest/services/profile.json',
 } as const;

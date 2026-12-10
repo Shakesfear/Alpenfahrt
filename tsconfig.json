@@ -3,6 +3,7 @@
   "references": [
     { "path": "./packages/shared" },
     { "path": "./packages/geo" },
-    { "path": "./packages/physics" }
+    { "path": "./packages/physics" },
+    { "path": "./apps/api" }
   ]
 }

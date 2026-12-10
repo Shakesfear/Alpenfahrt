@@ -14,6 +14,8 @@
     "typecheck": "tsc -b --dry && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",
+    "dev:api": "npm run start --workspace=@swiss-cycling/api",
+    "dev:web": "npm run dev --workspace=@swiss-cycling/web",
     "clean": "tsc -b --clean"
   },
   "devDependencies": {
