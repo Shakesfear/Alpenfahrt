@@ -148,7 +148,7 @@ export class SkyAtmosphere {
     this.scene = scene;
 
     // 1. Main Sky Dome with volumetric-style alpine clouds
-    const skyGeom = new THREE.SphereGeometry(32_000, 40, 24);
+    const skyGeom = new THREE.SphereGeometry(62_000, 40, 24);
     const makeSkyMat = () =>
       new THREE.ShaderMaterial({
         vertexShader: SKY_VERTEX_SHADER,
@@ -323,7 +323,7 @@ export class SkyAtmosphere {
     const valleyFogFactor = THREE.MathUtils.clamp(1 - heightAboveFog / 180, 0, 1);
     this.fog.density = inTunnel
       ? 0.011
-      : 0.000095 + weather.fogDensity * valleyFogFactor * 0.0062;
+      : 0.000038 + weather.fogDensity * valleyFogFactor * 0.0055;
     this.fog.color.copy(inTunnel ? new THREE.Color(0x16181c) : horizonColor);
 
     // Rain / snow particles

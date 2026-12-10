@@ -24,7 +24,7 @@ export class CameraRig {
   private crankAngle = 0;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.15, 45_000);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.18, 78_000);
     this.riderGroup.name = 'CyclistAvatar';
 
     const frameMat = new THREE.MeshStandardMaterial({

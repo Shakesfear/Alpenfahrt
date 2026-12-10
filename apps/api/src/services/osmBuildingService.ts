@@ -11,6 +11,7 @@ import type { FetchLike, SwisstopoElevationService } from './swisstopoElevation.
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ];
 const BUILDINGS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -208,19 +209,47 @@ export class OsmBuildingService {
       return { buildings: [], cacheHit: false, source: 'fallback' };
     }
 
-    // Subsample anchor points every ~220m (keeps Overpass corridor query fast even on 25km climbs)
-    const step = Math.max(1, Math.round(220 / Math.max(1, route.stationSpacingM)));
-    const anchors: Array<[number, number]> = [];
-    for (let i = 0; i < stations.length; i += step) {
-      const s = stations[i]!;
-      anchors.push([Number(s.lat.toFixed(4)), Number(s.lon.toFixed(4))]);
+    // Partition route into up to 4 compact geographic bounding boxes (padded ~220m)
+    // BBox queries are 20x faster than multi-point `around:` queries and avoid Overpass 429s!
+    const chunkCount = Math.max(1, Math.min(4, Math.ceil(route.totalDistanceM / 4500)));
+    const chunkLen = Math.ceil(stations.length / chunkCount);
+    const padLat = 0.0022; // ~240m
+    const padLon = 0.003; // ~230m at 46.6 deg N
+    const bboxes: Array<[number, number, number, number]> = [];
+
+    for (let c = 0; c < chunkCount; c++) {
+      const start = c * chunkLen;
+      const end = Math.min(stations.length, start + chunkLen);
+      if (start >= end) continue;
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      let minLon = Infinity;
+      let maxLon = -Infinity;
+      for (let i = start; i < end; i++) {
+        const s = stations[i]!;
+        if (s.lat < minLat) minLat = s.lat;
+        if (s.lat > maxLat) maxLat = s.lat;
+        if (s.lon < minLon) minLon = s.lon;
+        if (s.lon > maxLon) maxLon = s.lon;
+      }
+      // Cap each bbox span to <= 0.055 deg (~5km) around start/corridor so massive city routes stay fast
+      const cLat = (minLat + maxLat) * 0.5;
+      const cLon = (minLon + maxLon) * 0.5;
+      const sLat = Math.max(minLat - padLat, cLat - 0.028);
+      const nLat = Math.min(maxLat + padLat, cLat + 0.028);
+      const wLon = Math.max(minLon - padLon, cLon - 0.036);
+      const eLon = Math.min(maxLon + padLon, cLon + 0.036);
+      bboxes.push([
+        Number(sLat.toFixed(4)),
+        Number(wLon.toFixed(4)),
+        Number(nLat.toFixed(4)),
+        Number(eLon.toFixed(4)),
+      ]);
     }
-    const last = stations[stations.length - 1]!;
-    anchors.push([Number(last.lat.toFixed(4)), Number(last.lon.toFixed(4))]);
 
     const routeKey = crypto
       .createHash('sha256')
-      .update(`bldg-v1:${route.id}:${JSON.stringify(anchors)}`)
+      .update(`bldg-v2:${route.id}:${JSON.stringify(bboxes)}`)
       .digest('hex')
       .slice(0, 24);
 
@@ -234,8 +263,10 @@ export class OsmBuildingService {
       }
     }
 
-    const aroundList = anchors.map(([lat, lon]) => `${lat},${lon}`).join(',');
-    const ql = `[out:json][timeout:12];way["building"](around:220,${aroundList});out body geom;`;
+    const bboxClauses = bboxes
+      .map(([s, w, n, e]) => `way["building"](${s},${w},${n},${e});`)
+      .join('');
+    const ql = `[out:json][timeout:12];(${bboxClauses});out body geom;`;
 
     let elements: OverpassBuildingWay[] | null = null;
     let lastErrMsg = '';

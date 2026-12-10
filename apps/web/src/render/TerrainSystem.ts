@@ -11,6 +11,7 @@ import {
 
 interface TerrainLayerJson {
   tiles?: string[];
+  version?: string;
 }
 
 interface LoadedTerrainTile {
@@ -36,11 +37,11 @@ export interface TerrainShaderUniforms {
 }
 
 const NEAR_ZOOM = 13; // ~1.7 km x 2.4 km high-detail swissALTI3D tiles
-const NEAR_RADIUS = 1; // 3x3 grid around rider
-const FAR_ZOOM = 11; // ~6.8 km x 9.7 km alpine panorama
-const FAR_RADIUS = 2; // 5x5 grid (~35 km alpine horizon)
+const NEAR_RADIUS = 2; // 5x5 grid (~9 km x 12 km high-res terrain all around rider)
+const FAR_ZOOM = 11; // ~6.8 km x 9.7 km alpine panorama tiles
+const FAR_RADIUS = 3; // 7x7 grid (~48 km x 68 km 360-degree alpine topography!)
 
-const SWISSIMAGE_NEAR_Z = 16; // Crisp high-res SWISSIMAGE for near terrain
+const SWISSIMAGE_NEAR_Z = 15; // Sharp, fast-loading SWISSIMAGE orthophotos for 5x5 near ring
 const SWISSIMAGE_FAR_Z = 13;
 
 // Average Swiss geoid undulation (ellipsoidal Cesium height -> Swiss orthometric LN02 m ü. M.)
@@ -179,6 +180,7 @@ export class TerrainSystem {
   };
 
   private tileUrlTemplate: string | null = null;
+  private tileVersion = '1.43646.0';
   private layerInitPromise: Promise<void> | null = null;
   private lastCenterNearKey = '';
   private lastError: string | null = null;
@@ -263,9 +265,13 @@ export class TerrainSystem {
         if (!res.ok) throw new Error(`layer.json HTTP ${res.status}`);
         const meta = (await res.json()) as TerrainLayerJson;
         const tpl = meta.tiles?.[0] ?? '{z}/{x}/{y}.terrain';
-        this.tileUrlTemplate = tpl.startsWith('http')
-          ? tpl
-          : new URL(tpl, base).href;
+        if (meta.version) {
+          this.tileVersion = meta.version;
+        }
+        // IMPORTANT: Do NOT pass `{z}/{x}/{y}` through `new URL()`, which percent-encodes braces to %7Bz%7D!
+        const cleanBase = base.endsWith('/') ? base : `${base}/`;
+        const cleanTpl = tpl.replace(/^\/+/, '');
+        this.tileUrlTemplate = tpl.startsWith('http') ? tpl : `${cleanBase}${cleanTpl}`;
         this.lastError = null;
       } catch (err) {
         this.lastError =
@@ -325,10 +331,10 @@ export class TerrainSystem {
     this.pendingKeys.add(key);
 
     const url = this.tileUrlTemplate
-      .replace('{z}', String(z))
-      .replace('{x}', String(x))
-      .replace('{y}', String(y))
-      .replace('{version}', '1.0.0');
+      .replaceAll('{z}', String(z))
+      .replaceAll('{x}', String(x))
+      .replaceAll('{y}', String(y))
+      .replaceAll('{version}', this.tileVersion);
 
     try {
       const res = await fetch(url, {
