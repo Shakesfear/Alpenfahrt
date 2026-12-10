@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { TilesRenderer } from '3d-tiles-renderer';
+import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
 import { geodeticToEcef, lv95ToWGS84, type FloatingOrigin } from '@swiss-cycling/geo';
 import { SWISSTOPO_ENDPOINTS, type LV95Coordinate } from '@swiss-cycling/shared';
 
@@ -253,6 +255,13 @@ function createSwissBuildings3DMaterial(
 export class SwissBuildings3DSystem {
   public readonly group = new THREE.Group();
   private tilesRenderer: TilesRenderer | null = null;
+  private dracoLoader: DRACOLoader | null = null;
+  /**
+   * Dedicated culling camera synced to the main camera each frame, with a 2.6 km far plane
+   * so `TilesRenderer` streams ONLY buildings within 2.6 km of the rider instead of filling
+   * its LRU cache with distant tiles across the 75 km mountain horizon.
+   */
+  private readonly buildingsCamera = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2600);
   private sharedMaterial: THREE.MeshStandardMaterial | null = null;
   private readonly uniforms: SwissBuildingsUniforms = {
     uOriginElevationM: { value: 1500 },
@@ -287,22 +296,42 @@ export class SwissBuildings3DSystem {
     if (this.disposed) return;
 
     this.sharedMaterial = createSwissBuildings3DMaterial(this.uniforms);
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath('/draco/');
+    this.dracoLoader = dracoLoader;
+
     const tiles = new TilesRenderer(SWISSTOPO_ENDPOINTS.buildings3dTiles);
+    // swisstopo swissBUILDINGS3D .b3dm payloads use Draco compression + Cesium RTC centers
+    tiles.registerPlugin(
+      new GLTFExtensionsPlugin({
+        dracoLoader,
+        rtc: true,
+        metadata: true,
+        autoDispose: false,
+      }),
+    );
 
     // Tune screen-space error & LRU memory budget for crisp village buildings at 60 FPS
-    tiles.errorTarget = 6;
-    tiles.maxDepth = 16;
-    tiles.lruCache.minSize = 60;
-    tiles.lruCache.maxSize = 220;
+    // Note: swisstopo sb3_0 (swissBUILDINGS3D 3.0) nests sub-tilesets 16–20 levels deep before
+    // leaf .b3dm files, so maxDepth MUST remain Infinity (default) rather than capping at 16.
+    tiles.errorTarget = 8;
+    tiles.maxDepth = Infinity;
+    tiles.lruCache.minSize = 300;
+    tiles.lruCache.maxSize = 800;
+    tiles.downloadQueue.maxJobs = 12;
     tiles.loadSiblings = false;
 
-    tiles.setCamera(camera);
-    tiles.setResolutionFromRenderer(camera, renderer);
+    this.syncCullingCamera(camera);
+    tiles.setCamera(this.buildingsCamera);
+    tiles.setResolutionFromRenderer(this.buildingsCamera, renderer);
 
     tiles.addEventListener('load-model', (event: { scene: THREE.Object3D }) => {
       this.loadedTilesCount++;
       event.scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
+          if (!obj.geometry.attributes['normal']) {
+            obj.geometry.computeVertexNormals();
+          }
           obj.material = this.sharedMaterial!;
           obj.castShadow = true;
           obj.receiveShadow = true;
@@ -335,11 +364,27 @@ export class SwissBuildings3DSystem {
     this.tilesRenderer.group.matrixAutoUpdate = false;
     this.tilesRenderer.group.matrix.copy(ecefToLocal);
     this.tilesRenderer.group.matrixWorldNeedsUpdate = true;
+    this.group.updateMatrixWorld(true);
+  }
+
+  private syncCullingCamera(camera: THREE.PerspectiveCamera): void {
+    camera.updateMatrixWorld();
+    this.buildingsCamera.fov = camera.fov;
+    this.buildingsCamera.aspect = camera.aspect;
+    this.buildingsCamera.near = Math.max(0.5, camera.near);
+    this.buildingsCamera.far = 2600;
+    this.buildingsCamera.updateProjectionMatrix();
+    this.buildingsCamera.position.copy(camera.position);
+    this.buildingsCamera.quaternion.copy(camera.quaternion);
+    this.buildingsCamera.scale.copy(camera.scale);
+    this.buildingsCamera.updateMatrixWorld(true);
+    this.buildingsCamera.matrixWorldInverse.copy(this.buildingsCamera.matrixWorld).invert();
   }
 
   public resize(camera: THREE.PerspectiveCamera, renderer: THREE.WebGLRenderer): void {
     if (this.tilesRenderer) {
-      this.tilesRenderer.setResolutionFromRenderer(camera, renderer);
+      this.syncCullingCamera(camera);
+      this.tilesRenderer.setResolutionFromRenderer(this.buildingsCamera, renderer);
     }
   }
 
@@ -360,7 +405,7 @@ export class SwissBuildings3DSystem {
     this.uniforms.uWindowGlow.value = Math.max(duskStrength * 2.1, fogDensity * 0.65);
     this.uniforms.uWetness.value = Math.max(0, Math.min(1, wetness));
 
-    camera.updateMatrixWorld();
+    this.syncCullingCamera(camera);
     this.tilesRenderer.update();
   }
 
@@ -369,6 +414,10 @@ export class SwissBuildings3DSystem {
       this.group.remove(this.tilesRenderer.group);
       this.tilesRenderer.dispose();
       this.tilesRenderer = null;
+    }
+    if (this.dracoLoader) {
+      this.dracoLoader.dispose();
+      this.dracoLoader = null;
     }
     if (this.sharedMaterial) {
       this.sharedMaterial.dispose();
