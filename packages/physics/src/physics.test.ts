@@ -1,0 +1,243 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_RIDER_CONFIG,
+  DEFAULT_WEATHER_STATE,
+  type RoutePackage,
+  type RouteStation,
+  type SurfaceType,
+  type WeatherState,
+} from '@swiss-cycling/shared';
+import { computeAirDensity, projectWindVector } from './atmosphere.js';
+import { CyclingPhysicsEngine } from './cyclingPhysics.js';
+
+function createSyntheticRoute(options: {
+  lengthM?: number;
+  grade?: number;
+  baseElevationM?: number;
+  curvature?: number;
+  headingRad?: number;
+  surface?: SurfaceType;
+}): RoutePackage {
+  const lengthM = options.lengthM ?? 5000;
+  const grade = options.grade ?? 0;
+  const baseEle = options.baseElevationM ?? 500;
+  const curvature = options.curvature ?? 0;
+  const headingRad = options.headingRad ?? 0;
+  const surface = options.surface ?? 'asphalt';
+  const spacing = 10;
+  const count = Math.floor(lengthM / spacing) + 1;
+
+  const stations: RouteStation[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = i * spacing;
+    stations.push({
+      distanceM: d,
+      lat: 46.57,
+      lon: 8.41,
+      east: 2_675_000 + d * Math.sin(headingRad),
+      north: 1_158_000 + d * Math.cos(headingRad),
+      elevationM: baseEle + d * grade,
+      grade,
+      curvature,
+      headingRad,
+      roadWidthM: 6,
+      surface,
+      structure: 'normal',
+    });
+  }
+
+  return {
+    id: 'synthetic-test',
+    name: 'Synthetic Benchmark Route',
+    isSwiss: true,
+    stationSpacingM: spacing,
+    totalDistanceM: lengthM,
+    totalAscentM: grade > 0 ? lengthM * grade : 0,
+    totalDescentM: grade < 0 ? -lengthM * grade : 0,
+    minElevationM: Math.min(baseEle, baseEle + lengthM * grade),
+    maxElevationM: Math.max(baseEle, baseEle + lengthM * grade),
+    originLV95: { east: 2_675_000, north: 1_158_000, elevation: baseEle },
+    boundsLV95: {
+      minEast: 2_675_000,
+      maxEast: 2_675_000 + lengthM,
+      minNorth: 1_158_000,
+      maxNorth: 1_158_000 + lengthM,
+    },
+    stations,
+  };
+}
+
+describe('Alpine Atmosphere & Vector Wind', () => {
+  it('computes standard sea-level density (~1.225 kg/m^3) and ~22-25% thinner air on Furka Pass (2429m)', () => {
+    const isaWeather: WeatherState = {
+      ...DEFAULT_WEATHER_STATE,
+      temperatureC: 15,
+      referenceElevationM: 0,
+      seaLevelPressureHpa: 1013.25,
+      humidityPct: 0,
+    };
+
+    const rhoSea = computeAirDensity(0, isaWeather);
+    const rhoFurka = computeAirDensity(2429, isaWeather);
+
+    expect(rhoSea).toBeCloseTo(1.225, 2);
+    expect(rhoFurka).toBeGreaterThan(0.93);
+    expect(rhoFurka).toBeLessThan(0.99);
+    expect(rhoFurka / rhoSea).toBeLessThan(0.8);
+  });
+
+  it('projects wind accurately across headwind, tailwind, crosswind, and tunnel occlusion', () => {
+    // Wind blowing FROM North (0 deg) at 10 m/s
+    // Riding North (0 rad) -> pure +10 m/s headwind
+    const head = projectWindVector(10, 0, 0, 'normal');
+    expect(head.headwindMs).toBeCloseTo(10, 5);
+    expect(head.crosswindMs).toBeCloseTo(0, 5);
+
+    // Riding South (PI rad) -> pure -10 m/s tailwind
+    const tail = projectWindVector(10, 0, Math.PI, 'normal');
+    expect(tail.headwindMs).toBeCloseTo(-10, 5);
+
+    // Riding West (3*PI/2 rad) -> wind from North comes from rider's right (+10 m/s crosswind)
+    const cross = projectWindVector(10, 0, (3 * Math.PI) / 2, 'normal');
+    expect(cross.headwindMs).toBeCloseTo(0, 5);
+    expect(cross.crosswindMs).toBeCloseTo(10, 5);
+
+    // Inside a tunnel -> zero wind
+    const tunnel = projectWindVector(10, 0, 0, 'tunnel');
+    expect(tunnel.headwindMs).toBe(0);
+    expect(tunnel.crosswindMs).toBe(0);
+  });
+});
+
+describe('60 Hz Realistic Cycling Physics Benchmarks', () => {
+  const calmSeaWeather: WeatherState = {
+    ...DEFAULT_WEATHER_STATE,
+    temperatureC: 15,
+    referenceElevationM: 0,
+    seaLevelPressureHpa: 1013.25,
+    humidityPct: 40,
+    windSpeedMs: 0,
+    wetness: 0,
+  };
+
+  it('matches real-world 8% alpine climb speed (~12.0 - 12.7 km/h) at 250 W for 75 kg rider + 8.2 kg bike', () => {
+    const route = createSyntheticRoute({ grade: 0.08, baseElevationM: 1500 });
+    const engine = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+
+    // Simulate 90 seconds at steady 250W
+    for (let i = 0; i < 90 * 60; i++) {
+      engine.stepFixedTick({ powerW: 250, cadenceRpm: 80 }, route, calmSeaWeather);
+    }
+
+    const speedKmh = engine.getSpeedMs() * 3.6;
+    expect(speedKmh).toBeGreaterThan(11.8);
+    expect(speedKmh).toBeLessThan(12.9);
+  });
+
+  it('matches real-world flat-road speed (~36 - 39 km/h) at 250 W in drops at sea level', () => {
+    const route = createSyntheticRoute({ grade: 0, baseElevationM: 0, lengthM: 10_000 });
+    const engine = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+
+    for (let i = 0; i < 120 * 60; i++) {
+      engine.stepFixedTick(
+        { powerW: 250, cadenceRpm: 90, postureOverride: 'drops' },
+        route,
+        calmSeaWeather,
+      );
+    }
+
+    const speedKmh = engine.getSpeedMs() * 3.6;
+    expect(speedKmh).toBeGreaterThan(36.0);
+    expect(speedKmh).toBeLessThan(39.5);
+  });
+
+  it('produces faster flat speed at high alpine altitude (2400m) than sea level at identical power', () => {
+    const seaRoute = createSyntheticRoute({ grade: 0, baseElevationM: 0, lengthM: 10_000 });
+    const alpineRoute = createSyntheticRoute({ grade: 0, baseElevationM: 2400, lengthM: 10_000 });
+    const seaEngine = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+    const alpineEngine = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+
+    for (let i = 0; i < 120 * 60; i++) {
+      seaEngine.stepFixedTick({ powerW: 250, cadenceRpm: 90, postureOverride: 'drops' }, seaRoute, calmSeaWeather);
+      alpineEngine.stepFixedTick({ powerW: 250, cadenceRpm: 90, postureOverride: 'drops' }, alpineRoute, calmSeaWeather);
+    }
+
+    expect(alpineEngine.getSpeedMs()).toBeGreaterThan(seaEngine.getSpeedMs() * 1.05);
+  });
+
+  it('slows down on cobblestones (Gotthard Tremola) compared to smooth asphalt at equal power', () => {
+    const asphaltRoute = createSyntheticRoute({ grade: 0.05, surface: 'asphalt' });
+    const cobbleRoute = createSyntheticRoute({ grade: 0.05, surface: 'cobblestone' });
+    const eAsphalt = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+    const eCobble = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+
+    for (let i = 0; i < 90 * 60; i++) {
+      eAsphalt.stepFixedTick({ powerW: 220, cadenceRpm: 80 }, asphaltRoute, calmSeaWeather);
+      eCobble.stepFixedTick({ powerW: 220, cadenceRpm: 80 }, cobbleRoute, calmSeaWeather);
+    }
+
+    expect(eCobble.getSpeedMs()).toBeLessThan(eAsphalt.getSpeedMs() * 0.94);
+  });
+
+  it('accelerates smoothly while coasting (0 W) down a -7% alpine descent', () => {
+    const descentRoute = createSyntheticRoute({ grade: -0.07, baseElevationM: 2000, lengthM: 8000 });
+    const engine = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+
+    for (let i = 0; i < 45 * 60; i++) {
+      engine.stepFixedTick({ powerW: 0, cadenceRpm: 0 }, descentRoute, calmSeaWeather);
+    }
+
+    const speedKmh = engine.getSpeedMs() * 3.6;
+    expect(speedKmh).toBeGreaterThan(55);
+    expect(speedKmh).toBeLessThan(85);
+    expect(engine.getTelemetry(0).posture).toBe('aero_tuck');
+  });
+
+  it('applies realistic lean angle and wet-hairpin corner braking assist on tight curves', () => {
+    // Tight 20m radius alpine hairpin (kappa = 1/20 = 0.05 rad/m) on a wet descent
+    const hairpinRoute = createSyntheticRoute({
+      grade: -0.06,
+      curvature: 0.05,
+      baseElevationM: 1800,
+      lengthM: 3000,
+    });
+    const wetWeather: WeatherState = { ...calmSeaWeather, wetness: 1.0 };
+    const engine = new CyclingPhysicsEngine({
+      ...DEFAULT_RIDER_CONFIG,
+      cornerBrakingAssist: true,
+    });
+    engine.reset(0, 18); // Enter at 64.8 km/h
+
+    for (let i = 0; i < 6 * 60; i++) {
+      engine.stepFixedTick({ powerW: 0, cadenceRpm: 0 }, hairpinRoute, wetWeather);
+    }
+
+    const tel = engine.getTelemetry(0);
+    // Wet asphalt mu=0.55, margin=0.72 -> safe corner speed ~ sqrt(0.55*0.72*9.81 / 0.05) ~ 8.8 m/s (~31.7 km/h)
+    expect(tel.speedMs).toBeLessThan(11.0);
+    expect(tel.leanAngleRad).toBeGreaterThan(0.15);
+    expect(tel.leanAngleRad).toBeLessThan(0.7);
+  });
+
+  it('is strictly deterministic across 30 Hz, 60 Hz, and 120 Hz render frame intervals', () => {
+    const route = createSyntheticRoute({ grade: 0.06, baseElevationM: 1200 });
+    const e30 = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+    const e60 = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+    const e120 = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+
+    const durationSec = 20;
+    for (let i = 0; i < durationSec * 30; i++) {
+      e30.advance(1 / 30, { powerW: 240, cadenceRpm: 85 }, route, calmSeaWeather);
+    }
+    for (let i = 0; i < durationSec * 60; i++) {
+      e60.advance(1 / 60, { powerW: 240, cadenceRpm: 85 }, route, calmSeaWeather);
+    }
+    for (let i = 0; i < durationSec * 120; i++) {
+      e120.advance(1 / 120, { powerW: 240, cadenceRpm: 85 }, route, calmSeaWeather);
+    }
+
+    expect(e30.getDistanceM()).toBeCloseTo(e60.getDistanceM(), 6);
+    expect(e120.getDistanceM()).toBeCloseTo(e60.getDistanceM(), 6);
+    expect(e30.getSpeedMs()).toBeCloseTo(e60.getSpeedMs(), 6);
+  });
+});

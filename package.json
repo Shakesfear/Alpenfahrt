@@ -1,0 +1,26 @@
+{
+  "name": "swiss-cycling-sim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Production browser-based Swiss indoor cycling simulator with swisstopo 3D, Tacx NEO Bike BLE, weather, and realistic cycling physics.",
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "tools/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --dry && npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "tsc -b --clean"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
