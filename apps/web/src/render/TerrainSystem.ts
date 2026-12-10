@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { FloatingOrigin, wgs84ToLV95 } from '@swiss-cycling/geo';
-import { SWISSTOPO_ENDPOINTS } from '@swiss-cycling/shared';
+import { SWISSTOPO_ENDPOINTS, type RoutePackage } from '@swiss-cycling/shared';
+import { RouteCorridorCarver } from './corridorCarver.js';
 import {
   geodeticTileBounds,
   lonLatToGeodeticTile,
@@ -36,16 +37,19 @@ export interface TerrainShaderUniforms {
   uWetness: { value: number };
 }
 
-const NEAR_ZOOM = 13; // ~1.7 km x 2.4 km high-detail swissALTI3D tiles
-const NEAR_RADIUS = 2; // 5x5 grid (~9 km x 12 km high-res terrain all around rider)
+const CORE_ZOOM = 14; // ~850 m x 1.2 km ultra-sharp swissALTI3D corridor tiles (~5-8m vertices!)
+const CORE_RADIUS = 1; // 3x3 grid right around the rider
+const NEAR_ZOOM = 13; // ~1.7 km x 2.4 km mid-field swissALTI3D tiles
+const NEAR_RADIUS = 2; // 5x5 grid (~9 km x 12 km terrain)
 const FAR_ZOOM = 11; // ~6.8 km x 9.7 km alpine panorama tiles
-const FAR_RADIUS = 3; // 7x7 grid (~48 km x 68 km 360-degree alpine topography!)
+const FAR_RADIUS = 3; // 7x7 grid (~48 km x 68 km 360-degree alpine horizon!)
 
-const SWISSIMAGE_NEAR_Z = 15; // Sharp, fast-loading SWISSIMAGE orthophotos for 5x5 near ring
+const SWISSIMAGE_CORE_Z = 16; // Crisp 10-30cm SWISSIMAGE right beside the road
+const SWISSIMAGE_NEAR_Z = 15;
 const SWISSIMAGE_FAR_Z = 13;
 
-// Average Swiss geoid undulation (ellipsoidal Cesium height -> Swiss orthometric LN02 m ü. M.)
-const CESIUM_TO_ORTHO_OFFSET_M = -49.5;
+// Verified directly against api3.geo.admin.ch: ch.swisstopo.terrain.3d stores exact Swiss orthometric heights (LN02 m ü. M.)
+const CESIUM_TO_ORTHO_OFFSET_M = 0.0;
 
 /**
  * Injects procedural alpine realism into swisstopo terrain materials:
@@ -182,19 +186,25 @@ export class TerrainSystem {
   private tileUrlTemplate: string | null = null;
   private tileVersion = '1.43646.0';
   private layerInitPromise: Promise<void> | null = null;
-  private lastCenterNearKey = '';
+  private lastCenterCoreKey = '';
   private lastError: string | null = null;
+  private carver: RouteCorridorCarver | null = null;
   private disposed = false;
 
   constructor() {
     this.group.name = 'SwisstopoTerrainGroup';
   }
 
+  /** Bind the active route so terrain vertices smoothly carve & conform to the road corridor */
+  public setRoute(route: RoutePackage | null): void {
+    this.carver = route ? new RouteCorridorCarver(route) : null;
+  }
+
   public getStatus(): TerrainStatus {
     let nearLoaded = 0;
     let farLoaded = 0;
     for (const tile of this.loadedTiles.values()) {
-      if (tile.z === NEAR_ZOOM) nearLoaded++;
+      if (tile.z >= NEAR_ZOOM) nearLoaded++;
       else farLoaded++;
     }
     return {
@@ -228,10 +238,10 @@ export class TerrainSystem {
 
     this.uniforms.uOriginElevationM.value = origin.getOrigin().elevation;
 
-    const nearCenter = lonLatToGeodeticTile(lon, lat, NEAR_ZOOM);
-    const centerKey = `${nearCenter.z}/${nearCenter.x}/${nearCenter.y}`;
-    if (centerKey === this.lastCenterNearKey) return;
-    this.lastCenterNearKey = centerKey;
+    const coreCenter = lonLatToGeodeticTile(lon, lat, CORE_ZOOM);
+    const centerKey = `${coreCenter.z}/${coreCenter.x}/${coreCenter.y}`;
+    if (centerKey === this.lastCenterCoreKey) return;
+    this.lastCenterCoreKey = centerKey;
 
     void this.ensureLayerInitialized().then(() => {
       if (this.disposed || !this.tileUrlTemplate) return;
@@ -246,7 +256,7 @@ export class TerrainSystem {
     this.loadedTiles.clear();
     this.pendingKeys.clear();
     this.failedKeys.clear();
-    this.lastCenterNearKey = '';
+    this.lastCenterCoreKey = '';
   }
 
   public dispose(): void {
@@ -284,9 +294,24 @@ export class TerrainSystem {
 
   private syncTileRings(lat: number, lon: number, origin: FloatingOrigin): void {
     const desiredKeys = new Set<string>();
+    const coreCenter = lonLatToGeodeticTile(lon, lat, CORE_ZOOM);
     const nearCenter = lonLatToGeodeticTile(lon, lat, NEAR_ZOOM);
     const farCenter = lonLatToGeodeticTile(lon, lat, FAR_ZOOM);
 
+    // 1. Ultra-sharp z=14 core right around the rider
+    for (let dx = -CORE_RADIUS; dx <= CORE_RADIUS; dx++) {
+      for (let dy = -CORE_RADIUS; dy <= CORE_RADIUS; dy++) {
+        const x = coreCenter.x + dx;
+        const y = coreCenter.y + dy;
+        const key = `${CORE_ZOOM}/${x}/${y}`;
+        desiredKeys.add(key);
+        if (!this.loadedTiles.has(key) && !this.pendingKeys.has(key) && !this.failedKeys.has(key)) {
+          void this.loadTerrainTile(CORE_ZOOM, x, y, origin, 'core');
+        }
+      }
+    }
+
+    // 2. Mid-field z=13 ring (~9x12 km)
     for (let dx = -NEAR_RADIUS; dx <= NEAR_RADIUS; dx++) {
       for (let dy = -NEAR_RADIUS; dy <= NEAR_RADIUS; dy++) {
         const x = nearCenter.x + dx;
@@ -294,11 +319,12 @@ export class TerrainSystem {
         const key = `${NEAR_ZOOM}/${x}/${y}`;
         desiredKeys.add(key);
         if (!this.loadedTiles.has(key) && !this.pendingKeys.has(key) && !this.failedKeys.has(key)) {
-          void this.loadTerrainTile(NEAR_ZOOM, x, y, origin, true);
+          void this.loadTerrainTile(NEAR_ZOOM, x, y, origin, 'near');
         }
       }
     }
 
+    // 3. Far alpine horizon z=11 ring (~50 km panorama)
     for (let dx = -FAR_RADIUS; dx <= FAR_RADIUS; dx++) {
       for (let dy = -FAR_RADIUS; dy <= FAR_RADIUS; dy++) {
         const x = farCenter.x + dx;
@@ -306,7 +332,7 @@ export class TerrainSystem {
         const key = `${FAR_ZOOM}/${x}/${y}`;
         desiredKeys.add(key);
         if (!this.loadedTiles.has(key) && !this.pendingKeys.has(key) && !this.failedKeys.has(key)) {
-          void this.loadTerrainTile(FAR_ZOOM, x, y, origin, false);
+          void this.loadTerrainTile(FAR_ZOOM, x, y, origin, 'far');
         }
       }
     }
@@ -324,11 +350,12 @@ export class TerrainSystem {
     x: number,
     y: number,
     origin: FloatingOrigin,
-    isNear: boolean,
+    tier: 'core' | 'near' | 'far',
   ): Promise<void> {
     const key = `${z}/${x}/${y}`;
     if (!this.tileUrlTemplate) return;
     this.pendingKeys.add(key);
+    const isNear = tier !== 'far';
 
     const url = this.tileUrlTemplate
       .replaceAll('{z}', String(z))
@@ -356,7 +383,12 @@ export class TerrainSystem {
       const positions = new Float32Array(decoded.vertexCount * 3);
       const uvs = new Float32Array(decoded.vertexCount * 2);
 
-      const imgZoom = isNear ? SWISSIMAGE_NEAR_Z : SWISSIMAGE_FAR_Z;
+      const imgZoom =
+        tier === 'core'
+          ? SWISSIMAGE_CORE_Z
+          : tier === 'near'
+            ? SWISSIMAGE_NEAR_Z
+            : SWISSIMAGE_FAR_Z;
       const topLeftM = lonLatToMercatorTileFrac(bounds.westDeg, bounds.northDeg, imgZoom);
       const botRightM = lonLatToMercatorTileFrac(bounds.eastDeg, bounds.southDeg, imgZoom);
 
@@ -367,7 +399,8 @@ export class TerrainSystem {
       const spanTx = maxTx - minTx + 1;
       const spanTy = maxTy - minTy + 1;
 
-      const verticalBias = isNear ? -0.4 : -12.0;
+      // Slight tier hierarchy prevents LOD overlap Z-fighting while keeping z=14 exact at road level
+      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -1.8 : -14.0;
       const localScratch = { x: 0, y: 0, z: 0 };
 
       for (let i = 0; i < decoded.vertexCount; i++) {
@@ -375,9 +408,16 @@ export class TerrainSystem {
         const v = decoded.vNorm[i]!;
         const lonDeg = bounds.westDeg + u * (bounds.eastDeg - bounds.westDeg);
         const latDeg = bounds.southDeg + v * (bounds.northDeg - bounds.southDeg);
-        const orthoH = decoded.heights[i]! + CESIUM_TO_ORTHO_OFFSET_M + verticalBias;
+        const rawOrthoH = decoded.heights[i]! + CESIUM_TO_ORTHO_OFFSET_M;
 
-        const lv = wgs84ToLV95({ lat: latDeg, lon: lonDeg, elevation: orthoH });
+        const lv = wgs84ToLV95({ lat: latDeg, lon: lonDeg, elevation: rawOrthoH });
+        // Smoothly carve corridor terrain vertices under the active road spline on core & near rings
+        const carvedH =
+          isNear && this.carver
+            ? this.carver.carveElevation(lv.east, lv.north, rawOrthoH)
+            : rawOrthoH;
+        lv.elevation = carvedH + verticalBias;
+
         origin.lv95ToLocal(lv, localScratch);
 
         positions[i * 3] = localScratch.x;

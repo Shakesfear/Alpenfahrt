@@ -4,8 +4,8 @@ import { geodeticToEcef, lv95ToWGS84, type FloatingOrigin } from '@swiss-cycling
 import { SWISSTOPO_ENDPOINTS, type LV95Coordinate } from '@swiss-cycling/shared';
 
 const DEG2RAD = Math.PI / 180;
-// Match Cesium/swisstopo ellipsoidal height offset used in TerrainSystem
-const SWISS_GEOID_OFFSET_M = 49.5;
+// swisstopo 3D Tiles (`swissBUILDINGS3D`) store orthometric LN02 heights (m ü. M.) directly on WGS84
+const SWISS_GEOID_OFFSET_M = 0.0;
 
 export interface SwissBuildingsUniforms {
   uOriginElevationM: { value: number };

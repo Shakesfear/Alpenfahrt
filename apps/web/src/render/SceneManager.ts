@@ -141,6 +141,7 @@ export class SceneManager {
     this.origin = new FloatingOrigin(route.originLV95, 4000);
     this.physics.reset(0, 2.5);
     this.terrain.clear();
+    this.terrain.setRoute(route);
     this.road.build(route, this.origin);
     this.buildings.clear();
     this.swissBuildings3d.clear();
@@ -297,11 +298,11 @@ export class SceneManager {
       }
 
       this.origin.lv95ToLocal(
-        { east: st.east, north: st.north, elevation: st.elevationM + 0.16 },
+        { east: st.east, north: st.north, elevation: st.elevationM + 0.06 },
         this.localPosScratch,
       );
       this.origin.lv95ToLocal(
-        { east: ahead.east, north: ahead.north, elevation: ahead.elevationM + 0.16 },
+        { east: ahead.east, north: ahead.north, elevation: ahead.elevationM + 0.06 },
         this.localAheadScratch,
       );
 

@@ -133,7 +133,8 @@ export class RoadCorridor {
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
       origin.lv95ToLocal({ east: s.east, north: s.north, elevation: s.elevationM }, localScratch);
-      centers[i] = new THREE.Vector3(localScratch.x, localScratch.y + 0.16, localScratch.z);
+      // Terrain underneath is carved cleanly to -0.16m, so +0.06m keeps road flush with ground!
+      centers[i] = new THREE.Vector3(localScratch.x, localScratch.y + 0.06, localScratch.z);
     }
 
     const up = new THREE.Vector3(0, 1, 0);
@@ -158,8 +159,14 @@ export class RoadCorridor {
       );
     }
 
-    // 2. Dry-stone Swiss retaining wall embankments (skipped on bridge spans)
-    this.buildRetainingWalls(stations, centers, rights, this.materials.retainingWall);
+    // 2. Natural sloped gravel shoulder verges + subtle sub-grade dry-stone anchor skirt
+    this.buildRoadShouldersAndSkirts(
+      stations,
+      centers,
+      rights,
+      this.materials.surfaces.gravel,
+      this.materials.retainingWall,
+    );
 
     // 3. Concrete Bridge decks, side parapets & piers
     this.buildBridges(stations, centers, rights, this.materials.bridgeConcrete);
@@ -247,18 +254,27 @@ export class RoadCorridor {
     this.group.add(mesh);
   }
 
-  private buildRetainingWalls(
+  private buildRoadShouldersAndSkirts(
     stations: RoutePackage['stations'],
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
-    mat: THREE.Material,
+    gravelMat: THREE.Material,
+    wallMat: THREE.Material,
   ): void {
-    const pos: number[] = [];
-    const uvs: number[] = [];
-    const idx: number[] = [];
-    let cursor = 0;
-    const dropM = 18;
-    const batterOutM = 2.6;
+    const shPos: number[] = [];
+    const shUvs: number[] = [];
+    const shIdx: number[] = [];
+    let shCursor = 0;
+
+    const skPos: number[] = [];
+    const skUvs: number[] = [];
+    const skIdx: number[] = [];
+    let skCursor = 0;
+
+    const shoulderWidthM = 1.65;
+    const shoulderDropM = 0.24;
+    const skirtDropM = 4.8;
+    const skirtOutM = 1.4;
 
     for (let i = 0; i < stations.length - 1; i++) {
       const s0 = stations[i]!;
@@ -274,33 +290,75 @@ export class RoadCorridor {
       const u1 = stations[i + 1]!.distanceM * 0.16;
 
       for (const side of [-1, 1]) {
-        pos.push(
-          c0.x + r0.x * hw0 * side, c0.y - 0.02, c0.z + r0.z * hw0 * side,
-          c0.x + r0.x * (hw0 + batterOutM) * side, c0.y - dropM, c0.z + r0.z * (hw0 + batterOutM) * side,
-          c1.x + r1.x * hw1 * side, c1.y - 0.02, c1.z + r1.z * hw1 * side,
-          c1.x + r1.x * (hw1 + batterOutM) * side, c1.y - dropM, c1.z + r1.z * (hw1 + batterOutM) * side,
+        // Gentle sloped gravel/earth shoulder blending asphalt smoothly into carved terrain
+        const shIn0x = c0.x + r0.x * hw0 * side;
+        const shIn0y = c0.y - 0.01;
+        const shIn0z = c0.z + r0.z * hw0 * side;
+        const shOut0x = c0.x + r0.x * (hw0 + shoulderWidthM) * side;
+        const shOut0y = c0.y - shoulderDropM;
+        const shOut0z = c0.z + r0.z * (hw0 + shoulderWidthM) * side;
+
+        const shIn1x = c1.x + r1.x * hw1 * side;
+        const shIn1y = c1.y - 0.01;
+        const shIn1z = c1.z + r1.z * hw1 * side;
+        const shOut1x = c1.x + r1.x * (hw1 + shoulderWidthM) * side;
+        const shOut1y = c1.y - shoulderDropM;
+        const shOut1z = c1.z + r1.z * (hw1 + shoulderWidthM) * side;
+
+        shPos.push(
+          shIn0x, shIn0y, shIn0z,
+          shOut0x, shOut0y, shOut0z,
+          shIn1x, shIn1y, shIn1z,
+          shOut1x, shOut1y, shOut1z,
         );
-        uvs.push(u0, 0, u0, 3.2, u1, 0, u1, 3.2);
+        shUvs.push(0, u0, 1, u0, 0, u1, 1, u1);
         if (side > 0) {
-          idx.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
+          shIdx.push(shCursor, shCursor + 1, shCursor + 2, shCursor + 1, shCursor + 3, shCursor + 2);
         } else {
-          idx.push(cursor, cursor + 2, cursor + 1, cursor + 1, cursor + 2, cursor + 3);
+          shIdx.push(shCursor, shCursor + 2, shCursor + 1, shCursor + 1, shCursor + 2, shCursor + 3);
         }
-        cursor += 4;
+        shCursor += 4;
+
+        // Subtle dry-stone sub-grade retaining skirt (buried on flat meadows, visible on steep alpine drop-offs)
+        skPos.push(
+          shOut0x, shOut0y, shOut0z,
+          c0.x + r0.x * (hw0 + shoulderWidthM + skirtOutM) * side, c0.y - skirtDropM, c0.z + r0.z * (hw0 + shoulderWidthM + skirtOutM) * side,
+          shOut1x, shOut1y, shOut1z,
+          c1.x + r1.x * (hw1 + shoulderWidthM + skirtOutM) * side, c1.y - skirtDropM, c1.z + r1.z * (hw1 + shoulderWidthM + skirtOutM) * side,
+        );
+        skUvs.push(u0, 0, u0, 1.4, u1, 0, u1, 1.4);
+        if (side > 0) {
+          skIdx.push(skCursor, skCursor + 1, skCursor + 2, skCursor + 1, skCursor + 3, skCursor + 2);
+        } else {
+          skIdx.push(skCursor, skCursor + 2, skCursor + 1, skCursor + 1, skCursor + 2, skCursor + 3);
+        }
+        skCursor += 4;
       }
     }
 
-    if (cursor === 0) return;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geom.setIndex(idx);
-    geom.computeVertexNormals();
-    this.disposables.push(geom);
+    if (shCursor > 0) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(shPos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(shUvs, 2));
+      g.setIndex(shIdx);
+      g.computeVertexNormals();
+      this.disposables.push(g);
+      const m = new THREE.Mesh(g, gravelMat);
+      m.receiveShadow = true;
+      this.group.add(m);
+    }
 
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.receiveShadow = true;
-    this.group.add(mesh);
+    if (skCursor > 0) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(skPos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(skUvs, 2));
+      g.setIndex(skIdx);
+      g.computeVertexNormals();
+      this.disposables.push(g);
+      const m = new THREE.Mesh(g, wallMat);
+      m.receiveShadow = true;
+      this.group.add(m);
+    }
   }
 
   private buildBridges(
