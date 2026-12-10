@@ -618,7 +618,7 @@ export class NatureSystem {
 
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
-      if (s.structure === 'tunnel') continue;
+      if (s.structure === 'tunnel' || s.sharedRoad) continue;
       const c = centers[i]!;
       const r = rights[i]!;
       const hw = s.roadWidthM * 0.5;

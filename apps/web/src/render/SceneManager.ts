@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import type { BleDeviceManager } from '@swiss-cycling/ble';
-import { FloatingOrigin, sampleRouteAtDistance } from '@swiss-cycling/geo';
+import {
+  deduplicateSharedRoadStations,
+  FloatingOrigin,
+  sampleRouteAtDistance,
+} from '@swiss-cycling/geo';
 import { CyclingPhysicsEngine } from '@swiss-cycling/physics';
 import {
   DEFAULT_RIDER_CONFIG,
@@ -144,6 +148,10 @@ export class SceneManager {
 
   public loadRoute(route: RoutePackage): void {
     const version = ++this.routeLoadVersion;
+    // Ensure out-and-back / returning passes on the same road attach to ONE shared road centerline
+    if (!route.stations.some((s) => s.sharedRoad !== undefined)) {
+      deduplicateSharedRoadStations(route.stations);
+    }
     this.route = route;
     this.origin = new FloatingOrigin(route.originLV95, 4000);
     this.physics.reset(0, 2.5);

@@ -63,6 +63,8 @@ export const RouteStationSchema = z.object({
   surface: SurfaceTypeSchema,
   structure: StructureTypeSchema,
   placeName: z.string().optional(),
+  /** True when this station returns along / repeats a road already traversed earlier in the route */
+  sharedRoad: z.boolean().optional(),
 });
 export type RouteStation = z.infer<typeof RouteStationSchema>;
 
@@ -88,6 +90,8 @@ export const RoutePackageSchema = z.object({
   maxElevationM: z.number(),
   originLV95: LV95CoordinateSchema,
   boundsLV95: RouteBoundsLV95Schema,
+  /** True once route geometry has been map-matched onto real road centerlines */
+  roadSnapped: z.boolean().optional(),
   stations: z.array(RouteStationSchema).min(2),
 });
 export type RoutePackage = z.infer<typeof RoutePackageSchema>;

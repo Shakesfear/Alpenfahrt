@@ -4,6 +4,7 @@ import { TilesRenderer } from '3d-tiles-renderer';
 import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
 import { geodeticToEcef, lv95ToWGS84, type FloatingOrigin } from '@swiss-cycling/geo';
 import { SWISSTOPO_ENDPOINTS, type LV95Coordinate } from '@swiss-cycling/shared';
+import { buildFoundationSkirtGeometry } from './buildingFoundation.js';
 
 const DEG2RAD = Math.PI / 180;
 // swisstopo 3D Tiles (`swissBUILDINGS3D`) store orthometric LN02 heights (m ü. M.) directly on WGS84
@@ -263,6 +264,7 @@ export class SwissBuildings3DSystem {
    */
   private readonly buildingsCamera = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2600);
   private sharedMaterial: THREE.MeshStandardMaterial | null = null;
+  private foundationMaterial: THREE.MeshStandardMaterial | null = null;
   private readonly uniforms: SwissBuildingsUniforms = {
     uOriginElevationM: { value: 1500 },
     uWindowGlow: { value: 0.15 },
@@ -296,6 +298,12 @@ export class SwissBuildings3DSystem {
     if (this.disposed) return;
 
     this.sharedMaterial = createSwissBuildings3DMaterial(this.uniforms);
+    this.foundationMaterial = new THREE.MeshStandardMaterial({
+      color: 0x706c64,
+      roughness: 0.94,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
     const dracoLoader = new DRACOLoader();
     dracoLoader.setDecoderPath('/draco/');
     this.dracoLoader = dracoLoader;
@@ -327,6 +335,12 @@ export class SwissBuildings3DSystem {
 
     tiles.addEventListener('load-model', (event: { scene: THREE.Object3D }) => {
       this.loadedTilesCount++;
+      event.scene.updateMatrixWorld(true);
+      const groupWorld = tiles.group.matrixWorld;
+      const fullMat = new THREE.Matrix4();
+      const upLocal = new THREE.Vector3();
+      const foundationMeshes: Array<{ parent: THREE.Object3D; mesh: THREE.Mesh }> = [];
+
       event.scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           if (!obj.geometry.attributes['normal']) {
@@ -336,15 +350,37 @@ export class SwissBuildings3DSystem {
           obj.castShadow = true;
           obj.receiveShadow = true;
           this.visibleMeshesCount++;
+
+          // Anchor downhill hillside corners with a 4.8m Swiss cellar foundation plinth (Sockelgeschoss)
+          fullMat.multiplyMatrices(groupWorld, obj.matrixWorld);
+          const e = fullMat.elements;
+          upLocal.set(e[1]!, e[5]!, e[9]!).normalize();
+          const skirtGeom = buildFoundationSkirtGeometry(obj.geometry, upLocal, 4.8);
+          if (skirtGeom && this.foundationMaterial) {
+            const skirtMesh = new THREE.Mesh(skirtGeom, this.foundationMaterial);
+            skirtMesh.name = 'swiss_foundation_plinth';
+            skirtMesh.castShadow = true;
+            skirtMesh.receiveShadow = true;
+            skirtMesh.frustumCulled = false;
+            foundationMeshes.push({ parent: obj, mesh: skirtMesh });
+          }
         }
       });
+
+      for (const item of foundationMeshes) {
+        item.parent.add(item.mesh);
+      }
     });
 
     tiles.addEventListener('dispose-model', (event: { scene: THREE.Object3D }) => {
       this.loadedTilesCount = Math.max(0, this.loadedTilesCount - 1);
       event.scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          this.visibleMeshesCount = Math.max(0, this.visibleMeshesCount - 1);
+          if (obj.name === 'swiss_foundation_plinth') {
+            obj.geometry.dispose();
+          } else {
+            this.visibleMeshesCount = Math.max(0, this.visibleMeshesCount - 1);
+          }
         }
       });
     });
@@ -422,6 +458,10 @@ export class SwissBuildings3DSystem {
     if (this.sharedMaterial) {
       this.sharedMaterial.dispose();
       this.sharedMaterial = null;
+    }
+    if (this.foundationMaterial) {
+      this.foundationMaterial.dispose();
+      this.foundationMaterial = null;
     }
     this.loadedTilesCount = 0;
     this.visibleMeshesCount = 0;

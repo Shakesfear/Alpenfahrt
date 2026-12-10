@@ -44,7 +44,7 @@ export interface TerrainShaderUniforms {
 }
 
 const CORE_ZOOM = 14; // ~850 m x 1.2 km ultra-sharp swissALTI3D corridor tiles (~5-8m vertices!)
-const CORE_RADIUS = 1; // 3x3 grid right around the rider
+const CORE_RADIUS = 2; // 5x5 grid (~4.2 km x 6 km) covering the full 2.6km swissBUILDINGS3D view at 0.0m bias
 const NEAR_ZOOM = 13; // ~1.7 km x 2.4 km mid-field swissALTI3D tiles
 const NEAR_RADIUS = 2; // 5x5 grid (~9 km x 12 km terrain)
 const FAR_ZOOM = 11; // ~6.8 km x 9.7 km alpine panorama tiles
@@ -497,8 +497,9 @@ export class TerrainSystem {
       const spanTx = maxTx - minTx + 1;
       const spanTy = maxTy - minTy + 1;
 
-      // Slight tier hierarchy prevents LOD overlap Z-fighting while keeping z=14 exact at road level
-      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -1.4 : -8.0;
+      // Overlapping coarse tiles are skipped in syncTileRings, so near needs only a tiny -0.2m anti-seam bias
+      // (eliminating the 1.4m gap that previously made distant houses appear to float!)
+      const verticalBias = tier === 'core' ? 0.0 : tier === 'near' ? -0.2 : -6.0;
       const localScratch = { x: 0, y: 0, z: 0 };
 
       const easts = new Array<number>(decoded.vertexCount);

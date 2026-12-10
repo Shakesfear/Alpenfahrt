@@ -160,6 +160,7 @@ export class RoadCorridor {
             elevationM: cr(s0.elevationM, s1.elevationM, s2.elevationM, s3.elevationM, t),
             curvature: s1.curvature + (s2.curvature - s1.curvature) * t,
             roadWidthM: s1.roadWidthM + (s2.roadWidthM - s1.roadWidthM) * t,
+            sharedRoad: Boolean(s1.sharedRoad && s2.sharedRoad),
           });
         }
       }
@@ -254,6 +255,8 @@ export class RoadCorridor {
       const s0 = stations[i]!;
       const s1 = stations[i + 1]!;
       if (s0.surface !== targetSurface) continue;
+      // Do not emit a second overlapping road deck when returning on the exact same road
+      if (s0.sharedRoad && s1.sharedRoad) continue;
 
       const c0 = centers[i]!;
       const c1 = centers[i + 1]!;
@@ -316,14 +319,16 @@ export class RoadCorridor {
     const skIdx: number[] = [];
     let skCursor = 0;
 
-    const shoulderWidthM = 1.65;
-    const shoulderDropM = 0.24;
-    const skirtDropM = 4.8;
-    const skirtOutM = 1.4;
+    const shoulderWidthM = 0.95;
+    const shoulderDropM = 0.22;
+    const skirtDropM = 4.2;
+    const skirtOutM = 0.65;
 
     for (let i = 0; i < stations.length - 1; i++) {
       const s0 = stations[i]!;
+      const s1 = stations[i + 1]!;
       if (s0.structure === 'bridge') continue;
+      if (s0.sharedRoad && s1.sharedRoad) continue;
 
       const c0 = centers[i]!;
       const c1 = centers[i + 1]!;
@@ -607,6 +612,8 @@ export class RoadCorridor {
 
     let lastGraniteDist = -100;
     for (const p of placements) {
+      const sCheck = stations[p.stationIndex]!;
+      if (sCheck.sharedRoad) continue;
       if (p.kind === 'guardrail') {
         guardrailBySide.get(p.side)!.add(p.stationIndex);
       } else {
@@ -747,6 +754,7 @@ export class RoadCorridor {
 
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
+      if (s.sharedRoad) continue;
       if (s.distanceM - lastDist < 38) continue;
       if (s.structure === 'tunnel' || s.surface === 'cobblestone') continue;
       lastDist = s.distanceM;
@@ -898,6 +906,7 @@ export class RoadCorridor {
     let lastPoleDist = -100;
     for (let i = 0; i < stations.length - 1; i++) {
       const s = stations[i]!;
+      if (s.sharedRoad || stations[i + 1]!.sharedRoad) continue;
       if (s.structure === 'tunnel' || s.structure === 'bridge' || s.structure === 'gallery') {
         continue;
       }

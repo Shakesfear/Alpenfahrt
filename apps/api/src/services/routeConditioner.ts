@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   buildRoutePackage,
+  deduplicateSharedRoadStations,
   parseGpxXml,
   savitzkyGolaySmooth,
   type RouteConditioningOptions,
@@ -8,11 +9,13 @@ import {
 import { RoutePackageSchema, type RoutePackage } from '@swiss-cycling/shared';
 import type { AppDatabase } from '../db/database.js';
 import type { OverpassEnricher } from './overpassEnricher.js';
+import { RoadSnapService } from './roadSnapService.js';
 import type { SwisstopoElevationService } from './swisstopoElevation.js';
 
 export interface ConditionRouteOptions extends RouteConditioningOptions {
   skipElevationFetch?: boolean;
   skipOsmEnrichment?: boolean;
+  skipRoadSnap?: boolean;
   persist?: boolean;
 }
 
@@ -35,15 +38,18 @@ export class RouteConditioner {
   private readonly db: AppDatabase;
   private readonly elevationService: SwisstopoElevationService;
   private readonly overpassEnricher: OverpassEnricher;
+  private readonly roadSnapService: RoadSnapService;
 
   constructor(
     db: AppDatabase,
     elevationService: SwisstopoElevationService,
     overpassEnricher: OverpassEnricher,
+    roadSnapService: RoadSnapService = new RoadSnapService(),
   ) {
     this.db = db;
     this.elevationService = elevationService;
     this.overpassEnricher = overpassEnricher;
+    this.roadSnapService = roadSnapService;
   }
 
   public async conditionGpx(
@@ -58,7 +64,20 @@ export class RouteConditioner {
       options.id ??
       `route-${crypto.createHash('sha256').update(gpxXml).digest('hex').slice(0, 12)}`;
 
+    // 0. Best-effort map-match noisy GPS track points onto real road centerlines so roads never clip houses
+    let roadSnapped = false;
+    if (!options.skipRoadSnap && !options.skipOsmEnrichment) {
+      const snapRes = await this.roadSnapService.snapGpxPointsToRoads(parsed.points);
+      if (snapRes.snappedChunks > 0) {
+        parsed.points = snapRes.points;
+        roadSnapped = true;
+      }
+    }
+
     const route = buildRoutePackage(parsed, { ...options, id });
+    if (roadSnapped) {
+      route.roadSnapped = true;
+    }
 
     let elevationCacheHits = 0;
     let elevationFetchedFromApi = 0;
@@ -83,6 +102,8 @@ export class RouteConditioner {
         options.elevationSmoothWindow ?? 11,
       );
       this.recomputeElevationMetrics(route, smoothed, options.maxGradeClamp ?? 0.3);
+      // Re-sync any shared out-and-back return leg elevations onto the primary road elevation
+      deduplicateSharedRoadStations(route.stations);
     }
 
     // 2. Enrich road width, surface (for Tacx Road Feel), bridges & tunnels via cached Overpass

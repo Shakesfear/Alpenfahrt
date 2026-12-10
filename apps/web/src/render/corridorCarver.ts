@@ -1,8 +1,9 @@
 import type { RoutePackage } from '@swiss-cycling/shared';
 
-const CELL_SIZE_M = 40;
-const CARVE_OUTER_BLEND_M = 32;
-const ROAD_BED_CLEARANCE_M = 0.36;
+const CELL_SIZE_M = 32;
+// Tight corridor blend so hillsides >= 12.5m from road stay 100% untouched (never excavating under houses!)
+const CARVE_OUTER_BLEND_M = 9.5;
+const ROAD_BED_CLEARANCE_M = 0.28;
 
 export interface CorridorQueryResult {
   dist: number;
@@ -36,6 +37,8 @@ export class RouteCorridorCarver {
 
     for (let i = 0; i < this.stations.length; i++) {
       const s = this.stations[i]!;
+      // Shared return legs already coincide with primary segments
+      if (s.sharedRoad) continue;
       const cx = Math.floor(s.east / CELL_SIZE_M);
       const cy = Math.floor(s.north / CELL_SIZE_M);
       const key = `${cx}:${cy}`;
@@ -108,21 +111,22 @@ export class RouteCorridorCarver {
     if (q.dist >= outerRadius) return rawTerrainEleM;
 
     const targetBedEle = q.roadEleM - ROAD_BED_CLEARANCE_M;
-    const innerRadius = q.halfWidthM + 6.5;
+    const innerRadius = q.halfWidthM + 1.35;
 
     if (q.dist <= innerRadius) {
       return targetBedEle;
     }
 
     const u = (q.dist - innerRadius) / (outerRadius - innerRadius);
-    // Steep cubic ease-in when terrain sits uphill above road so no hillside triangle ever clips the road
-    const blend = rawTerrainEleM > targetBedEle ? u * u * u : u * u * (3 - 2 * u);
+    // Smooth S-curve returns quickly to natural hillside height outside the road shoulder
+    // so adjacent Swiss houses remain firmly seated on original swissALTI3D terrain.
+    const blend = u * u * (3 - 2 * u);
     return targetBedEle + (rawTerrainEleM - targetBedEle) * blend;
   }
 
   /**
    * Adaptively subdivides ONLY terrain triangles whose edges cross near the road corridor
-   * (up to 3 passes -> ~3.5m vertex resolution along the road), then carves all vertices cleanly
+   * (up to 3 passes -> ~2.5m vertex resolution along the road), then carves all vertices cleanly
    * so no terrain triangle face can ever bridge over the road surface.
    */
   public refineAndCarveMesh(
@@ -138,8 +142,8 @@ export class RouteCorridorCarver {
     for (let pass = 0; pass < maxSubdivPasses; pass++) {
       const nextIndices: number[] = [];
       const edgeMidCache = new Map<string, number>();
-      const minEdgeToSplitSq = pass === 0 ? 10 * 10 : pass === 1 ? 6 * 6 : 3.8 * 3.8;
-      const corridorCheckDist = pass === 0 ? 34 : pass === 1 ? 22 : 13;
+      const minEdgeToSplitSq = pass === 0 ? 8.5 * 8.5 : pass === 1 ? 4.8 * 4.8 : 2.5 * 2.5;
+      const corridorCheckDist = pass === 0 ? 18 : pass === 1 ? 12 : 7.5;
 
       const getMidpoint = (i0: number, i1: number): number => {
         const key = i0 < i1 ? `${i0}:${i1}` : `${i1}:${i0}`;

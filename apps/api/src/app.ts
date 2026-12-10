@@ -1,11 +1,16 @@
 import cors from '@fastify/cors';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { savitzkyGolaySmooth } from '@swiss-cycling/geo';
+import {
+  buildRoutePackage,
+  deduplicateSharedRoadStations,
+  savitzkyGolaySmooth,
+} from '@swiss-cycling/geo';
 import { z } from 'zod';
 import { AppDatabase } from './db/database.js';
 import { seedBundledSwissRoutes } from './routes/bundledRoutes.js';
 import { OsmBuildingService } from './services/osmBuildingService.js';
 import { OverpassEnricher } from './services/overpassEnricher.js';
+import { RoadSnapService } from './services/roadSnapService.js';
 import { RouteConditioner } from './services/routeConditioner.js';
 import {
   SwisstopoElevationService,
@@ -52,8 +57,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const elevationOpts = options.fetchFn ? { fetchFn: options.fetchFn } : {};
   const elevationService = new SwisstopoElevationService(db, elevationOpts);
   const overpassEnricher = new OverpassEnricher(db, elevationOpts);
+  const roadSnapService = new RoadSnapService(elevationOpts);
   const osmBuildingService = new OsmBuildingService(db, elevationService, elevationOpts);
-  const routeConditioner = new RouteConditioner(db, elevationService, overpassEnricher);
+  const routeConditioner = new RouteConditioner(
+    db,
+    elevationService,
+    overpassEnricher,
+    roadSnapService,
+  );
   const weatherService = new WeatherService(db, elevationOpts);
 
   const app = Fastify({
@@ -79,18 +90,80 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const hydratedRouteIds = new Set<string>();
 
   app.get<{ Params: { id: string } }>('/api/routes/:id', async (req, reply) => {
-    const route = db.getRoute(req.params.id);
+    let route = db.getRoute(req.params.id);
     if (!route) {
       return reply.code(404).send({ error: 'Route not found' });
     }
 
-    // Align bundled Swiss passes tightly to real swissALTI3D terrain elevations once and cache in SQLite
+    // Align Swiss routes to real OSM road centerlines + exact swissALTI3D elevations + single-road deduplication once and cache in SQLite
+    const needsRoadSnap = route.roadSnapped !== true;
     if (
       options.hydrateBundledElevations &&
       route.isSwiss &&
-      !hydratedRouteIds.has(route.id)
+      (!hydratedRouteIds.has(route.id) || needsRoadSnap)
     ) {
       hydratedRouteIds.add(route.id);
+
+      if (needsRoadSnap) {
+        const isBundled = route.id.startsWith('swiss-');
+        let snappedPts = null;
+        if (isBundled) {
+          // Route start -> midpoint -> summit cleanly along real paved Swiss pass roads
+          const firstSt = route.stations[0]!;
+          const midSt = route.stations[Math.floor(route.stations.length * 0.5)]!;
+          const lastSt = route.stations[route.stations.length - 1]!;
+          const wps = [
+            { lat: firstSt.lat, lon: firstSt.lon, elevationM: firstSt.elevationM },
+            ...(route.id === 'swiss-gotthard-tremola' || route.id === 'swiss-albula-bergun'
+              ? [{ lat: midSt.lat, lon: midSt.lon, elevationM: midSt.elevationM }]
+              : []),
+            { lat: lastSt.lat, lon: lastSt.lon, elevationM: lastSt.elevationM },
+          ];
+          const prefer = route.id === 'swiss-gotthard-tremola' ? 'cycling' : 'driving';
+          snappedPts = await roadSnapService.routeWaypointsOnRoads(wps, prefer);
+        } else {
+          const snapRes = await roadSnapService.snapGpxPointsToRoads(
+            route.stations.map((s) => ({ lat: s.lat, lon: s.lon, elevationM: s.elevationM })),
+          );
+          if (snapRes.snappedChunks > 0) snappedPts = snapRes.points;
+        }
+
+        if (snappedPts && snappedPts.length >= 2) {
+          const oldStations = route.stations;
+          const rebuilt = buildRoutePackage(
+            {
+              name: route.name,
+              ...(route.description ? { description: route.description } : {}),
+              points: snappedPts,
+            },
+            {
+              id: route.id,
+              name: route.name,
+              ...(route.region ? { region: route.region } : {}),
+              stationSpacingM: route.stationSpacingM,
+            },
+          );
+          // Preserve road surface, tunnel/gallery/bridge & placeName tags by route progress fraction
+          const newTotal = Math.max(1, rebuilt.totalDistanceM);
+          for (const st of rebuilt.stations) {
+            const frac = st.distanceM / newTotal;
+            const oldIdx = Math.min(
+              oldStations.length - 1,
+              Math.max(0, Math.round(frac * (oldStations.length - 1))),
+            );
+            const src = oldStations[oldIdx]!;
+            st.surface = src.surface;
+            st.structure = src.structure;
+            st.roadWidthM = src.roadWidthM;
+            if (src.placeName) st.placeName = src.placeName;
+          }
+          rebuilt.roadSnapped = true;
+          route = rebuilt;
+        } else {
+          route.roadSnapped = true;
+        }
+      }
+
       const eleRes = await elevationService.sampleElevations(
         route.stations.map((s) => ({
           east: s.east,
@@ -125,8 +198,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
         route.totalAscentM = ascent;
         route.totalDescentM = descent;
         route.originLV95.elevation = route.stations[0]!.elevationM;
-        db.saveRoute(route, true);
       }
+      deduplicateSharedRoadStations(route.stations);
+      db.saveRoute(route, route.id.startsWith('swiss-'));
     }
 
     return { route };

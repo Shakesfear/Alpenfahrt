@@ -5,6 +5,7 @@ import type {
   SurfaceType,
 } from '@swiss-cycling/shared';
 import { isWithinSwitzerland, wgs84ToLV95 } from './coordinates.js';
+import { deduplicateSharedRoadStations } from './routeDeduplication.js';
 
 export interface RawGpxPoint {
   lat: number;
@@ -390,6 +391,9 @@ export function buildRoutePackage(
         0.25 * rawCurv[i - 1]! + 0.5 * rawCurv[i]! + 0.25 * rawCurv[i + 1]!;
     }
   }
+
+  // Merge out-and-back / repeated passes onto ONE shared road centerline
+  deduplicateSharedRoadStations(stations);
 
   const first = stations[0]!;
   const swissCount = stations.reduce(
