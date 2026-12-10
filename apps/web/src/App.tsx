@@ -335,9 +335,10 @@ export const App: React.FC = () => {
             </div>
           </div>
           <span className="perf-pill">
-            {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} · B:
-            {buildings.count}
-            {buildings.source === 'osm' ? ' OSM' : ''}
+            {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} ·{' '}
+            {buildings.source === 'swiss3d'
+              ? `B3D:${buildings.count}`
+              : `B:${buildings.count}`}
           </span>
         </div>
 

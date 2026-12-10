@@ -16,6 +16,8 @@ import { CameraRig, type CameraMode } from './CameraRig.js';
 import { NatureSystem } from './NatureSystem.js';
 import { RoadCorridor } from './RoadCorridor.js';
 import { SkyAtmosphere } from './SkyAtmosphere.js';
+import { SwissBuildings3DSystem } from './SwissBuildings3DSystem.js';
+import { SwissLandcoverMask } from './SwissLandcoverMask.js';
 import { TerrainSystem, type TerrainStatus } from './TerrainSystem.js';
 
 export interface SimulationSnapshot {
@@ -23,7 +25,7 @@ export interface SimulationSnapshot {
   fps: number;
   drawCalls: number;
   terrain: TerrainStatus;
-  buildings: { count: number; source: 'osm' | 'procedural' | 'none' };
+  buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' };
 }
 
 /**
@@ -44,11 +46,14 @@ export class SceneManager {
   private readonly terrain: TerrainSystem;
   private readonly road: RoadCorridor;
   private readonly buildings: BuildingSystem;
+  private readonly swissBuildings3d: SwissBuildings3DSystem;
+  private readonly landcoverMask: SwissLandcoverMask;
   private readonly nature: NatureSystem;
   private readonly physics: CyclingPhysicsEngine;
   private readonly ble: BleDeviceManager;
 
   private route: RoutePackage | null = null;
+  private routeLoadVersion = 0;
   private origin: FloatingOrigin | null = null;
   private weather: WeatherState = { ...DEFAULT_WEATHER_STATE };
 
@@ -104,11 +109,14 @@ export class SceneManager {
     this.terrain = new TerrainSystem();
     this.road = new RoadCorridor();
     this.buildings = new BuildingSystem();
+    this.swissBuildings3d = new SwissBuildings3DSystem();
+    this.landcoverMask = new SwissLandcoverMask();
     this.nature = new NatureSystem();
     this.scene.add(
       this.terrain.group,
       this.road.group,
       this.buildings.group,
+      this.swissBuildings3d.group,
       this.nature.group,
     );
 
@@ -116,21 +124,37 @@ export class SceneManager {
   }
 
   public loadRoute(route: RoutePackage): void {
+    const version = ++this.routeLoadVersion;
     this.route = route;
     this.origin = new FloatingOrigin(route.originLV95, 4000);
     this.physics.reset(0, 2.5);
     this.terrain.clear();
     this.road.build(route, this.origin);
     this.buildings.clear();
+    this.swissBuildings3d.clear();
     this.nature.buildForRoute(route, this.origin);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
     this.terrain.update(first.lat, first.lon, this.origin);
+
+    // Phase R1: For Swiss routes, stream real official swisstopo 3D Buildings (zero rate limits!)
+    // and real swisstopo MVT forest/water/building masks to place alpine nature accurately.
+    if (route.isSwiss) {
+      this.swissBuildings3d.initForOrigin(this.origin, this.cameraRig.camera, this.renderer);
+      const activeOrigin = this.origin;
+      void this.landcoverMask.loadForRoute(route).then((tilesLoaded) => {
+        if (tilesLoaded > 0 && this.routeLoadVersion === version && this.route && this.origin) {
+          this.nature.buildForRoute(this.route, activeOrigin, this.landcoverMask);
+        }
+      });
+    }
   }
 
   public setOsmBuildings(buildings: readonly BuildingFootprint[]): void {
     if (!this.route || !this.origin) return;
+    // Swiss routes already stream exact official swissBUILDINGS3D 3D Tiles — skip duplicate boxes!
+    if (this.route.isSwiss) return;
     if (buildings.length > 0) {
       this.buildings.buildFromOsmFootprints(buildings, this.origin);
     } else {
@@ -174,6 +198,7 @@ export class SceneManager {
   public resize(width: number, height: number): void {
     this.renderer.setSize(width, height);
     this.cameraRig.resize(width, height);
+    this.swissBuildings3d.resize(this.cameraRig.camera, this.renderer);
   }
 
   public start(): void {
@@ -246,6 +271,7 @@ export class SceneManager {
         this.terrain.shiftOrigin(shift);
         this.road.shiftOrigin(shift);
         this.buildings.shiftOrigin(shift);
+        this.swissBuildings3d.syncOrigin(this.origin);
         this.nature.shiftOrigin(shift);
         this.cameraRig.resetSmoothing();
       }
@@ -316,16 +342,26 @@ export class SceneManager {
         isCovered,
       );
       this.buildings.updateLighting(this.weather.timeOfDayHours, this.weather.fogDensity);
+      this.swissBuildings3d.update(
+        this.cameraRig.camera,
+        this.weather.timeOfDayHours,
+        this.weather.fogDensity,
+        this.weather.wetness,
+      );
       this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
 
       if (nowMs - this.lastHudEmitMs > 80) {
         this.lastHudEmitMs = nowMs;
+        const b3d = this.swissBuildings3d.getStatus();
+        const buildingStats: SimulationSnapshot['buildings'] = this.route.isSwiss
+          ? { count: b3d.loadedTiles, source: 'swiss3d' }
+          : this.buildings.getStats();
         this.onSnapshot({
           telemetry: { ...tel },
           fps: Math.round(this.fpsSmoothed),
           drawCalls: this.renderer.info.render.calls,
           terrain: this.terrain.getStatus(),
-          buildings: this.buildings.getStats(),
+          buildings: buildingStats,
         });
       }
     }
@@ -341,6 +377,8 @@ export class SceneManager {
     this.terrain.dispose();
     this.road.dispose();
     this.buildings.dispose();
+    this.swissBuildings3d.dispose();
+    this.landcoverMask.clear();
     this.nature.dispose();
     this.sky.dispose();
     this.renderer.dispose();

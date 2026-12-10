@@ -34,7 +34,7 @@ interface RideStoreState {
   fps: number;
   drawCalls: number;
   terrain: TerrainStatus;
-  buildings: { count: number; source: 'osm' | 'procedural' | 'none' };
+  buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' };
 
   setRoutes: (routes: RouteSummaryItem[]) => void;
   setActiveRoute: (route: RoutePackage) => void;
@@ -52,7 +52,7 @@ interface RideStoreState {
     fps: number,
     drawCalls: number,
     terrain: TerrainStatus,
-    buildings: { count: number; source: 'osm' | 'procedural' | 'none' },
+    buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' },
   ) => void;
 }
 

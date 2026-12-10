@@ -10,10 +10,13 @@
     "preview": "vite preview --port 5173"
   },
   "dependencies": {
+    "@mapbox/vector-tile": "^2.0.3",
     "@swiss-cycling/ble": "*",
     "@swiss-cycling/geo": "*",
     "@swiss-cycling/physics": "*",
     "@swiss-cycling/shared": "*",
+    "3d-tiles-renderer": "^0.4.12",
+    "pbf": "^4.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "three": "^0.174.0",

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { FloatingOrigin } from '@swiss-cycling/geo';
+import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
+import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 
 interface WindUniforms {
   uTime: { value: number };
@@ -438,12 +439,24 @@ export class NatureSystem {
     this.windUniforms.uWindDir.value.set(-Math.sin(rad), Math.cos(rad));
   }
 
-  public buildForRoute(route: RoutePackage, origin: FloatingOrigin): void {
+  public buildForRoute(
+    route: RoutePackage,
+    origin: FloatingOrigin,
+    landcoverMask?: SwissLandcoverMask,
+  ): void {
     this.clear();
     this.group.position.set(0, 0, 0);
 
     const stations = route.stations;
     if (stations.length < 2) return;
+
+    const useMask = Boolean(landcoverMask && landcoverMask.getLoadedTileCount() > 0);
+    const sampleMaskLocal = (lx: number, ly: number, lz: number): number | null => {
+      if (!useMask || !landcoverMask) return null;
+      const lv = origin.localToLV95({ x: lx, y: ly, z: lz });
+      const wgs = lv95ToWGS84(lv);
+      return landcoverMask.sampleAtLatLon(wgs.lat, wgs.lon);
+    };
 
     // Precompute local centers & lateral right vectors
     const centers: THREE.Vector3[] = new Array(stations.length);
@@ -498,6 +511,11 @@ export class NatureSystem {
             // Gently follow embankment slope near edge
             const gy = c.y - Math.max(0, (latOff - hw - 1.2) * 0.22);
 
+            const mBits = sampleMaskLocal(gx, gy, gz);
+            if (mBits !== null && (mBits & (LANDCOVER_BITS.WATER | LANDCOVER_BITS.BUILDING)) !== 0) {
+              continue;
+            }
+
             const scale = (0.7 + h1 * 0.85) * (ele > 2050 ? 0.65 : 1.0);
             const tint = new THREE.Color().setHSL(
               0.24 + (h2 - 0.5) * 0.06,
@@ -509,16 +527,29 @@ export class NatureSystem {
         }
       }
 
-      // 2. Alpine Granite Boulders & Scree (richer above 1600m and along rocky passes)
-      const boulderChance = ele > 1850 ? 0.62 : ele > 1400 ? 0.36 : 0.18;
+      // 2. Alpine Granite Boulders & Scree (boosted inside real swisstopo rock/scree zones!)
+      const baseBoulderChance = ele > 1850 ? 0.58 : ele > 1400 ? 0.3 : 0.12;
       for (const side of [-1, 1]) {
         const bh = hash(i * 63.7 + side * 11.3);
-        if (bh < boulderChance && s.structure !== 'bridge') {
-          const bh2 = hash(i * 19.9 + side * 83.1);
-          const latOff = hw + 2.2 + bh2 * 24;
-          const bx = c.x + r.x * latOff * side;
-          const bz = c.z + r.z * latOff * side;
-          const by = c.y - 0.8 - bh2 * 2.2;
+        const bh2 = hash(i * 19.9 + side * 83.1);
+        const latOff = hw + 2.2 + bh2 * 26;
+        const bx = c.x + r.x * latOff * side;
+        const bz = c.z + r.z * latOff * side;
+        const by = c.y - 0.8 - bh2 * 2.2;
+
+        const mBits = sampleMaskLocal(bx, by, bz);
+        if (
+          mBits !== null &&
+          (mBits & (LANDCOVER_BITS.WATER | LANDCOVER_BITS.BUILDING | LANDCOVER_BITS.ROAD)) !== 0
+        ) {
+          continue;
+        }
+        const effectiveChance =
+          mBits !== null && (mBits & LANDCOVER_BITS.ROCK_SCREE) !== 0
+            ? 0.85
+            : baseBoulderChance;
+
+        if (bh < effectiveChance && s.structure !== 'bridge') {
           const bScale = 0.6 + Math.pow(bh2, 1.6) * 2.8;
           const shade = 0.44 + bh * 0.22;
           boulderList.push({
@@ -534,28 +565,45 @@ export class NatureSystem {
         }
       }
 
-      // 3. Multi-Species Alpine Forests (Valley Broadleaf + Subalpine Spruce/Larch up to ~2020m)
-      if (i % 2 === 0 && ele < 2040 && s.structure !== 'bridge') {
-        const forestDensity = ele < 1650 ? 0.88 : ele < 1880 ? 0.58 : 0.25;
+      // 3. Multi-Species Alpine Forests driven by REAL swisstopo MVT forest polygons!
+      if (i % 2 === 0 && ele < 2080 && s.structure !== 'bridge') {
+        const fallbackDensity = ele < 1650 ? 0.82 : ele < 1880 ? 0.52 : 0.22;
         for (const side of [-1, 1]) {
-          for (let t = 0; t < 2; t++) {
+          const treesPerSide = useMask ? 3 : 2;
+          for (let t = 0; t < treesPerSide; t++) {
             const th = hash(i * 31.7 + side * 73.1 + t * 149.3);
-            if (th > forestDensity) continue;
             const th2 = hash(i * 107.3 + side * 41.9 + t * 29.7);
             const th3 = hash(i * 59.3 + side * 13.7 + t * 83.1);
 
-            const latOff = hw + 6.0 + th2 * 52;
+            const latOff = hw + 6.5 + th2 * 65;
             const tx = c.x + r.x * latOff * side;
             const tz = c.z + r.z * latOff * side;
             const ty = c.y - 1.2 - th2 * 4.5;
 
-            const isBroadleaf = ele < 1380 && th3 < 0.36;
+            const mBits = sampleMaskLocal(tx, ty, tz);
+            if (mBits !== null) {
+              // Never spawn inside lakes, buildings, or roads
+              if (
+                (mBits &
+                  (LANDCOVER_BITS.WATER | LANDCOVER_BITS.BUILDING | LANDCOVER_BITS.ROAD)) !==
+                0
+              ) {
+                continue;
+              }
+              const inRealForest = (mBits & LANDCOVER_BITS.FOREST) !== 0;
+              // Dense inside real Swiss forest polygons; occasional solitary tree in meadows
+              if (!inRealForest && th > 0.04) continue;
+              if (inRealForest && th > 0.92) continue;
+            } else if (th > fallbackDensity) {
+              continue;
+            }
+
+            const isBroadleaf = ele < 1380 && th3 < 0.38;
             if (isBroadleaf) {
               const scale = 0.85 + th * 0.75;
               const tint = new THREE.Color().setHSL(0.27 + (th2 - 0.5) * 0.08, 0.45, 0.46 + th3 * 0.16);
               broadleafList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tint });
             } else {
-              // Subalpine Norway Spruce + occasional golden-green European Larch
               const isLarch = ele > 1480 && th3 > 0.76;
               const scale = (0.8 + th * 1.05) * (ele > 1800 ? 0.68 : 1.0);
               const tint = isLarch
