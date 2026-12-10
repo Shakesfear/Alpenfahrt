@@ -205,6 +205,79 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     return result;
   });
 
+  // Cached 2D mini-map tile proxy (OpenStreetMap + swisstopo Landeskarte) with compliant User-Agent
+  const tileFetch = options.fetchFn ?? fetch;
+  const TILE_CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+
+  app.get<{ Params: { layer: string; z: string; x: string; y: string } }>(
+    '/api/tiles/:layer/:z/:x/:y',
+    async (req, reply) => {
+      const { layer } = req.params;
+      const z = Number.parseInt(req.params.z, 10);
+      const x = Number.parseInt(req.params.x, 10);
+      const y = Number.parseInt(req.params.y, 10);
+
+      if (
+        (layer !== 'osm' && layer !== 'swisstopo') ||
+        !Number.isInteger(z) ||
+        !Number.isInteger(x) ||
+        !Number.isInteger(y) ||
+        z < 0 ||
+        z > 18 ||
+        x < 0 ||
+        y < 0
+      ) {
+        return reply.code(400).send({ error: 'Invalid tile parameters' });
+      }
+
+      const tileKey = `${layer}/${z}/${x}/${y}`;
+      const cached = db.getMapTile(tileKey);
+      if (cached) {
+        return reply
+          .header('Content-Type', cached.contentType)
+          .header('Cache-Control', 'public, max-age=604800')
+          .send(Buffer.from(cached.data));
+      }
+
+      const upstreamUrls =
+        layer === 'swisstopo'
+          ? [
+              `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/${z}/${x}/${y}.jpeg`,
+            ]
+          : [
+              `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+              `https://a.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`,
+            ];
+
+      for (const upstream of upstreamUrls) {
+        try {
+          const res = await tileFetch(upstream, {
+            headers: {
+              'User-Agent': 'AlpenRideSwissCyclingSim/1.0 (https://github.com/alpenride-local)',
+              Accept: 'image/png,image/jpeg,image/*;q=0.9',
+            },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!res.ok) continue;
+
+          const contentType = res.headers.get('content-type') ?? (layer === 'swisstopo' ? 'image/jpeg' : 'image/png');
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (bytes.byteLength < 64) continue;
+
+          db.putMapTile(tileKey, contentType, bytes, TILE_CACHE_TTL_MS);
+          return reply
+            .header('Content-Type', contentType)
+            .header('Cache-Control', 'public, max-age=604800')
+            .send(Buffer.from(bytes));
+        } catch {
+          // Try next mirror
+        }
+      }
+
+      return reply.code(502).send({ error: 'Failed to fetch map tile' });
+    },
+  );
+
   return {
     app,
     db,

@@ -67,6 +67,13 @@ export class AppDatabase {
         expires_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS map_tiles_cache (
+        tile_key TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL,
+        data BLOB NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS routes (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -188,6 +195,40 @@ export class AppDatabase {
          ON CONFLICT(route_key) DO UPDATE SET payload_json = excluded.payload_json, expires_at = excluded.expires_at`,
       )
       .run(routeKey, payloadJson, expiresAt);
+  }
+
+  public getMapTile(tileKey: string): { contentType: string; data: Uint8Array } | null {
+    const row = this.db
+      .prepare('SELECT content_type, data, expires_at FROM map_tiles_cache WHERE tile_key = ?')
+      .get(tileKey) as
+      | { content_type: string; data: Uint8Array; expires_at: number }
+      | undefined;
+
+    if (!row) return null;
+    if (Date.now() > row.expires_at) {
+      this.db.prepare('DELETE FROM map_tiles_cache WHERE tile_key = ?').run(tileKey);
+      return null;
+    }
+    return { contentType: row.content_type, data: row.data };
+  }
+
+  public putMapTile(
+    tileKey: string,
+    contentType: string,
+    data: Uint8Array,
+    ttlMs: number,
+  ): void {
+    const expiresAt = Date.now() + ttlMs;
+    this.db
+      .prepare(
+        `INSERT INTO map_tiles_cache (tile_key, content_type, data, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(tile_key) DO UPDATE SET
+           content_type = excluded.content_type,
+           data = excluded.data,
+           expires_at = excluded.expires_at`,
+      )
+      .run(tileKey, contentType, data, expiresAt);
   }
 
   public saveRoute(route: RoutePackage, isBundled = false): void {

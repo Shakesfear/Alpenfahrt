@@ -18,10 +18,7 @@ const TILE_SIZE = 256;
 const MAX_CACHED_TILES = 96;
 
 function buildTileUrl(layer: MapLayerStyle, z: number, x: number, y: number): string {
-  if (layer === 'swisstopo') {
-    return `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/${z}/${x}/${y}.jpeg`;
-  }
-  return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+  return `/api/tiles/${layer}/${z}/${x}/${y}`;
 }
 
 /**
@@ -165,8 +162,6 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
           }
           cache.set(key, 'loading');
           const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.referrerPolicy = 'no-referrer';
           img.onload = () => {
             cache.set(key, img);
             setTileTick((t) => t + 1);
