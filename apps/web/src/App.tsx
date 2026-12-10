@@ -7,6 +7,7 @@ import type {
   WeatherState,
 } from '@swiss-cycling/shared';
 import { ElevationProfile } from './components/ElevationProfile.js';
+import { MiniMapOverlay } from './components/MiniMapOverlay.js';
 import type { CameraMode } from './render/CameraRig.js';
 import { SceneManager } from './render/SceneManager.js';
 import { useRideStore, type RouteSummaryItem } from './store/rideStore.js';
@@ -684,6 +685,19 @@ export const App: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Bottom Left: Live OpenStreetMap / swisstopo Route Mini-Map */}
+      {activeRoute && (
+        <div className="hud-bottom-left">
+          <MiniMapOverlay
+            route={activeRoute}
+            currentDistanceM={telemetry?.distanceM ?? 0}
+            headingRad={telemetry?.headingRad ?? 0}
+            windFromDeg={weather.windFromDeg}
+            windSpeedMs={weather.windSpeedMs}
+          />
+        </div>
+      )}
 
       {/* Bottom Center: Interactive 2D Elevation Profile */}
       {activeRoute && (
