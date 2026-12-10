@@ -165,7 +165,7 @@ export class SceneManager {
       const activeOrigin = this.origin;
       void this.landcoverMask.loadForRoute(route).then((tilesLoaded) => {
         if (tilesLoaded > 0 && this.routeLoadVersion === version && this.route && this.origin) {
-          this.nature.buildForRoute(this.route, activeOrigin, this.landcoverMask);
+          this.nature.buildForRoute(this.route, activeOrigin, this.landcoverMask, this.terrain);
           this.water.buildFromPolygons(
             this.landcoverMask.getWaterPolygons(),
             this.route,
@@ -338,6 +338,7 @@ export class SceneManager {
 
       // Update swisstopo terrain, sweeping volumetric cloud shadows, snowline & wetness
       this.terrain.update(st.lat, st.lon, this.origin);
+      this.nature.snapToTerrain(this.terrain);
       const cu = this.sky.cloudShadowUniforms;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,

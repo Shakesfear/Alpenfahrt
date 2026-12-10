@@ -9,6 +9,7 @@ import {
   parseQuantizedMesh,
   type GeodeticTileBounds,
 } from './quantizedMesh.js';
+import { TileHeightIndex } from './terrainHeightIndex.js';
 
 interface TerrainLayerJson {
   tiles?: string[];
@@ -22,6 +23,7 @@ interface LoadedTerrainTile {
   y: number;
   mesh: THREE.Mesh;
   texture: THREE.Texture | null;
+  heightIndex: TileHeightIndex | null;
 }
 
 export interface TerrainStatus {
@@ -216,10 +218,41 @@ export class TerrainSystem {
   private lastCenterCoreKey = '';
   private lastError: string | null = null;
   private carver: RouteCorridorCarver | null = null;
+  private heightRevision = 0;
   private disposed = false;
 
   constructor() {
     this.group.name = 'SwisstopoTerrainGroup';
+  }
+
+  /** Monotonic counter bumped whenever a core/near terrain height tile loads or unloads */
+  public getHeightRevision(): number {
+    return this.heightRevision;
+  }
+
+  /**
+   * Exact O(1) barycentric height lookup on the rendered `swissALTI3D` terrain mesh
+   * at local world `(worldX, worldZ)` coordinates (preferring highest-zoom `z=14` core tiles).
+   * Returns `null` if no core/near terrain tile currently covers `(worldX, worldZ)`.
+   */
+  public sampleHeightAt(worldX: number, worldZ: number): number | null {
+    // 1. Prefer ultra-high-res z=14 core corridor tiles
+    for (const tile of this.loadedTiles.values()) {
+      if (tile.z !== CORE_ZOOM || !tile.heightIndex) continue;
+      const mx = worldX - tile.mesh.position.x;
+      const mz = worldZ - tile.mesh.position.z;
+      const h = tile.heightIndex.sample(mx, mz);
+      if (h !== null) return h + tile.mesh.position.y;
+    }
+    // 2. Fall back to z=13 near tiles
+    for (const tile of this.loadedTiles.values()) {
+      if (tile.z !== NEAR_ZOOM || !tile.heightIndex) continue;
+      const mx = worldX - tile.mesh.position.x;
+      const mz = worldZ - tile.mesh.position.z;
+      const h = tile.heightIndex.sample(mx, mz);
+      if (h !== null) return h + tile.mesh.position.y;
+    }
+    return null;
   }
 
   /** Bind the active route so terrain vertices smoothly carve & conform to the road corridor */
@@ -292,6 +325,7 @@ export class TerrainSystem {
     this.pendingKeys.clear();
     this.failedKeys.clear();
     this.lastCenterCoreKey = '';
+    this.heightRevision++;
   }
 
   public dispose(): void {
@@ -554,8 +588,12 @@ export class TerrainSystem {
         y,
         mesh,
         texture: null,
+        heightIndex: isNear ? new TileHeightIndex(positions, finalIndices, tier === 'core' ? 32 : 24) : null,
       };
       this.loadedTiles.set(key, tileRecord);
+      if (isNear) {
+        this.heightRevision++;
+      }
 
       void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy);
     } catch {
