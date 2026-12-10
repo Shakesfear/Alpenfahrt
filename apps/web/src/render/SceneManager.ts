@@ -9,7 +9,9 @@ import {
   type TelemetryFrame,
   type WeatherState,
 } from '@swiss-cycling/shared';
+import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
+import { NatureSystem } from './NatureSystem.js';
 import { RoadCorridor } from './RoadCorridor.js';
 import { SkyAtmosphere } from './SkyAtmosphere.js';
 import { TerrainSystem, type TerrainStatus } from './TerrainSystem.js';
@@ -22,11 +24,14 @@ export interface SimulationSnapshot {
 }
 
 /**
- * Main Three.js WebGL2/WebGPU-ready scene orchestrator connecting:
+ * Main Three.js scene orchestrator connecting:
  * - Deterministic 60 Hz CyclingPhysicsEngine
  * - FloatingOrigin LV95 coordinate precision
- * - Live swisstopo Quantized Mesh + SWISSIMAGE terrain streaming
- * - Procedural Swiss Road Corridor & Alpine Sky/Weather FX
+ * - Live swisstopo Quantized Mesh + SWISSIMAGE + Triplanar Cliff/Snowline Terrain
+ * - Production Swiss PBR Road Corridor (wet puddles, tunnels, bridges, guardrails, signs)
+ * - Swiss Chalet & Village Architecture (BuildingSystem)
+ * - Feathered Multi-Species Alpine Nature & Wind-Animated Wildflowers (NatureSystem)
+ * - Volumetric Cloud Sky + PMREM IBL Reflections (SkyAtmosphere)
  */
 export class SceneManager {
   private readonly renderer: THREE.WebGLRenderer;
@@ -35,6 +40,8 @@ export class SceneManager {
   private readonly sky: SkyAtmosphere;
   private readonly terrain: TerrainSystem;
   private readonly road: RoadCorridor;
+  private readonly buildings: BuildingSystem;
+  private readonly nature: NatureSystem;
   private readonly physics: CyclingPhysicsEngine;
 
   private route: RoutePackage | null = null;
@@ -76,7 +83,7 @@ export class SceneManager {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -87,10 +94,17 @@ export class SceneManager {
     );
     this.scene.add(this.cameraRig.riderGroup);
 
-    this.sky = new SkyAtmosphere(this.scene);
+    this.sky = new SkyAtmosphere(this.scene, this.renderer);
     this.terrain = new TerrainSystem();
     this.road = new RoadCorridor();
-    this.scene.add(this.terrain.group, this.road.group);
+    this.buildings = new BuildingSystem();
+    this.nature = new NatureSystem();
+    this.scene.add(
+      this.terrain.group,
+      this.road.group,
+      this.buildings.group,
+      this.nature.group,
+    );
 
     this.physics = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
   }
@@ -98,9 +112,11 @@ export class SceneManager {
   public loadRoute(route: RoutePackage): void {
     this.route = route;
     this.origin = new FloatingOrigin(route.originLV95, 4000);
-    this.physics.reset(0, 2.5); // Start rolling smoothly
+    this.physics.reset(0, 2.5);
     this.terrain.clear();
     this.road.build(route, this.origin);
+    this.buildings.buildForRoute(route, this.origin);
+    this.nature.buildForRoute(route, this.origin);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
@@ -155,7 +171,7 @@ export class SceneManager {
 
   private frame(dtSec: number, nowMs: number): void {
     if (this.route && this.origin) {
-      // Simulate realistic virtual cadence from power & grade
+      const elapsedSec = nowMs * 0.001;
       const estimatedCadence =
         this.targetPowerW > 5 ? Math.round(62 + Math.min(40, this.targetPowerW * 0.11)) : 0;
 
@@ -189,25 +205,26 @@ export class SceneManager {
       if (shift) {
         this.terrain.shiftOrigin(shift);
         this.road.shiftOrigin(shift);
+        this.buildings.shiftOrigin(shift);
+        this.nature.shiftOrigin(shift);
         this.cameraRig.resetSmoothing();
       }
 
       this.origin.lv95ToLocal(
-        { east: st.east, north: st.north, elevation: st.elevationM + 0.15 },
+        { east: st.east, north: st.north, elevation: st.elevationM + 0.16 },
         this.localPosScratch,
       );
       this.origin.lv95ToLocal(
-        { east: ahead.east, north: ahead.north, elevation: ahead.elevationM + 0.15 },
+        { east: ahead.east, north: ahead.north, elevation: ahead.elevationM + 0.16 },
         this.localAheadScratch,
       );
 
       this.riderVec.set(this.localPosScratch.x, this.localPosScratch.y, this.localPosScratch.z);
-      this.forwardVec
-        .set(
-          this.localAheadScratch.x - this.localPosScratch.x,
-          this.localAheadScratch.y - this.localPosScratch.y,
-          this.localAheadScratch.z - this.localPosScratch.z,
-        );
+      this.forwardVec.set(
+        this.localAheadScratch.x - this.localPosScratch.x,
+        this.localAheadScratch.y - this.localPosScratch.y,
+        this.localAheadScratch.z - this.localPosScratch.z,
+      );
       if (this.forwardVec.lengthSq() < 1e-6) {
         this.forwardVec.set(Math.sin(st.headingRad), 0, -Math.cos(st.headingRad));
       } else {
@@ -215,8 +232,13 @@ export class SceneManager {
       }
       this.rightVec.crossVectors(this.forwardVec, this.upVec).normalize();
 
-      // Stream swisstopo terrain tiles around current WGS84 position
+      // Update swisstopo terrain & triplanar alpine snowline/wetness shader
       this.terrain.update(st.lat, st.lon, this.origin);
+      this.terrain.updateAtmosphere(
+        this.origin.getOrigin().elevation,
+        this.weather.freezingLevelM,
+        this.weather.wetness,
+      );
 
       const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
 
@@ -232,6 +254,7 @@ export class SceneManager {
 
       this.sky.update(
         dtSec,
+        elapsedSec,
         this.riderVec,
         this.forwardVec,
         st.elevationM,
@@ -244,15 +267,17 @@ export class SceneManager {
         isCovered || st.elevationM >= this.weather.freezingLevelM
           ? 0
           : this.weather.precipitationMmH;
+
       this.road.updateWeatherAndLighting(
-        nowMs * 0.001,
+        elapsedSec,
         isCovered ? this.weather.wetness * 0.25 : this.weather.wetness,
         rainOutside,
         this.riderVec,
         isCovered,
       );
+      this.buildings.updateLighting(this.weather.timeOfDayHours, this.weather.fogDensity);
+      this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
 
-      // Emit throttled (~12 Hz) HUD snapshot so React UI stays silky smooth
       if (nowMs - this.lastHudEmitMs > 80) {
         this.lastHudEmitMs = nowMs;
         this.onSnapshot({
@@ -274,6 +299,8 @@ export class SceneManager {
     }
     this.terrain.dispose();
     this.road.dispose();
+    this.buildings.dispose();
+    this.nature.dispose();
     this.sky.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

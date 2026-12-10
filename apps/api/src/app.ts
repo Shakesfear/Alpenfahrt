@@ -1,5 +1,6 @@
 import cors from '@fastify/cors';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { savitzkyGolaySmooth } from '@swiss-cycling/geo';
 import { z } from 'zod';
 import { AppDatabase } from './db/database.js';
 import { seedBundledSwissRoutes } from './routes/bundledRoutes.js';
@@ -16,6 +17,8 @@ export interface CreateAppOptions {
   fetchFn?: FetchLike;
   logger?: boolean;
   seedBundledRoutes?: boolean;
+  /** Hydrate bundled routes against live swissALTI3D once on first fetch (enabled in live server) */
+  hydrateBundledElevations?: boolean;
 }
 
 const ImportRouteBodySchema = z.object({
@@ -71,11 +74,59 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     routes: db.listRoutes(),
   }));
 
+  const hydratedRouteIds = new Set<string>();
+
   app.get<{ Params: { id: string } }>('/api/routes/:id', async (req, reply) => {
     const route = db.getRoute(req.params.id);
     if (!route) {
       return reply.code(404).send({ error: 'Route not found' });
     }
+
+    // Align bundled Swiss passes tightly to real swissALTI3D terrain elevations once and cache in SQLite
+    if (
+      options.hydrateBundledElevations &&
+      route.isSwiss &&
+      !hydratedRouteIds.has(route.id)
+    ) {
+      hydratedRouteIds.add(route.id);
+      const eleRes = await elevationService.sampleElevations(
+        route.stations.map((s) => ({
+          east: s.east,
+          north: s.north,
+          fallbackElevationM: s.elevationM,
+        })),
+      );
+      if (eleRes.fetchedFromApi > 0 || eleRes.cacheHits > 0) {
+        const smoothed = savitzkyGolaySmooth(eleRes.elevations, 11);
+        let minEle = Infinity;
+        let maxEle = -Infinity;
+        let ascent = 0;
+        let descent = 0;
+        for (let i = 0; i < route.stations.length; i++) {
+          const e = smoothed[i]!;
+          route.stations[i]!.elevationM = e;
+          if (e < minEle) minEle = e;
+          if (e > maxEle) maxEle = e;
+          if (i > 0) {
+            const diff = e - smoothed[i - 1]!;
+            if (diff > 0) ascent += diff;
+            else descent += -diff;
+          }
+          const prevIdx = Math.max(0, i - 1);
+          const nextIdx = Math.min(route.stations.length - 1, i + 1);
+          const dd = route.stations[nextIdx]!.distanceM - route.stations[prevIdx]!.distanceM;
+          const de = smoothed[nextIdx]! - smoothed[prevIdx]!;
+          route.stations[i]!.grade = dd > 1e-4 ? Math.max(-0.28, Math.min(0.28, de / dd)) : 0;
+        }
+        route.minElevationM = minEle;
+        route.maxElevationM = maxEle;
+        route.totalAscentM = ascent;
+        route.totalDescentM = descent;
+        route.originLV95.elevation = route.stations[0]!.elevationM;
+        db.saveRoute(route, true);
+      }
+    }
+
     return { route };
   });
 

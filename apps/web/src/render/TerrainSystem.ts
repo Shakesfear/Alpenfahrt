@@ -11,7 +11,6 @@ import {
 
 interface TerrainLayerJson {
   tiles?: string[];
-  available?: unknown;
 }
 
 interface LoadedTerrainTile {
@@ -30,27 +29,154 @@ export interface TerrainStatus {
   error: string | null;
 }
 
+export interface TerrainShaderUniforms {
+  uOriginElevationM: { value: number };
+  uSnowlineM: { value: number };
+  uWetness: { value: number };
+}
+
 const NEAR_ZOOM = 13; // ~1.7 km x 2.4 km high-detail swissALTI3D tiles
 const NEAR_RADIUS = 1; // 3x3 grid around rider
-const FAR_ZOOM = 11; // ~6.8 km x 9.7 km alpine peak panorama
+const FAR_ZOOM = 11; // ~6.8 km x 9.7 km alpine panorama
 const FAR_RADIUS = 2; // 5x5 grid (~35 km alpine horizon)
 
-const SWISSIMAGE_NEAR_Z = 15;
+const SWISSIMAGE_NEAR_Z = 16; // Crisp high-res SWISSIMAGE for near terrain
 const SWISSIMAGE_FAR_Z = 13;
 
 // Average Swiss geoid undulation (ellipsoidal Cesium height -> Swiss orthometric LN02 m ü. M.)
 const CESIUM_TO_ORTHO_OFFSET_M = -49.5;
 
 /**
+ * Injects procedural alpine realism into swisstopo terrain materials:
+ * - Close-up micro-detail sharpening (eliminates blurry satellite zoom-in)
+ * - Slope-driven triplanar Swiss granite cliff strata on steep walls (>34 deg)
+ * - Altitude- & slope-driven alpine snowline (snow on ledges, dark rock on vertical cliffs)
+ * - Wet rock & grass darkening during rain
+ */
+function applyAlpineTerrainShader(
+  material: THREE.MeshStandardMaterial,
+  uniforms: TerrainShaderUniforms,
+  isNear: boolean,
+): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms['uOriginElevationM'] = uniforms.uOriginElevationM;
+    shader.uniforms['uSnowlineM'] = uniforms.uSnowlineM;
+    shader.uniforms['uWetness'] = uniforms.uWetness;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vTerrWorldPos;
+        varying vec3 vTerrWorldNormal;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vTerrWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vTerrWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uOriginElevationM;
+        uniform float uSnowlineM;
+        uniform float uWetness;
+        varying vec3 vTerrWorldPos;
+        varying vec3 vTerrWorldNormal;
+
+        float terrHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float terrNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(terrHash(i), terrHash(i + vec2(1.0, 0.0)), u.x),
+            mix(terrHash(i + vec2(0.0, 1.0)), terrHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        float terrFbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += a * terrNoise(p);
+            p = p * 2.07 + vec2(13.4, 29.1);
+            a *= 0.5;
+          }
+          return v;
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 wn = normalize(vTerrWorldNormal);
+        float absEle = uOriginElevationM + vTerrWorldPos.y;
+        float camDist = length(vTerrWorldPos - cameraPosition);
+
+        // 1. Close-up natural meadow / scree micro-detail (sharpens SWISSIMAGE within 450m)
+        float nearFade = 1.0 - smoothstep(40.0, 480.0, camDist);
+        float micro = terrFbm(vTerrWorldPos.xz * 0.22);
+        float fineGrain = terrNoise(vTerrWorldPos.xz * 1.65);
+        float detailMod = 0.84 + micro * 0.24 + fineGrain * 0.12;
+        diffuseColor.rgb *= mix(1.0, detailMod, nearFade * ${isNear ? '0.82' : '0.35'});
+
+        // 2. Triplanar alpine granite cliffs on steep slopes (>34 deg)
+        float slopeMask = smoothstep(0.84, 0.56, wn.y);
+        if (slopeMask > 0.01) {
+          vec3 blendW = abs(wn);
+          blendW = pow(blendW, vec3(3.0));
+          blendW /= max(blendW.x + blendW.y + blendW.z, 0.0001);
+
+          // Layered alpine granite strata
+          float rX = terrFbm(vec2(vTerrWorldPos.z * 0.06, vTerrWorldPos.y * 0.14));
+          float rZ = terrFbm(vec2(vTerrWorldPos.x * 0.06, vTerrWorldPos.y * 0.14));
+          float rY = terrFbm(vTerrWorldPos.xz * 0.08);
+          float rockVal = rX * blendW.x + rY * blendW.y + rZ * blendW.z;
+          float cracks = smoothstep(0.32, 0.62, terrNoise(vTerrWorldPos.xy * 0.35 + vTerrWorldPos.zy * 0.35));
+          vec3 granite = mix(vec3(0.24, 0.25, 0.27), vec3(0.54, 0.53, 0.51), rockVal) * (0.78 + 0.22 * cracks);
+          diffuseColor.rgb = mix(diffuseColor.rgb, granite, slopeMask * 0.78);
+        }
+
+        // 3. Dynamic alpine snowline (settles on ledges, leaves vertical cliffs exposed rock)
+        float snowNoise = (terrFbm(vTerrWorldPos.xz * 0.015) - 0.5) * 180.0;
+        float snowAltMask = smoothstep(uSnowlineM - 140.0, uSnowlineM + 120.0, absEle + snowNoise);
+        float snowLedge = smoothstep(0.60, 0.82, wn.y);
+        float snowMask = snowAltMask * snowLedge;
+        vec3 alpineSnow = vec3(0.91, 0.94, 0.98) * (0.94 + 0.06 * fineGrain);
+        diffuseColor.rgb = mix(diffuseColor.rgb, alpineSnow, snowMask * 0.92);
+
+        // 4. Wet ground darkening in rain
+        diffuseColor.rgb *= mix(1.0, 0.76, uWetness * (1.0 - snowMask));`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.58, uWetness * 0.55);`,
+      );
+  };
+  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}`;
+}
+
+/**
  * Streams real swisstopo Quantized Mesh 1.0 terrain (`ch.swisstopo.terrain.3d`)
- * draped with real `SWISSIMAGE` WMTS aerial orthophotos into Three.js,
- * anchored to our FloatingOrigin with automatic tile disposal.
+ * draped with real `SWISSIMAGE` WMTS aerial orthophotos and enhanced with
+ * triplanar granite cliffs, close-up micro-detail, and dynamic alpine snowlines.
  */
 export class TerrainSystem {
   public readonly group = new THREE.Group();
   private readonly loadedTiles = new Map<string, LoadedTerrainTile>();
   private readonly pendingKeys = new Set<string>();
   private readonly failedKeys = new Set<string>();
+  private readonly uniforms: TerrainShaderUniforms = {
+    uOriginElevationM: { value: 1500 },
+    uSnowlineM: { value: 2650 },
+    uWetness: { value: 0 },
+  };
 
   private tileUrlTemplate: string | null = null;
   private layerInitPromise: Promise<void> | null = null;
@@ -77,7 +203,16 @@ export class TerrainSystem {
     };
   }
 
-  /** Shift all loaded terrain tile meshes when FloatingOrigin re-centers */
+  public updateAtmosphere(
+    originElevationM: number,
+    freezingLevelM: number,
+    wetness: number,
+  ): void {
+    this.uniforms.uOriginElevationM.value = originElevationM;
+    this.uniforms.uSnowlineM.value = freezingLevelM + 120;
+    this.uniforms.uWetness.value = Math.max(0, Math.min(1, wetness));
+  }
+
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {
     for (const tile of this.loadedTiles.values()) {
       tile.mesh.position.x += delta.x;
@@ -88,6 +223,8 @@ export class TerrainSystem {
 
   public update(lat: number, lon: number, origin: FloatingOrigin): void {
     if (this.disposed) return;
+
+    this.uniforms.uOriginElevationM.value = origin.getOrigin().elevation;
 
     const nearCenter = lonLatToGeodeticTile(lon, lat, NEAR_ZOOM);
     const centerKey = `${nearCenter.z}/${nearCenter.x}/${nearCenter.y}`;
@@ -144,7 +281,6 @@ export class TerrainSystem {
     const nearCenter = lonLatToGeodeticTile(lon, lat, NEAR_ZOOM);
     const farCenter = lonLatToGeodeticTile(lon, lat, FAR_ZOOM);
 
-    // Queue near high-res ring first
     for (let dx = -NEAR_RADIUS; dx <= NEAR_RADIUS; dx++) {
       for (let dy = -NEAR_RADIUS; dy <= NEAR_RADIUS; dy++) {
         const x = nearCenter.x + dx;
@@ -157,7 +293,6 @@ export class TerrainSystem {
       }
     }
 
-    // Queue far alpine panorama ring
     for (let dx = -FAR_RADIUS; dx <= FAR_RADIUS; dx++) {
       for (let dy = -FAR_RADIUS; dy <= FAR_RADIUS; dy++) {
         const x = farCenter.x + dx;
@@ -170,7 +305,6 @@ export class TerrainSystem {
       }
     }
 
-    // Evict out-of-window tiles to cap VRAM
     for (const [key, tile] of this.loadedTiles.entries()) {
       if (!desiredKeys.has(key)) {
         this.disposeTile(tile);
@@ -213,11 +347,9 @@ export class TerrainSystem {
       const decoded = parseQuantizedMesh(buf);
       const bounds = geodeticTileBounds(x, y, z);
 
-      // Build Three.js BufferGeometry in FloatingOrigin local coordinates
       const positions = new Float32Array(decoded.vertexCount * 3);
       const uvs = new Float32Array(decoded.vertexCount * 2);
 
-      // Compute exact Mercator UV mapping so SWISSIMAGE tiles align pixel-for-pixel
       const imgZoom = isNear ? SWISSIMAGE_NEAR_Z : SWISSIMAGE_FAR_Z;
       const topLeftM = lonLatToMercatorTileFrac(bounds.westDeg, bounds.northDeg, imgZoom);
       const botRightM = lonLatToMercatorTileFrac(bounds.eastDeg, bounds.southDeg, imgZoom);
@@ -229,8 +361,7 @@ export class TerrainSystem {
       const spanTx = maxTx - minTx + 1;
       const spanTy = maxTy - minTy + 1;
 
-      // Offset far panorama tiles slightly below near tiles to eliminate seam Z-fighting
-      const verticalBias = isNear ? -0.35 : -10.0;
+      const verticalBias = isNear ? -0.4 : -12.0;
       const localScratch = { x: 0, y: 0, z: 0 };
 
       for (let i = 0; i < decoded.vertexCount; i++) {
@@ -260,13 +391,14 @@ export class TerrainSystem {
       geometry.computeBoundingSphere();
 
       const material = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0x6d7d65),
+        color: new THREE.Color(0x61735a),
         roughness: 0.94,
         metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: isNear ? 1 : 3,
         polygonOffsetUnits: isNear ? 1 : 4,
       });
+      applyAlpineTerrainShader(material, this.uniforms, isNear);
 
       const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = isNear;
@@ -286,7 +418,6 @@ export class TerrainSystem {
       };
       this.loadedTiles.set(key, tileRecord);
 
-      // Stream SWISSIMAGE orthophoto asynchronously onto the terrain tile
       void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy);
     } catch {
       this.failedKeys.add(key);
@@ -304,9 +435,9 @@ export class TerrainSystem {
     minTy: number,
     maxTy: number,
   ): Promise<void> {
-    const cols = Math.min(6, maxTx - minTx + 1);
-    const rows = Math.min(6, maxTy - minTy + 1);
-    const tilePx = cols > 3 || rows > 3 ? 128 : 256;
+    const cols = Math.min(8, maxTx - minTx + 1);
+    const rows = Math.min(8, maxTy - minTy + 1);
+    const tilePx = cols > 5 || rows > 5 ? 128 : 256;
 
     const canvas = document.createElement('canvas');
     canvas.width = cols * tilePx;
@@ -314,7 +445,7 @@ export class TerrainSystem {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#5a6b54';
+    ctx.fillStyle = '#53644d';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const loads: Array<Promise<void>> = [];
@@ -334,9 +465,7 @@ export class TerrainSystem {
                 ctx.drawImage(img, gx * tilePx, gy * tilePx, tilePx, tilePx);
               }
             })
-            .catch(() => {
-              // Keep base alpine fill on individual tile miss
-            }),
+            .catch(() => {}),
         );
       }
     }

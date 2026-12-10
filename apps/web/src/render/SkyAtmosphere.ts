@@ -4,8 +4,8 @@ import type { StructureType, WeatherState } from '@swiss-cycling/shared';
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
   void main() {
-    vec4 worldPos = modelMatrix * vec4(position, 1.0);
     vWorldDir = normalize(position);
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * viewMatrix * worldPos;
   }
 `;
@@ -17,35 +17,112 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform float uCloudCover;
+  uniform float uTime;
+  uniform float uDaylight;
   varying vec3 vWorldDir;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.52;
+    mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+    for (int i = 0; i < 5; i++) {
+      v += a * noise(p);
+      p = rot * p * 2.04 + vec2(17.1, 31.7);
+      a *= 0.5;
+    }
+    return v;
+  }
 
   void main() {
     vec3 dir = normalize(vWorldDir);
+    vec3 sunDir = normalize(uSunDir);
     float h = dir.y;
+
+    // Rayleigh-inspired alpine sky gradient with warm horizon band
     vec3 col;
     if (h >= 0.0) {
-      float t = pow(1.0 - clamp(h, 0.0, 1.0), 2.4);
-      col = mix(uTopColor, uHorizonColor, t);
+      float horizonPow = pow(1.0 - clamp(h, 0.0, 1.0), 2.8);
+      col = mix(uTopColor, uHorizonColor, horizonPow);
+      // Deep alpine zenith richness
+      float zenithBoost = smoothstep(0.35, 0.95, h);
+      col *= mix(1.0, 0.86, zenithBoost * uDaylight);
     } else {
-      float t = pow(clamp(-h * 3.0, 0.0, 1.0), 0.7);
+      float t = pow(clamp(-h * 3.5, 0.0, 1.0), 0.65);
       col = mix(uHorizonColor, uGroundColor, t);
     }
 
-    // Mie sun halo & solar disk (attenuated by cloud cover)
-    float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-    float sunGlow = pow(sunDot, 10.0) * 0.35 * (1.0 - uCloudCover * 0.75);
-    float sunDisk = smoothstep(0.9992, 0.9997, sunDot) * 2.0 * (1.0 - uCloudCover * 0.9);
-    col += uSunColor * (sunGlow + sunDisk);
+    // Sun Mie scattering halo & crisp solar disk
+    float sunDot = max(dot(dir, sunDir), 0.0);
+    float mieWide = pow(sunDot, 5.0) * 0.24 * (1.0 - uCloudCover * 0.65);
+    float mieTight = pow(sunDot, 48.0) * 0.48 * (1.0 - uCloudCover * 0.8);
+    float sunDisk = smoothstep(0.99935, 0.99975, sunDot) * 3.5 * (1.0 - uCloudCover * 0.92);
+    col += uSunColor * (mieWide + mieTight + sunDisk);
+
+    // Multi-layered volumetric-style alpine cumulus clouds
+    if (h > 0.015) {
+      vec2 cloudUv = dir.xz / (h + 0.16) * 0.95;
+      vec2 drift = vec2(uTime * 0.008, uTime * 0.004);
+      float baseCloud = fbm(cloudUv + drift);
+      float detailCloud = fbm(cloudUv * 2.6 - drift * 1.4);
+      float density = baseCloud * 0.72 + detailCloud * 0.28;
+
+      float coverage = clamp(0.18 + uCloudCover * 0.72, 0.12, 0.92);
+      float threshold = 1.0 - coverage;
+      float cloudMask = smoothstep(threshold - 0.12, threshold + 0.22, density);
+      // Fade clouds gently into atmospheric horizon haze
+      cloudMask *= smoothstep(0.015, 0.14, h);
+
+      // Directional cloud self-shadowing (sample slightly toward sun)
+      vec2 sunStep = sunDir.xz * 0.12 / (h + 0.25);
+      float litSample = fbm(cloudUv + drift + sunStep);
+      float selfShadow = clamp(1.0 - (litSample - baseCloud) * 3.2, 0.25, 1.0);
+
+      vec3 cloudBright = mix(vec3(0.16, 0.2, 0.28), vec3(1.0, 0.99, 0.97) * mix(vec3(1.0), uSunColor, 0.45), uDaylight);
+      vec3 cloudShadow = mix(vec3(0.05, 0.07, 0.12), mix(uHorizonColor * 0.62, vec3(0.45, 0.5, 0.58), uCloudCover), uDaylight);
+      // Silver-lining forward scatter near sun
+      float silverLining = pow(sunDot, 8.0) * (1.0 - cloudMask * 0.5) * 0.55 * uDaylight;
+
+      vec3 cloudCol = mix(cloudShadow, cloudBright, selfShadow) + uSunColor * silverLining;
+      col = mix(col, cloudCol, cloudMask * (0.78 + uCloudCover * 0.2));
+    }
+
+    // Subtle crisp alpine night stars when sun is below horizon
+    if (uDaylight < 0.25 && h > 0.08) {
+      vec2 starGrid = floor(dir.xz / (h + 0.25) * 180.0);
+      float s = hash21(starGrid);
+      if (s > 0.9965) {
+        float starBright = (s - 0.9965) / 0.0035;
+        col += vec3(0.85, 0.92, 1.0) * starBright * (1.0 - uDaylight * 4.0) * (1.0 - uCloudCover);
+      }
+    }
 
     gl_FragColor = vec4(col, 1.0);
   }
 `;
 
-const PRECIP_COUNT = 1800;
+const PRECIP_COUNT = 2600;
 
 /**
- * Physically inspired alpine sky dome, dynamic sun/hemisphere lighting,
- * altitude-aware valley fog (Hochnebel), and rain/snow particle system.
+ * Physically inspired alpine sky dome with animated FBM cumulus clouds,
+ * dynamic PMREM Image-Based Lighting (IBL) for realistic PBR wet reflections & metals,
+ * sun/hemisphere lighting, elevation-stratified valley fog (Hochnebel), and rain/snow particles.
  */
 export class SkyAtmosphere {
   public readonly sunLight: THREE.DirectionalLight;
@@ -54,72 +131,95 @@ export class SkyAtmosphere {
   public readonly skyMesh: THREE.Mesh;
   public readonly precipPoints: THREE.Points;
 
+  private readonly scene: THREE.Scene;
   private readonly skyMaterial: THREE.ShaderMaterial;
+  private readonly envScene: THREE.Scene;
+  private readonly envSkyMaterial: THREE.ShaderMaterial;
+  private readonly pmremGenerator: THREE.PMREMGenerator;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private lastEnvKey = '';
+
   private readonly precipPositions: Float32Array;
   private readonly precipMaterial: THREE.PointsMaterial;
   private readonly fog: THREE.FogExp2;
   private readonly sunDir = new THREE.Vector3(0.5, 0.7, -0.4).normalize();
 
-  constructor(scene: THREE.Scene) {
-    // 1. Sky Dome
-    const skyGeom = new THREE.SphereGeometry(28_000, 32, 20);
-    this.skyMaterial = new THREE.ShaderMaterial({
-      vertexShader: SKY_VERTEX_SHADER,
-      fragmentShader: SKY_FRAGMENT_SHADER,
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: {
-        uTopColor: { value: new THREE.Color(0x1f5ca8) },
-        uHorizonColor: { value: new THREE.Color(0xaed0ee) },
-        uGroundColor: { value: new THREE.Color(0x4b5862) },
-        uSunDir: { value: this.sunDir.clone() },
-        uSunColor: { value: new THREE.Color(0xfff4d6) },
-        uCloudCover: { value: 0.2 },
-      },
-    });
+  constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
+    this.scene = scene;
+
+    // 1. Main Sky Dome with volumetric-style alpine clouds
+    const skyGeom = new THREE.SphereGeometry(32_000, 40, 24);
+    const makeSkyMat = () =>
+      new THREE.ShaderMaterial({
+        vertexShader: SKY_VERTEX_SHADER,
+        fragmentShader: SKY_FRAGMENT_SHADER,
+        side: THREE.BackSide,
+        depthWrite: false,
+        uniforms: {
+          uTopColor: { value: new THREE.Color(0x164e9c) },
+          uHorizonColor: { value: new THREE.Color(0xb8d8f0) },
+          uGroundColor: { value: new THREE.Color(0x3f4c45) },
+          uSunDir: { value: this.sunDir.clone() },
+          uSunColor: { value: new THREE.Color(0xfff4d6) },
+          uCloudCover: { value: 0.25 },
+          uTime: { value: 0 },
+          uDaylight: { value: 1.0 },
+        },
+      });
+
+    this.skyMaterial = makeSkyMat();
     this.skyMesh = new THREE.Mesh(skyGeom, this.skyMaterial);
     this.skyMesh.frustumCulled = false;
     scene.add(this.skyMesh);
 
-    // 2. Sun & Alpine Hemisphere Lighting
-    this.sunLight = new THREE.DirectionalLight(0xfff6e5, 2.6);
+    // 2. Mini offscreen sky scene for fast PMREM IBL reflections (makes wet asphalt, glass, and metal gleam!)
+    this.pmremGenerator = new THREE.PMREMGenerator(renderer);
+    this.pmremGenerator.compileEquirectangularShader();
+    this.envScene = new THREE.Scene();
+    this.envSkyMaterial = makeSkyMat();
+    const envSphere = new THREE.Mesh(new THREE.SphereGeometry(50, 20, 12), this.envSkyMaterial);
+    this.envScene.add(envSphere);
+
+    // 3. Sun Directional Light (crisp high-res shadows) & Alpine Hemisphere Bounce
+    this.sunLight = new THREE.DirectionalLight(0xfff5e4, 3.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 1;
-    this.sunLight.shadow.camera.far = 350;
-    const d = 120;
+    this.sunLight.shadow.camera.far = 360;
+    const d = 110;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.04;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0x9bc5f0, 0x4b5645, 0.9);
+    this.hemiLight = new THREE.HemisphereLight(0x9bc8f5, 0x45523f, 0.85);
     scene.add(this.hemiLight);
 
-    // 3. Bike Headlight (activates at dusk, night, or inside Swiss tunnels)
-    this.headlight = new THREE.SpotLight(0xfff9e6, 0, 90, Math.PI / 5, 0.55, 1.2);
+    // 4. Bike Headlight (dusk / night / tunnels)
+    this.headlight = new THREE.SpotLight(0xfff9e6, 0, 95, Math.PI / 5, 0.55, 1.2);
     scene.add(this.headlight);
     scene.add(this.headlight.target);
 
-    // 4. Exponential Alpine Fog
-    this.fog = new THREE.FogExp2(0xaed0ee, 0.00018);
+    // 5. Exponential Alpine Fog
+    this.fog = new THREE.FogExp2(0xb8d8f0, 0.00014);
     scene.fog = this.fog;
 
-    // 5. GPU Rain / Snow Particle System around cyclist
+    // 6. GPU Rain / Snow Particle System
     this.precipPositions = new Float32Array(PRECIP_COUNT * 3);
     for (let i = 0; i < PRECIP_COUNT; i++) {
-      this.precipPositions[i * 3] = (Math.random() - 0.5) * 60;
+      this.precipPositions[i * 3] = (Math.random() - 0.5) * 64;
       this.precipPositions[i * 3 + 1] = Math.random() * 28;
-      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 60;
+      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 64;
     }
     const precipGeom = new THREE.BufferGeometry();
     precipGeom.setAttribute('position', new THREE.BufferAttribute(this.precipPositions, 3));
     this.precipMaterial = new THREE.PointsMaterial({
       color: 0xdbe9f8,
-      size: 0.16,
+      size: 0.15,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -129,96 +229,116 @@ export class SkyAtmosphere {
     scene.add(this.precipPoints);
   }
 
+  public getSunDirection(): THREE.Vector3 {
+    return this.sunDir;
+  }
+
   public update(
     dtSec: number,
+    elapsedSec: number,
     riderLocalPos: THREE.Vector3,
     riderForward: THREE.Vector3,
     elevationM: number,
     structure: StructureType,
     weather: WeatherState,
   ): void {
-    // Keep sky dome centered on rider
     this.skyMesh.position.copy(riderLocalPos);
 
-    // Solar arc from timeOfDayHours (6:00 sunrise -> 13:00 solar noon -> 20:00 sunset in Swiss summer)
+    // Solar arc for Swiss latitude (~46.6 deg N)
     const sunAngle = ((weather.timeOfDayHours - 6.0) / 14.0) * Math.PI;
-    const elevRad = Math.sin(sunAngle) * 1.05; // Peak ~60 deg
-    const azimRad = Math.PI * 0.65 + (weather.timeOfDayHours - 6.0) * 0.15;
+    const elevRad = Math.sin(sunAngle) * 1.02;
+    const azimRad = Math.PI * 0.62 + (weather.timeOfDayHours - 6.0) * 0.16;
 
-    this.sunDir.set(
-      Math.cos(elevRad) * Math.sin(azimRad),
-      Math.sin(elevRad),
-      -Math.cos(elevRad) * Math.cos(azimRad),
-    ).normalize();
+    this.sunDir
+      .set(
+        Math.cos(elevRad) * Math.sin(azimRad),
+        Math.sin(elevRad),
+        -Math.cos(elevRad) * Math.cos(azimRad),
+      )
+      .normalize();
 
-    const daylight = THREE.MathUtils.clamp((this.sunDir.y + 0.08) / 0.35, 0, 1);
-    const golden = THREE.MathUtils.clamp(1.0 - Math.abs(this.sunDir.y - 0.12) * 5.0, 0, 1);
+    const daylight = THREE.MathUtils.clamp((this.sunDir.y + 0.08) / 0.34, 0, 1);
+    const golden = THREE.MathUtils.clamp(1.0 - Math.abs(this.sunDir.y - 0.11) * 5.2, 0, 1);
     const overcast = weather.cloudCover;
 
-    const dayTop = new THREE.Color(0x1b56a3).lerp(new THREE.Color(0x5d6772), overcast * 0.85);
-    const nightTop = new THREE.Color(0x050914);
+    const dayTop = new THREE.Color(0x144b96).lerp(new THREE.Color(0x55606b), overcast * 0.85);
+    const nightTop = new THREE.Color(0x040812);
     const topColor = nightTop.clone().lerp(dayTop, daylight);
 
-    const dayHorizon = new THREE.Color(0xb4d4ee)
-      .lerp(new THREE.Color(0x88939e), overcast * 0.8)
-      .lerp(new THREE.Color(0xf49c5d), golden * (1 - overcast * 0.6) * 0.7);
-    const nightHorizon = new THREE.Color(0x0c1424);
+    const dayHorizon = new THREE.Color(0xb8d7ef)
+      .lerp(new THREE.Color(0x838e99), overcast * 0.82)
+      .lerp(new THREE.Color(0xf69a55), golden * (1 - overcast * 0.55) * 0.72);
+    const nightHorizon = new THREE.Color(0x0b1322);
     const horizonColor = nightHorizon.clone().lerp(dayHorizon, daylight);
 
-    const sunColor = new THREE.Color(0xfff5e0).lerp(new THREE.Color(0xff8c42), golden * 0.75);
+    const sunColor = new THREE.Color(0xfff5e2).lerp(new THREE.Color(0xff893b), golden * 0.78);
 
-    this.skyMaterial.uniforms['uTopColor']!.value.copy(topColor);
-    this.skyMaterial.uniforms['uHorizonColor']!.value.copy(horizonColor);
-    this.skyMaterial.uniforms['uSunDir']!.value.copy(this.sunDir);
-    this.skyMaterial.uniforms['uSunColor']!.value.copy(sunColor);
-    this.skyMaterial.uniforms['uCloudCover']!.value = overcast;
+    const syncUniforms = (mat: THREE.ShaderMaterial, timeVal: number) => {
+      mat.uniforms['uTopColor']!.value.copy(topColor);
+      mat.uniforms['uHorizonColor']!.value.copy(horizonColor);
+      mat.uniforms['uSunDir']!.value.copy(this.sunDir);
+      mat.uniforms['uSunColor']!.value.copy(sunColor);
+      mat.uniforms['uCloudCover']!.value = overcast;
+      mat.uniforms['uTime']!.value = timeVal;
+      mat.uniforms['uDaylight']!.value = daylight;
+    };
 
-    // Position sun shadow frustum around cyclist
+    syncUniforms(this.skyMaterial, elapsedSec);
+
+    // Refresh PMREM IBL environment texture whenever time-of-day or cloud cover changes meaningfully
+    const envKey = `${Math.round(weather.timeOfDayHours * 4)}:${Math.round(overcast * 10)}`;
+    if (envKey !== this.lastEnvKey) {
+      this.lastEnvKey = envKey;
+      syncUniforms(this.envSkyMaterial, elapsedSec);
+      const prevRt = this.envRenderTarget;
+      this.envRenderTarget = this.pmremGenerator.fromScene(this.envScene, 0.02);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.55 + daylight * 0.65;
+      if (prevRt) prevRt.dispose();
+    }
+
+    // Sun & hemisphere lighting
     const inTunnel = structure === 'tunnel';
-    const sunIntensity = inTunnel
-      ? 0.05
-      : daylight * (2.8 - overcast * 1.85);
-    this.sunLight.intensity = sunIntensity;
+    this.sunLight.intensity = inTunnel ? 0.04 : daylight * (3.1 - overcast * 2.0);
     this.sunLight.color.copy(sunColor);
-    this.sunLight.position.copy(riderLocalPos).addScaledVector(this.sunDir, 150);
+    this.sunLight.position.copy(riderLocalPos).addScaledVector(this.sunDir, 155);
     this.sunLight.target.position.copy(riderLocalPos);
     this.sunLight.target.updateMatrixWorld();
 
-    this.hemiLight.intensity = inTunnel ? 0.25 : 0.22 + daylight * (0.85 - overcast * 0.25);
+    this.hemiLight.intensity = inTunnel ? 0.22 : 0.2 + daylight * (0.8 - overcast * 0.2);
     this.hemiLight.color.copy(horizonColor);
 
-    // Bike headlight turns on automatically in tunnels or night/dusk
+    // Bike headlight
     const needHeadlight = inTunnel || daylight < 0.35;
-    this.headlight.intensity = needHeadlight ? (inTunnel ? 45 : (1 - daylight) * 55) : 0;
+    this.headlight.intensity = needHeadlight ? (inTunnel ? 48 : (1 - daylight) * 58) : 0;
     this.headlight.position.set(riderLocalPos.x, riderLocalPos.y + 1.05, riderLocalPos.z);
     this.headlight.target.position
       .copy(riderLocalPos)
-      .addScaledVector(riderForward, 26)
-      .add(new THREE.Vector3(0, 0.2, 0));
+      .addScaledVector(riderForward, 28)
+      .add(new THREE.Vector3(0, 0.15, 0));
     this.headlight.target.updateMatrixWorld();
 
-    // Altitude-stratified Swiss valley fog (Hochnebel): fades cleanly as you climb above fogTopElevationM!
+    // Elevation-stratified Swiss valley fog (Hochnebel)
     const heightAboveFog = elevationM - weather.fogTopElevationM;
     const valleyFogFactor = THREE.MathUtils.clamp(1 - heightAboveFog / 180, 0, 1);
-    const effectiveFog = inTunnel
-      ? 0.012
-      : 0.00012 + weather.fogDensity * valleyFogFactor * 0.0065;
-    this.fog.density = effectiveFog;
-    this.fog.color.copy(inTunnel ? new THREE.Color(0x181a1e) : horizonColor);
+    this.fog.density = inTunnel
+      ? 0.011
+      : 0.000095 + weather.fogDensity * valleyFogFactor * 0.0062;
+    this.fog.color.copy(inTunnel ? new THREE.Color(0x16181c) : horizonColor);
 
-    // Update rain / snow particles (automatically switches to snow above freezingLevelM!)
+    // Rain / snow particles
     const precipIntensity = inTunnel || structure === 'gallery' ? 0 : weather.precipitationMmH;
     const isSnow = elevationM >= weather.freezingLevelM;
     if (precipIntensity > 0.05) {
       this.precipPoints.visible = true;
-      this.precipMaterial.opacity = Math.min(0.85, 0.25 + precipIntensity * 0.06);
-      this.precipMaterial.size = isSnow ? 0.26 : 0.14;
-      this.precipMaterial.color.setHex(isSnow ? 0xffffff : 0xcadbf0);
+      this.precipMaterial.opacity = Math.min(0.85, 0.28 + precipIntensity * 0.06);
+      this.precipMaterial.size = isSnow ? 0.26 : 0.13;
+      this.precipMaterial.color.setHex(isSnow ? 0xffffff : 0xd0e2f7);
 
-      const fallSpeed = isSnow ? 2.6 : 16.0;
+      const fallSpeed = isSnow ? 2.4 : 17.0;
       const windRad = (weather.windFromDeg * Math.PI) / 180;
-      const wx = -Math.sin(windRad) * weather.windSpeedMs * 0.35;
-      const wz = Math.cos(windRad) * weather.windSpeedMs * 0.35;
+      const wx = -Math.sin(windRad) * weather.windSpeedMs * 0.38;
+      const wz = Math.cos(windRad) * weather.windSpeedMs * 0.38;
 
       const arr = this.precipPositions;
       for (let i = 0; i < PRECIP_COUNT; i++) {
@@ -227,10 +347,10 @@ export class SkyAtmosphere {
         let pz = arr[i * 3 + 2]! + wz * dtSec;
 
         if (py < 0) py += 28;
-        if (px > 30) px -= 60;
-        else if (px < -30) px += 60;
-        if (pz > 30) pz -= 60;
-        else if (pz < -30) pz += 60;
+        if (px > 32) px -= 64;
+        else if (px < -32) px += 64;
+        if (pz > 32) pz -= 64;
+        else if (pz < -32) pz += 64;
 
         arr[i * 3] = px;
         arr[i * 3 + 1] = py;
@@ -247,6 +367,9 @@ export class SkyAtmosphere {
   public dispose(): void {
     this.skyMesh.geometry.dispose();
     this.skyMaterial.dispose();
+    this.envSkyMaterial.dispose();
+    if (this.envRenderTarget) this.envRenderTarget.dispose();
+    this.pmremGenerator.dispose();
     this.precipPoints.geometry.dispose();
     this.precipMaterial.dispose();
   }

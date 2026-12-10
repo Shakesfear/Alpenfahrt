@@ -12,6 +12,7 @@ async function main(): Promise<void> {
     dbPath: DB_PATH,
     logger: true,
     seedBundledRoutes: true,
+    hydrateBundledElevations: true,
   });
 
   const shutdown = async () => {

@@ -182,9 +182,6 @@ export class RoadCorridor {
 
     // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards
     this.buildClimbSigns(route, centers, rights, forwards);
-
-    // 8. Preview Instanced Alpine Spruce Trees (upgraded to KTX2/Meshopt biome system in Week 7)
-    this.buildPreviewAlpineSpruce(stations, centers, rights);
   }
 
   private buildCrownedSurfaceMesh(
@@ -723,70 +720,6 @@ export class RoadCorridor {
 
       this.group.add(signGroup);
     }
-  }
-
-  private buildPreviewAlpineSpruce(
-    stations: RoutePackage['stations'],
-    centers: THREE.Vector3[],
-    rights: THREE.Vector3[],
-  ): void {
-    const trunkMatrices: THREE.Matrix4[] = [];
-    const foliageMatrices: THREE.Matrix4[] = [];
-    const dummy = new THREE.Object3D();
-
-    for (let i = 0; i < stations.length; i += 2) {
-      const s = stations[i]!;
-      if (s.elevationM > 1960 || s.structure === 'tunnel') continue;
-
-      const density = s.elevationM > 1750 ? 0.35 : 0.75;
-      const c = centers[i]!;
-      const r = rights[i]!;
-
-      for (const side of [-1, 1]) {
-        const hash = Math.abs(Math.sin(i * 12.9898 + side * 78.233) * 43758.5453) % 1;
-        if (hash > density) continue;
-
-        const hash2 = Math.abs(Math.sin(i * 93.989 + side * 19.1) * 29183.21) % 1;
-        const distFromRoad = s.roadWidthM * 0.5 + 5.5 + hash2 * 28;
-        const scale = (0.75 + hash * 0.85) * (s.elevationM > 1700 ? 0.78 : 1.0);
-        const x = c.x + r.x * distFromRoad * side;
-        const z = c.z + r.z * distFromRoad * side;
-        const y = c.y - 1.4 - hash2 * 2.5;
-
-        dummy.position.set(x, y + 2.2 * scale, z);
-        dummy.rotation.set(0, hash2 * Math.PI * 2, 0);
-        dummy.scale.set(scale, scale, scale);
-        dummy.updateMatrix();
-        trunkMatrices.push(dummy.matrix.clone());
-
-        dummy.position.set(x, y + 6.8 * scale, z);
-        dummy.scale.set(scale, scale, scale);
-        dummy.updateMatrix();
-        foliageMatrices.push(dummy.matrix.clone());
-      }
-    }
-
-    if (trunkMatrices.length === 0) return;
-
-    const trunkGeom = new THREE.CylinderGeometry(0.18, 0.32, 4.4, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4b382a, roughness: 0.95 });
-    const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, trunkMatrices.length);
-
-    const coneGeom = new THREE.ConeGeometry(2.3, 9.5, 7);
-    const coneMat = new THREE.MeshStandardMaterial({ color: 0x24422a, roughness: 0.9 });
-    const coneInst = new THREE.InstancedMesh(coneGeom, coneMat, foliageMatrices.length);
-
-    for (let i = 0; i < trunkMatrices.length; i++) {
-      trunkInst.setMatrixAt(i, trunkMatrices[i]!);
-      coneInst.setMatrixAt(i, foliageMatrices[i]!);
-    }
-    trunkInst.instanceMatrix.needsUpdate = true;
-    coneInst.instanceMatrix.needsUpdate = true;
-    coneInst.castShadow = true;
-    coneInst.receiveShadow = true;
-
-    this.disposables.push(trunkGeom, trunkMat, coneGeom, coneMat);
-    this.group.add(trunkInst, coneInst);
   }
 
   public clear(): void {
