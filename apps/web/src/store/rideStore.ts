@@ -7,6 +7,7 @@ import {
   type WeatherState,
 } from '@swiss-cycling/shared';
 import type { CameraMode } from '../render/CameraRig.js';
+import type { GraphicsQuality } from '../render/PostProcessingPipeline.js';
 import type { TerrainStatus } from '../render/TerrainSystem.js';
 
 export interface RouteSummaryItem {
@@ -27,6 +28,7 @@ interface RideStoreState {
   powerW: number;
   trainerDifficulty: number;
   cameraMode: CameraMode;
+  graphicsQuality: GraphicsQuality;
   paused: boolean;
   loadingRoute: boolean;
   importError: string | null;
@@ -44,6 +46,7 @@ interface RideStoreState {
   setPowerW: (watts: number) => void;
   setTrainerDifficulty: (difficulty: number) => void;
   setCameraMode: (mode: CameraMode) => void;
+  setGraphicsQuality: (quality: GraphicsQuality) => void;
   setPaused: (paused: boolean) => void;
   setLoadingRoute: (loading: boolean) => void;
   setImportError: (err: string | null) => void;
@@ -64,6 +67,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   powerW: 240,
   trainerDifficulty: 1.0,
   cameraMode: 'cockpit',
+  graphicsQuality: 'high',
   paused: false,
   loadingRoute: false,
   importError: null,
@@ -85,6 +89,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   setTrainerDifficulty: (trainerDifficulty) =>
     set({ trainerDifficulty: Math.max(0, Math.min(1, trainerDifficulty)) }),
   setCameraMode: (cameraMode) => set({ cameraMode }),
+  setGraphicsQuality: (graphicsQuality) => set({ graphicsQuality }),
   setPaused: (paused) => set({ paused }),
   setLoadingRoute: (loadingRoute) => set({ loadingRoute }),
   setImportError: (importError) => set({ importError }),

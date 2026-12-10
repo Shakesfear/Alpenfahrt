@@ -9,6 +9,7 @@ import type {
 import { ElevationProfile } from './components/ElevationProfile.js';
 import { MiniMapOverlay } from './components/MiniMapOverlay.js';
 import type { CameraMode } from './render/CameraRig.js';
+import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
 import { useRideStore, type RouteSummaryItem } from './store/rideStore.js';
 
@@ -48,6 +49,7 @@ export const App: React.FC = () => {
     powerW,
     trainerDifficulty,
     cameraMode,
+    graphicsQuality,
     paused,
     loadingRoute,
     importError,
@@ -64,6 +66,7 @@ export const App: React.FC = () => {
     setPowerW,
     setTrainerDifficulty,
     setCameraMode,
+    setGraphicsQuality,
     setPaused,
     setLoadingRoute,
     setImportError,
@@ -172,6 +175,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setGraphicsQuality(graphicsQuality);
+  }, [graphicsQuality]);
 
   useEffect(() => {
     sceneRef.current?.setPaused(paused);
@@ -635,6 +642,19 @@ export const App: React.FC = () => {
                   onClick={() => setCameraMode(m)}
                 >
                   {m === 'cockpit' ? '1st Person' : m === 'chase' ? 'Chase' : 'Drone'}
+                </button>
+              ))}
+            </div>
+
+            <div className="section-title">Graphics Quality (AgX · GTAO · Bloom)</div>
+            <div className="segmented segmented-4">
+              {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
+                <button
+                  key={q}
+                  className={graphicsQuality === q ? 'seg-btn active' : 'seg-btn'}
+                  onClick={() => setGraphicsQuality(q)}
+                >
+                  {q === 'medium' ? 'Med' : q[0]!.toUpperCase() + q.slice(1)}
                 </button>
               ))}
             </div>

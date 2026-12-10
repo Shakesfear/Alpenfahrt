@@ -143,6 +143,12 @@ export class SkyAtmosphere {
   private readonly precipMaterial: THREE.PointsMaterial;
   private readonly fog: THREE.FogExp2;
   private readonly sunDir = new THREE.Vector3(0.5, 0.7, -0.4).normalize();
+  private shadowFrustumHalf = 170;
+  private shadowMapSize = 4096;
+  private readonly shadowRight = new THREE.Vector3();
+  private readonly shadowUp = new THREE.Vector3();
+  private readonly shadowSnappedCenter = new THREE.Vector3();
+  private readonly worldUp = new THREE.Vector3(0, 1, 0);
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
     this.scene = scene;
@@ -180,19 +186,19 @@ export class SkyAtmosphere {
     const envSphere = new THREE.Mesh(new THREE.SphereGeometry(50, 20, 12), this.envSkyMaterial);
     this.envScene.add(envSphere);
 
-    // 3. Sun Directional Light (crisp high-res shadows) & Alpine Hemisphere Bounce
+    // 3. Sun Directional Light (texel-snapped high-res shadows) & Alpine Hemisphere Bounce
     this.sunLight = new THREE.DirectionalLight(0xfff5e4, 3.0);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
     this.sunLight.shadow.camera.near = 1;
-    this.sunLight.shadow.camera.far = 360;
-    const d = 110;
+    this.sunLight.shadow.camera.far = 650;
+    const d = this.shadowFrustumHalf;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.06;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
@@ -231,6 +237,26 @@ export class SkyAtmosphere {
 
   public getSunDirection(): THREE.Vector3 {
     return this.sunDir;
+  }
+
+  /** Dynamically adjust sun shadow map resolution & coverage when switching Graphics Quality */
+  public setShadowQuality(mapSize: number, frustumHalf: number): void {
+    this.shadowMapSize = mapSize;
+    this.shadowFrustumHalf = frustumHalf;
+    this.sunLight.shadow.camera.left = -frustumHalf;
+    this.sunLight.shadow.camera.right = frustumHalf;
+    this.sunLight.shadow.camera.top = frustumHalf;
+    this.sunLight.shadow.camera.bottom = -frustumHalf;
+    this.sunLight.shadow.camera.far = Math.max(480, frustumHalf * 3.6);
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+
+    if (this.sunLight.shadow.mapSize.x !== mapSize) {
+      this.sunLight.shadow.mapSize.set(mapSize, mapSize);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
   }
 
   public update(
@@ -297,12 +323,31 @@ export class SkyAtmosphere {
       if (prevRt) prevRt.dispose();
     }
 
-    // Sun & hemisphere lighting
+    // Sun & hemisphere lighting with texel-snapped shadow frustum (zero shadow edge crawling!)
     const inTunnel = structure === 'tunnel';
     this.sunLight.intensity = inTunnel ? 0.04 : daylight * (3.1 - overcast * 2.0);
     this.sunLight.color.copy(sunColor);
-    this.sunLight.position.copy(riderLocalPos).addScaledVector(this.sunDir, 155);
-    this.sunLight.target.position.copy(riderLocalPos);
+
+    // Snap shadow frustum center to exact shadow texel increments in light-view basis
+    this.shadowRight.crossVectors(this.worldUp, this.sunDir);
+    if (this.shadowRight.lengthSq() < 1e-4) this.shadowRight.set(1, 0, 0);
+    else this.shadowRight.normalize();
+    this.shadowUp.crossVectors(this.sunDir, this.shadowRight).normalize();
+
+    const texelWorldSize = (this.shadowFrustumHalf * 2) / this.shadowMapSize;
+    const projX = Math.round(riderLocalPos.dot(this.shadowRight) / texelWorldSize) * texelWorldSize;
+    const projY = Math.round(riderLocalPos.dot(this.shadowUp) / texelWorldSize) * texelWorldSize;
+    const projZ = riderLocalPos.dot(this.sunDir);
+
+    this.shadowSnappedCenter
+      .set(0, 0, 0)
+      .addScaledVector(this.shadowRight, projX)
+      .addScaledVector(this.shadowUp, projY)
+      .addScaledVector(this.sunDir, projZ);
+
+    const sunPullback = Math.max(180, this.shadowFrustumHalf * 1.35);
+    this.sunLight.position.copy(this.shadowSnappedCenter).addScaledVector(this.sunDir, sunPullback);
+    this.sunLight.target.position.copy(this.shadowSnappedCenter);
     this.sunLight.target.updateMatrixWorld();
 
     this.hemiLight.intensity = inTunnel ? 0.22 : 0.2 + daylight * (0.8 - overcast * 0.2);

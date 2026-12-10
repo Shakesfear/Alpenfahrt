@@ -14,6 +14,11 @@ import {
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
 import { NatureSystem } from './NatureSystem.js';
+import {
+  GRAPHICS_QUALITY_PRESETS,
+  PostProcessingPipeline,
+  type GraphicsQuality,
+} from './PostProcessingPipeline.js';
 import { RoadCorridor } from './RoadCorridor.js';
 import { SkyAtmosphere } from './SkyAtmosphere.js';
 import { SwissBuildings3DSystem } from './SwissBuildings3DSystem.js';
@@ -42,6 +47,7 @@ export class SceneManager {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly cameraRig: CameraRig;
+  private readonly postProcessing: PostProcessingPipeline;
   private readonly sky: SkyAtmosphere;
   private readonly terrain: TerrainSystem;
   private readonly road: RoadCorridor;
@@ -93,8 +99,8 @@ export class SceneManager {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -106,6 +112,12 @@ export class SceneManager {
     this.scene.add(this.cameraRig.riderGroup);
 
     this.sky = new SkyAtmosphere(this.scene, this.renderer);
+    this.postProcessing = new PostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.cameraRig.camera,
+      'high',
+    );
     this.terrain = new TerrainSystem();
     this.road = new RoadCorridor();
     this.buildings = new BuildingSystem();
@@ -188,6 +200,13 @@ export class SceneManager {
     this.cameraRig.setMode(mode);
   }
 
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    const spec = GRAPHICS_QUALITY_PRESETS[quality];
+    this.postProcessing.setQuality(quality);
+    this.sky.setShadowQuality(spec.shadowMapSize, spec.shadowFrustumHalf);
+    this.swissBuildings3d.resize(this.cameraRig.camera, this.renderer);
+  }
+
   public jumpToDistance(distanceM: number): void {
     if (!this.route) return;
     const clamped = Math.max(0, Math.min(this.route.totalDistanceM - 10, distanceM));
@@ -198,6 +217,7 @@ export class SceneManager {
   public resize(width: number, height: number): void {
     this.renderer.setSize(width, height);
     this.cameraRig.resize(width, height);
+    this.postProcessing.resize(width, height);
     this.swissBuildings3d.resize(this.cameraRig.camera, this.renderer);
   }
 
@@ -366,7 +386,7 @@ export class SceneManager {
       }
     }
 
-    this.renderer.render(this.scene, this.cameraRig.camera);
+    this.postProcessing.render();
   }
 
   public dispose(): void {
@@ -374,6 +394,7 @@ export class SceneManager {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.postProcessing.dispose();
     this.terrain.dispose();
     this.road.dispose();
     this.buildings.dispose();

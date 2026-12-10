@@ -400,6 +400,10 @@ body,
   border-radius: 8px;
 }
 
+.segmented-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .seg-btn {
   border: none;
   background: transparent;
