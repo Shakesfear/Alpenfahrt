@@ -5,6 +5,8 @@ node_modules/
 # Builds
 dist/
 build/
+bin/
+obj/
 *.tsbuildinfo
 
 # Logs & Cache

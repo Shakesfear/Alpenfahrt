@@ -1,0 +1,326 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using AlpenRide.Api.Services;
+using AlpenRide.Core;
+using AlpenRide.Geo;
+using Microsoft.AspNetCore.Http.Json;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var dbPath = Environment.GetEnvironmentVariable("CYCLING_DB_PATH")
+    ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "apps", "api", "data", "cycling-cache.sqlite"));
+if (Environment.GetEnvironmentVariable("CYCLING_DB_PATH") == null && !File.Exists(dbPath))
+{
+    var cwdCandidate = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "apps", "api", "data", "cycling-cache.sqlite"));
+    if (File.Exists(cwdCandidate)) dbPath = cwdCandidate;
+}
+
+builder.Services.Configure<JsonOptions>(o =>
+{
+    o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    o.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+});
+
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
+
+builder.Services.AddSingleton(_ => new AppDatabase(dbPath));
+builder.Services.AddSingleton(_ =>
+{
+    var handler = new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer = 24,
+        AutomaticDecompression = System.Net.DecompressionMethods.All,
+    };
+    var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+    client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "AlpenRide/1.0 (.NET 9 Swiss Cycling Simulator)");
+    return client;
+});
+builder.Services.AddSingleton<SwisstopoElevationService>();
+builder.Services.AddSingleton<RoadSnapService>();
+builder.Services.AddSingleton<WeatherService>();
+builder.Services.AddSingleton<TileProxyService>();
+builder.Services.AddSingleton<TerrainTileService>();
+
+var app = builder.Build();
+app.UseCors();
+
+var db = app.Services.GetRequiredService<AppDatabase>();
+BundledRoutesSeeder.SeedIfMissing(db);
+
+var hydratedRoutes = new ConcurrentDictionary<string, byte>();
+
+app.MapGet("/api/health", (AppDatabase database) => Results.Json(new
+{
+    status = "ok",
+    service = "AlpenRide.Api (.NET 9 C#)",
+    runtime = Environment.Version.ToString(),
+    cache = database.GetCacheStats(),
+}, AlpenJson.Options));
+
+app.MapGet("/api/routes", (AppDatabase database) => Results.Json(new
+{
+    routes = database.ListRoutes(),
+}, AlpenJson.Options));
+
+app.MapGet("/api/routes/{id}", async (
+    string id,
+    AppDatabase database,
+    RoadSnapService roadSnap,
+    SwisstopoElevationService eleService,
+    TerrainTileService terrainSvc,
+    CancellationToken ct) =>
+{
+    var route = database.GetRoute(id);
+    if (route == null) return Results.NotFound(new { error = "Route not found" });
+
+    bool needsRoadSnap = route.RoadSnapped != true;
+    if (route.IsSwiss && (needsRoadSnap || hydratedRoutes.TryAdd(route.Id, 1)))
+    {
+        if (needsRoadSnap)
+        {
+            bool isBundled = route.Id.StartsWith("swiss-", StringComparison.Ordinal);
+            List<RawGpxPoint>? snapped = null;
+            if (isBundled)
+            {
+                var first = route.Stations[0];
+                var mid = route.Stations[route.Stations.Count / 2];
+                var last = route.Stations[^1];
+                var wps = new List<RawGpxPoint> { new(first.Lat, first.Lon, first.ElevationM) };
+                if (route.Id is "swiss-gotthard-tremola" or "swiss-albula-bergun")
+                    wps.Add(new(mid.Lat, mid.Lon, mid.ElevationM));
+                wps.Add(new(last.Lat, last.Lon, last.ElevationM));
+                snapped = await roadSnap.RouteWaypointsAsync(wps, route.Id == "swiss-gotthard-tremola" ? "cycling" : "driving", ct);
+            }
+            else
+            {
+                var (pts, count) = await roadSnap.SnapGpxPointsAsync(
+                    route.Stations.Select(s => new RawGpxPoint(s.Lat, s.Lon, s.ElevationM)).ToList(), ct);
+                if (count > 0) snapped = pts;
+            }
+
+            if (snapped != null && snapped.Count >= 2)
+            {
+                var oldStations = route.Stations;
+                var rebuilt = GpxAndRouteBuilder.BuildRoutePackage(
+                    new ParsedGpx(route.Name, route.Description, snapped),
+                    id: route.Id, nameOverride: route.Name, region: route.Region, stationSpacingM: route.StationSpacingM);
+                double newTotal = Math.Max(1.0, rebuilt.TotalDistanceM);
+                foreach (var st in rebuilt.Stations)
+                {
+                    int oldIdx = Math.Clamp((int)Math.Round(st.DistanceM / newTotal * (oldStations.Count - 1)), 0, oldStations.Count - 1);
+                    var src = oldStations[oldIdx];
+                    st.Surface = src.Surface;
+                    st.Structure = src.Structure;
+                    st.RoadWidthM = src.RoadWidthM;
+                    st.PlaceName = src.PlaceName;
+                }
+                rebuilt.RoadSnapped = true;
+                route = rebuilt;
+            }
+            else
+            {
+                route.RoadSnapped = true;
+            }
+
+            var (eles, hits, fetched, _) = await eleService.SampleElevationsAsync(
+                route.Stations.Select(s => (s.East, s.North, s.ElevationM)).ToList(), ct);
+            if (hits > 0 || fetched > 0)
+            {
+                var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eles, 11);
+                double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;
+                for (int i = 0; i < route.Stations.Count; i++)
+                {
+                    double e = smooth[i];
+                    route.Stations[i].ElevationM = e;
+                    if (e < minE) minE = e;
+                    if (e > maxE) maxE = e;
+                    if (i > 0) { var d = e - smooth[i - 1]; if (d > 0) asc += d; else desc += -d; }
+                    int p = Math.Max(0, i - 1), nx = Math.Min(route.Stations.Count - 1, i + 1);
+                    double dd = route.Stations[nx].DistanceM - route.Stations[p].DistanceM;
+                    route.Stations[i].Grade = dd > 1e-4 ? Math.Clamp((smooth[nx] - smooth[p]) / dd, -0.28, 0.28) : 0;
+                }
+                route.MinElevationM = minE;
+                route.MaxElevationM = maxE;
+                route.TotalAscentM = asc;
+                route.TotalDescentM = desc;
+                route.OriginLV95.Elevation = route.Stations[0].ElevationM;
+            }
+
+            GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
+            database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
+            terrainSvc.InvalidateRoute(route.Id);
+        }
+    }
+
+    return Results.Json(new { route }, AlpenJson.Options);
+});
+
+app.MapGet("/api/routes/{id}/buildings", (string id, AppDatabase database) =>
+{
+    var route = database.GetRoute(id);
+    if (route == null) return Results.NotFound(new { error = "Route not found" });
+    // Swiss routes stream official swisstopo swissBUILDINGS3D 3D Tiles directly
+    return Results.Json(new { buildings = Array.Empty<BuildingFootprint>(), source = "swiss3d" }, AlpenJson.Options);
+});
+
+// Phase B2 Heavy-Compute Binary Terrain Endpoint: decodes Quantized Mesh + 3-pass corridor carving + normals in C#!
+app.MapGet("/api/routes/{id}/terrain/{z:int}/{x:int}/{y:int}.mesh", async (
+    string id,
+    int z,
+    int x,
+    int y,
+    string? tier,
+    TerrainTileService terrainSvc,
+    CancellationToken ct) =>
+{
+    var normalizedTier = tier is "core" or "near" or "far" ? tier : "core";
+    var bytes = await terrainSvc.GetCarvedTerrainMeshAsync(id, z, x, y, normalizedTier, ct);
+    if (bytes == null) return Results.NotFound();
+    return Results.File(bytes, "application/octet-stream");
+});
+
+app.MapPost("/api/routes/import", async (
+    HttpRequest req,
+    AppDatabase database,
+    RoadSnapService roadSnap,
+    SwisstopoElevationService eleService,
+    TerrainTileService terrainSvc,
+    CancellationToken ct) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<ImportRouteRequest>(req.Body, AlpenJson.Options, ct);
+    if (body == null || string.IsNullOrWhiteSpace(body.GpxXml) || body.GpxXml.Length < 20)
+        return Results.BadRequest(new { error = "Invalid GPX import payload" });
+
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var parsed = GpxAndRouteBuilder.ParseGpxXml(body.GpxXml);
+    var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body.GpxXml)))[..12].ToLowerInvariant();
+    var id = $"route-{hash}";
+
+    bool roadSnapped = false;
+    if (body.SkipOsmEnrichment != true)
+    {
+        var (snappedPts, snappedCount) = await roadSnap.SnapGpxPointsAsync(parsed.Points, ct);
+        if (snappedCount > 0)
+        {
+            parsed = parsed with { Points = snappedPts };
+            roadSnapped = true;
+        }
+    }
+
+    var route = GpxAndRouteBuilder.BuildRoutePackage(
+        parsed,
+        id: id,
+        nameOverride: body.Name,
+        region: body.Region,
+        stationSpacingM: body.StationSpacingM ?? 10.0);
+    if (roadSnapped) route.RoadSnapped = true;
+
+    int cacheHits = 0, fetched = 0, fallback = 0;
+    if (route.IsSwiss && body.SkipElevationFetch != true)
+    {
+        var eleRes = await eleService.SampleElevationsAsync(
+            route.Stations.Select(s => (s.East, s.North, s.ElevationM)).ToList(), ct);
+        cacheHits = eleRes.CacheHits;
+        fetched = eleRes.Fetched;
+        fallback = eleRes.Fallback;
+
+        var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eleRes.Elevations, 11);
+        double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;
+        for (int i = 0; i < route.Stations.Count; i++)
+        {
+            double e = smooth[i];
+            route.Stations[i].ElevationM = e;
+            if (e < minE) minE = e;
+            if (e > maxE) maxE = e;
+            if (i > 0) { var d = e - smooth[i - 1]; if (d > 0) asc += d; else desc += -d; }
+            int p = Math.Max(0, i - 1), nx = Math.Min(route.Stations.Count - 1, i + 1);
+            double dd = route.Stations[nx].DistanceM - route.Stations[p].DistanceM;
+            route.Stations[i].Grade = dd > 1e-4 ? Math.Clamp((smooth[nx] - smooth[p]) / dd, -0.30, 0.30) : 0;
+        }
+        route.MinElevationM = minE;
+        route.MaxElevationM = maxE;
+        route.TotalAscentM = asc;
+        route.TotalDescentM = desc;
+        route.OriginLV95.Elevation = route.Stations[0].ElevationM;
+        GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
+    }
+
+    database.SaveRoute(route, isBundled: false);
+    terrainSvc.InvalidateRoute(route.Id);
+    sw.Stop();
+
+    return Results.Created($"/api/routes/{route.Id}", new
+    {
+        route,
+        diagnostics = new
+        {
+            durationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+            elevationCacheHits = cacheHits,
+            elevationFetchedFromApi = fetched,
+            elevationFallbackUsed = fallback,
+            osmCacheHit = false,
+            osmMatchedStations = 0,
+            warnings = Array.Empty<string>(),
+        },
+    });
+});
+
+app.MapDelete("/api/routes/{id}", (string id, AppDatabase database) =>
+{
+    var existing = database.GetRoute(id);
+    if (existing == null) return Results.NotFound(new { error = "Route not found" });
+    if (!database.DeleteRoute(id)) return Results.BadRequest(new { error = "Bundled Swiss routes cannot be deleted" });
+    return Results.Json(new { deleted = true, id }, AlpenJson.Options);
+});
+
+app.MapGet("/api/weather/presets", () => Results.Json(new
+{
+    presets = WeatherService.Presets,
+}, AlpenJson.Options));
+
+app.MapGet("/api/weather", async (
+    double lat,
+    double lon,
+    double? elevation,
+    WeatherService weatherSvc,
+    CancellationToken ct) =>
+{
+    var (weather, cacheHit, source) = await weatherSvc.GetLiveWeatherAsync(lat, lon, elevation ?? 1000.0, ct);
+    return Results.Json(new { weather, cacheHit, source }, AlpenJson.Options);
+});
+
+app.MapGet("/api/tiles/{layer}/{z:int}/{x:int}/{y:int}", async (
+    string layer,
+    int z,
+    int x,
+    int y,
+    TileProxyService tileSvc,
+    HttpResponse response,
+    CancellationToken ct) =>
+{
+    var tile = await tileSvc.GetTileAsync(layer, z, x, y, ct);
+    if (!tile.HasValue) return Results.NotFound();
+    response.Headers.CacheControl = "public, max-age=604800";
+    return Results.File(tile.Value.Data, tile.Value.ContentType);
+});
+
+var port = Environment.GetEnvironmentVariable("PORT") ?? "3001";
+var host = Environment.GetEnvironmentVariable("HOST") ?? "127.0.0.1";
+app.Urls.Add($"http://{host}:{port}");
+app.Run();
+
+public sealed class ImportRouteRequest
+{
+    public string GpxXml { get; set; } = string.Empty;
+    public string? Name { get; set; }
+    public string? Region { get; set; }
+    public double? StationSpacingM { get; set; }
+    public bool? SkipElevationFetch { get; set; }
+    public bool? SkipOsmEnrichment { get; set; }
+}
+
+// Expose Program for WebApplicationFactory integration tests
+public partial class Program { }

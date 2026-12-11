@@ -217,6 +217,8 @@ export class TerrainSystem {
   private layerInitPromise: Promise<void> | null = null;
   private lastCenterCoreKey = '';
   private lastError: string | null = null;
+  private activeRouteId: string | null = null;
+  private activeRouteOrigin: { east: number; north: number; elevation: number } | null = null;
   private carver: RouteCorridorCarver | null = null;
   private heightRevision = 0;
   private disposed = false;
@@ -257,6 +259,8 @@ export class TerrainSystem {
 
   /** Bind the active route so terrain vertices smoothly carve & conform to the road corridor */
   public setRoute(route: RoutePackage | null): void {
+    this.activeRouteId = route?.id ?? null;
+    this.activeRouteOrigin = route ? { ...route.originLV95 } : null;
     this.carver = route ? new RouteCorridorCarver(route) : null;
   }
 
@@ -310,6 +314,12 @@ export class TerrainSystem {
     const centerKey = `${coreCenter.z}/${coreCenter.x}/${coreCenter.y}`;
     if (centerKey === this.lastCenterCoreKey) return;
     this.lastCenterCoreKey = centerKey;
+
+    if (this.activeRouteId) {
+      // C# .NET 9 backend handles layer.json & terrain carving directly — stream immediately!
+      this.syncTileRings(lat, lon, origin);
+      return;
+    }
 
     void this.ensureLayerInitialized().then(() => {
       if (this.disposed || !this.tileUrlTemplate) return;
@@ -454,17 +464,31 @@ export class TerrainSystem {
     tier: 'core' | 'near' | 'far',
   ): Promise<void> {
     const key = `${z}/${x}/${y}`;
-    if (!this.tileUrlTemplate) return;
     this.pendingKeys.add(key);
     const isNear = tier !== 'far';
 
-    const url = this.tileUrlTemplate
-      .replaceAll('{z}', String(z))
-      .replaceAll('{x}', String(x))
-      .replaceAll('{y}', String(y))
-      .replaceAll('{version}', this.tileVersion);
-
     try {
+      // Phase B2: Prefer pre-decoded, 3-pass carved ARM1 binary terrain meshes computed on the C# .NET 9 backend!
+      if (this.activeRouteId && this.activeRouteOrigin) {
+        const loadedFromCSharp = await this.tryLoadCarvedBinaryTile(
+          key,
+          z,
+          x,
+          y,
+          tier,
+          isNear,
+          origin,
+        );
+        if (loadedFromCSharp) return;
+      }
+
+      if (!this.tileUrlTemplate) return;
+      const url = this.tileUrlTemplate
+        .replaceAll('{z}', String(z))
+        .replaceAll('{x}', String(x))
+        .replaceAll('{y}', String(y))
+        .replaceAll('{version}', this.tileVersion);
+
       const res = await fetch(url, {
         headers: {
           Accept: 'application/vnd.quantized-mesh,application/octet-stream;q=0.9,*/*;q=0.01',
@@ -601,6 +625,104 @@ export class TerrainSystem {
       this.failedKeys.add(key);
     } finally {
       this.pendingKeys.delete(key);
+    }
+  }
+
+  /**
+   * Streams a pre-decoded, 3-pass carved `ARM1` binary terrain mesh directly from the C# .NET 9 backend
+   * and uploads Float32Array/Uint32Array views straight into Three.js BufferGeometry with zero JS CPU math.
+   */
+  private async tryLoadCarvedBinaryTile(
+    key: string,
+    z: number,
+    x: number,
+    y: number,
+    tier: 'core' | 'near' | 'far',
+    isNear: boolean,
+    origin: FloatingOrigin,
+  ): Promise<boolean> {
+    if (!this.activeRouteId || !this.activeRouteOrigin) return false;
+    try {
+      const url = `/api/routes/${encodeURIComponent(this.activeRouteId)}/terrain/${z}/${x}/${y}.mesh?tier=${tier}`;
+      const res = await fetch(url);
+      if (!res.ok) return false;
+
+      const buf = await res.arrayBuffer();
+      if (this.disposed || buf.byteLength < 32) return false;
+
+      const dv = new DataView(buf);
+      const magic = dv.getUint32(0, true);
+      if (magic !== 0x41524d31) return false; // "ARM1"
+
+      const vertCount = dv.getUint32(4, true);
+      const indexCount = dv.getUint32(8, true);
+      const imgZoom = dv.getInt32(12, true);
+      const minTx = dv.getInt32(16, true);
+      const maxTx = dv.getInt32(20, true);
+      const minTy = dv.getInt32(24, true);
+      const maxTy = dv.getInt32(28, true);
+
+      let byteOff = 32;
+      const positions = new Float32Array(buf, byteOff, vertCount * 3);
+      byteOff += vertCount * 3 * 4;
+      const normals = new Float32Array(buf, byteOff, vertCount * 3);
+      byteOff += vertCount * 3 * 4;
+      const uvs = new Float32Array(buf, byteOff, vertCount * 2);
+      byteOff += vertCount * 2 * 4;
+      const indices = new Uint32Array(buf, byteOff, indexCount);
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      geometry.computeBoundingSphere();
+
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0x61735a),
+        roughness: 0.94,
+        metalness: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: tier === 'core' ? 2 : tier === 'near' ? 3 : 5,
+        polygonOffsetUnits: tier === 'core' ? 3 : tier === 'near' ? 4 : 6,
+      });
+      applyAlpineTerrainShader(material, this.uniforms, isNear);
+
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.receiveShadow = isNear;
+      mesh.castShadow = isNear;
+      mesh.frustumCulled = true;
+      mesh.name = `terrain_cs_${key}`;
+
+      // Align route-origin vertices seamlessly if FloatingOrigin has recentered > 4km from route start
+      const curOrig = origin.getOrigin();
+      mesh.position.set(
+        this.activeRouteOrigin.east - curOrig.east,
+        this.activeRouteOrigin.elevation - curOrig.elevation,
+        -(this.activeRouteOrigin.north - curOrig.north),
+      );
+
+      this.group.add(mesh);
+
+      const bounds = geodeticTileBounds(x, y, z);
+      const tileRecord: LoadedTerrainTile = {
+        key,
+        z,
+        x,
+        y,
+        mesh,
+        texture: null,
+        heightIndex: isNear ? new TileHeightIndex(positions, indices, tier === 'core' ? 32 : 24) : null,
+      };
+      this.loadedTiles.set(key, tileRecord);
+      if (isNear) {
+        this.heightRevision++;
+      }
+
+      void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy);
+      return true;
+    } catch {
+      return false;
     }
   }
 

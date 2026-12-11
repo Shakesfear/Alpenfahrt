@@ -14,8 +14,10 @@
     "typecheck": "tsc -b --dry && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",
-    "dev:api": "npm run start --workspace=@swiss-cycling/api",
+    "dev:api": "dotnet run --project backend/src/AlpenRide.Api/AlpenRide.Api.csproj -c Release",
+    "dev:api:node": "npm run start --workspace=@swiss-cycling/api",
     "dev:web": "npm run dev --workspace=@swiss-cycling/web",
+    "test:backend": "dotnet test backend/AlpenRide.sln",
     "clean": "tsc -b --clean"
   },
   "devDependencies": {

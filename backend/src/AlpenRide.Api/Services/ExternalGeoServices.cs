@@ -1,0 +1,453 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using AlpenRide.Core;
+using AlpenRide.Geo;
+using AlpenRide.Terrain;
+
+namespace AlpenRide.Api.Services;
+
+public sealed class SwisstopoElevationService
+{
+    private readonly AppDatabase _db;
+    private readonly HttpClient _http;
+
+    public SwisstopoElevationService(AppDatabase db, HttpClient http)
+    {
+        _db = db;
+        _http = http;
+    }
+
+    public async Task<(double[] Elevations, int CacheHits, int Fetched, int Fallback)> SampleElevationsAsync(
+        IReadOnlyList<(double East, double North, double FallbackEle)> pts,
+        CancellationToken ct = default)
+    {
+        var keys = pts.Select(p => $"{(int)Math.Round(p.East / 2.0)}:{(int)Math.Round(p.North / 2.0)}").ToArray();
+        var cached = _db.GetElevations(keys);
+        var result = new double[pts.Count];
+        var missingIdx = new List<int>();
+        int cacheHits = 0;
+
+        for (int i = 0; i < pts.Count; i++)
+        {
+            if (cached.TryGetValue(keys[i], out double ele))
+            {
+                result[i] = ele;
+                cacheHits++;
+            }
+            else
+            {
+                result[i] = pts[i].FallbackEle;
+                missingIdx.Add(i);
+            }
+        }
+
+        int fetched = 0, fallback = 0;
+        if (missingIdx.Count > 0)
+        {
+            const int batchSize = 180;
+            var toStore = new List<(string, double)>(missingIdx.Count);
+            for (int start = 0; start < missingIdx.Count; start += batchSize)
+            {
+                var slice = missingIdx.GetRange(start, Math.Min(batchSize, missingIdx.Count - start));
+                var coords = slice.Select(i => new[] { Math.Round(pts[i].East, 1), Math.Round(pts[i].North, 1) }).ToArray();
+                var geomJson = JsonSerializer.Serialize(new { type = "LineString", coordinates = coords });
+
+                try
+                {
+                    using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+                    {
+                        ["geom"] = geomJson,
+                        ["sr"] = "2056",
+                        ["nb_points"] = slice.Count.ToString(CultureInfo.InvariantCulture),
+                    });
+                    using var res = await _http.PostAsync(SwisstopoEndpoints.ProfileRestApi, form, ct);
+                    if (!res.IsSuccessStatusCode)
+                    {
+                        fallback += slice.Count;
+                        continue;
+                    }
+                    using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+                    var arr = doc.RootElement;
+                    if (arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0)
+                    {
+                        fallback += slice.Count;
+                        continue;
+                    }
+
+                    int arrLen = arr.GetArrayLength();
+                    for (int k = 0; k < slice.Count; k++)
+                    {
+                        int ptIdx = slice[k];
+                        int sampleIdx = Math.Min(arrLen - 1, (int)Math.Round((double)k / Math.Max(1, slice.Count - 1) * (arrLen - 1)));
+                        var alts = arr[sampleIdx].GetProperty("alts");
+                        double eleVal = pts[ptIdx].FallbackEle;
+                        if (alts.TryGetProperty("COMB", out var comb) && comb.ValueKind == JsonValueKind.Number)
+                            eleVal = comb.GetDouble();
+                        else if (alts.TryGetProperty("DTM2", out var dtm) && dtm.ValueKind == JsonValueKind.Number)
+                            eleVal = dtm.GetDouble();
+
+                        result[ptIdx] = eleVal;
+                        toStore.Add((keys[ptIdx], eleVal));
+                        fetched++;
+                    }
+                }
+                catch
+                {
+                    fallback += slice.Count;
+                }
+            }
+            if (toStore.Count > 0) _db.PutElevations(toStore);
+        }
+
+        return (result, cacheHits, fetched, fallback);
+    }
+}
+
+public sealed class RoadSnapService
+{
+    private readonly HttpClient _http;
+    private const string BaseUrl = "https://router.project-osrm.org";
+
+    public RoadSnapService(HttpClient http) => _http = http;
+
+    private static double HaversineM(RawGpxPoint a, RawGpxPoint b)
+    {
+        const double R = 6371000.0;
+        double dLat = (b.Lat - a.Lat) * Math.PI / 180.0;
+        double dLon = (b.Lon - a.Lon) * Math.PI / 180.0;
+        double s1 = Math.Sin(dLat * 0.5), s2 = Math.Sin(dLon * 0.5);
+        double h = s1 * s1 + Math.Cos(a.Lat * Math.PI / 180.0) * Math.Cos(b.Lat * Math.PI / 180.0) * s2 * s2;
+        return 2.0 * R * Math.Asin(Math.Min(1.0, Math.Sqrt(h)));
+    }
+
+    public async Task<List<RawGpxPoint>?> RouteWaypointsAsync(
+        IReadOnlyList<RawGpxPoint> waypoints, string preferProfile = "driving", CancellationToken ct = default)
+    {
+        if (waypoints.Count < 2) return null;
+        string coords = string.Join(";", waypoints.Select(p =>
+            $"{p.Lon.ToString("F6", CultureInfo.InvariantCulture)},{p.Lat.ToString("F6", CultureInfo.InvariantCulture)}"));
+        string[] profiles = preferProfile == "cycling" ? ["cycling", "driving"] : ["driving", "cycling"];
+
+        foreach (var profile in profiles)
+        {
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
+                var url = $"{BaseUrl}/route/v1/{profile}/{coords}?overview=full&geometries=geojson&continue_straight=true";
+                using var res = await _http.GetAsync(url, cts.Token);
+                if (!res.IsSuccessStatusCode) continue;
+
+                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+                if (!doc.RootElement.TryGetProperty("routes", out var routes) || routes.GetArrayLength() == 0) continue;
+                var geoCoords = routes[0].GetProperty("geometry").GetProperty("coordinates");
+                if (geoCoords.GetArrayLength() < 2) continue;
+
+                var list = new List<RawGpxPoint>(geoCoords.GetArrayLength());
+                foreach (var c in geoCoords.EnumerateArray())
+                {
+                    double lon = c[0].GetDouble(), lat = c[1].GetDouble();
+                    double bestEle = waypoints[0].ElevationM ?? 1000.0;
+                    double bestD = double.PositiveInfinity;
+                    foreach (var wp in waypoints)
+                    {
+                        double d = (wp.Lat - lat) * (wp.Lat - lat) + (wp.Lon - lon) * (wp.Lon - lon);
+                        if (d < bestD) { bestD = d; if (wp.ElevationM.HasValue) bestEle = wp.ElevationM.Value; }
+                    }
+                    list.Add(new RawGpxPoint(lat, lon, bestEle));
+                }
+                return list;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    public async Task<(List<RawGpxPoint> Points, int SnappedChunks)> SnapGpxPointsAsync(
+        IReadOnlyList<RawGpxPoint> points, CancellationToken ct = default)
+    {
+        if (points.Count < 3) return (points.ToList(), 0);
+        var thinned = new List<RawGpxPoint> { points[0] };
+        for (int i = 1; i < points.Count - 1; i++)
+            if (HaversineM(thinned[^1], points[i]) >= 28.0) thinned.Add(points[i]);
+        thinned.Add(points[^1]);
+
+        const int chunkSize = 75, overlap = 2;
+        var result = new List<RawGpxPoint>();
+        int snapped = 0;
+
+        for (int start = 0; start < thinned.Count; start += chunkSize - overlap)
+        {
+            int end = Math.Min(thinned.Count, start + chunkSize);
+            var chunk = thinned.GetRange(start, end - start);
+            if (chunk.Count < 2) break;
+
+            double rawLen = 0;
+            for (int i = 1; i < chunk.Count; i++) rawLen += HaversineM(chunk[i - 1], chunk[i]);
+
+            var matched = await MatchChunkAsync(chunk, rawLen, ct);
+            var pts = matched ?? chunk;
+            if (matched != null) snapped++;
+
+            int skip = result.Count > 0 ? 1 : 0;
+            for (int i = skip; i < pts.Count; i++)
+                if (result.Count == 0 || HaversineM(result[^1], pts[i]) > 0.5) result.Add(pts[i]);
+            if (end == thinned.Count) break;
+        }
+        return (result.Count >= 2 ? result : points.ToList(), snapped);
+    }
+
+    private async Task<List<RawGpxPoint>?> MatchChunkAsync(
+        List<RawGpxPoint> chunk, double rawLenM, CancellationToken ct)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(8));
+            string coords = string.Join(";", chunk.Select(p =>
+                $"{p.Lon.ToString("F6", CultureInfo.InvariantCulture)},{p.Lat.ToString("F6", CultureInfo.InvariantCulture)}"));
+            string rads = string.Join(";", Enumerable.Repeat("25", chunk.Count));
+            var url = $"{BaseUrl}/match/v1/cycling/{coords}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses={rads}";
+            using var res = await _http.GetAsync(url, cts.Token);
+            if (!res.IsSuccessStatusCode) return null;
+
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(cts.Token));
+            if (doc.RootElement.GetProperty("code").GetString() != "Ok") return null;
+            var matchings = doc.RootElement.GetProperty("matchings");
+            if (matchings.GetArrayLength() == 0) return null;
+
+            var coordsOut = new List<(double Lon, double Lat)>();
+            double matchedDist = 0;
+            foreach (var m in matchings.EnumerateArray())
+            {
+                matchedDist += m.GetProperty("distance").GetDouble();
+                if (m.TryGetProperty("geometry", out var g) && g.TryGetProperty("coordinates", out var arr))
+                    foreach (var c in arr.EnumerateArray()) coordsOut.Add((c[0].GetDouble(), c[1].GetDouble()));
+            }
+            if (coordsOut.Count < 2 || matchedDist > rawLenM * 1.45 + 60 || matchedDist < rawLenM * 0.65 - 60)
+                return null;
+
+            return coordsOut.Select(c =>
+            {
+                double? bestEle = null;
+                double bestD = double.PositiveInfinity;
+                foreach (var p in chunk)
+                {
+                    double d = (p.Lat - c.Lat) * (p.Lat - c.Lat) + (p.Lon - c.Lon) * (p.Lon - c.Lon);
+                    if (d < bestD) { bestD = d; bestEle = p.ElevationM; }
+                }
+                return new RawGpxPoint(c.Lat, c.Lon, bestEle);
+            }).ToList();
+        }
+        catch { return null; }
+    }
+}
+
+public sealed class WeatherService
+{
+    private readonly AppDatabase _db;
+    private readonly HttpClient _http;
+    private const long CacheTtlMs = 10 * 60 * 1000;
+
+    public static readonly Dictionary<string, WeatherState> Presets = new()
+    {
+        ["alpine_morning"] = new() { Preset = "alpine_morning", TemperatureC = 15, ReferenceElevationM = 1200, SeaLevelPressureHpa = 1018, HumidityPct = 52, WindSpeedMs = 1.8, WindFromDeg = 210, PrecipitationMmH = 0, FreezingLevelM = 3100, FogDensity = 0.08, FogTopElevationM = 800, CloudCover = 0.2, Wetness = 0, TimeOfDayHours = 8.75 },
+        ["foehn"] = new() { Preset = "foehn", TemperatureC = 21, ReferenceElevationM = 1200, SeaLevelPressureHpa = 1006, HumidityPct = 32, WindSpeedMs = 10.5, WindFromDeg = 175, PrecipitationMmH = 0, FreezingLevelM = 3600, FogDensity = 0, FogTopElevationM = 0, CloudCover = 0.35, Wetness = 0, TimeOfDayHours = 14.0 },
+        ["valley_fog"] = new() { Preset = "valley_fog", TemperatureC = 9, ReferenceElevationM = 1000, SeaLevelPressureHpa = 1024, HumidityPct = 92, WindSpeedMs = 1.0, WindFromDeg = 45, PrecipitationMmH = 0, FreezingLevelM = 2300, FogDensity = 0.72, FogTopElevationM = 1450, CloudCover = 0.45, Wetness = 0.25, TimeOfDayHours = 10.0 },
+        ["thunderstorm"] = new() { Preset = "thunderstorm", TemperatureC = 11, ReferenceElevationM = 1400, SeaLevelPressureHpa = 1002, HumidityPct = 95, WindSpeedMs = 8.2, WindFromDeg = 280, PrecipitationMmH = 14.0, FreezingLevelM = 2700, FogDensity = 0.35, FogTopElevationM = 2600, CloudCover = 0.96, Wetness = 1.0, TimeOfDayHours = 16.5 },
+        ["high_pass_snow"] = new() { Preset = "high_pass_snow", TemperatureC = 1.5, ReferenceElevationM = 1800, SeaLevelPressureHpa = 1009, HumidityPct = 88, WindSpeedMs = 5.5, WindFromDeg = 320, PrecipitationMmH = 4.5, FreezingLevelM = 1850, FogDensity = 0.4, FogTopElevationM = 2800, CloudCover = 0.9, Wetness = 0.85, TimeOfDayHours = 13.0 },
+        ["golden_hour"] = new() { Preset = "golden_hour", TemperatureC = 14, ReferenceElevationM = 1500, SeaLevelPressureHpa = 1017, HumidityPct = 58, WindSpeedMs = 2.2, WindFromDeg = 240, PrecipitationMmH = 0, FreezingLevelM = 3000, FogDensity = 0.12, FogTopElevationM = 900, CloudCover = 0.3, Wetness = 0, TimeOfDayHours = 19.25 },
+        ["alpine_night"] = new() { Preset = "alpine_night", TemperatureC = 6, ReferenceElevationM = 1500, SeaLevelPressureHpa = 1019, HumidityPct = 70, WindSpeedMs = 1.5, WindFromDeg = 200, PrecipitationMmH = 0, FreezingLevelM = 2600, FogDensity = 0.14, FogTopElevationM = 950, CloudCover = 0.18, Wetness = 0, TimeOfDayHours = 21.75 },
+    };
+
+    public WeatherService(AppDatabase db, HttpClient http) { _db = db; _http = http; }
+
+    public async Task<(WeatherState Weather, bool CacheHit, string Source)> GetLiveWeatherAsync(
+        double lat, double lon, double elevationM, CancellationToken ct = default)
+    {
+        string key = $"{lat.ToString("F2", CultureInfo.InvariantCulture)}:{lon.ToString("F2", CultureInfo.InvariantCulture)}";
+        var cachedJson = _db.GetExpiringJson("weather_cache", "grid_key", key);
+        if (cachedJson != null)
+        {
+            var cached = JsonSerializer.Deserialize<WeatherState>(cachedJson, AlpenJson.Options);
+            if (cached != null) return (cached, true, "open-meteo-cache");
+        }
+
+        try
+        {
+            var url = $"https://api.open-meteo.com/v1/forecast?latitude={lat.ToString("F4", CultureInfo.InvariantCulture)}&longitude={lon.ToString("F4", CultureInfo.InvariantCulture)}&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m&wind_speed_unit=ms";
+            using var res = await _http.GetAsync(url, ct);
+            res.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+            var cur = doc.RootElement.GetProperty("current");
+            double tempC = cur.GetProperty("temperature_2m").GetDouble();
+            double precip = cur.GetProperty("precipitation").GetDouble();
+            double cloud = cur.GetProperty("cloud_cover").GetDouble() / 100.0;
+            double rh = cur.GetProperty("relative_humidity_2m").GetDouble();
+            var nowLocal = DateTime.Now;
+
+            var ws = new WeatherState
+            {
+                Preset = "live",
+                TemperatureC = tempC,
+                ReferenceElevationM = elevationM,
+                SeaLevelPressureHpa = Math.Clamp(cur.GetProperty("surface_pressure").GetDouble() + elevationM * 0.11, 940, 1055),
+                HumidityPct = rh,
+                WindSpeedMs = cur.GetProperty("wind_speed_10m").GetDouble(),
+                WindFromDeg = cur.GetProperty("wind_direction_10m").GetDouble(),
+                PrecipitationMmH = precip,
+                FreezingLevelM = Math.Max(0, elevationM + tempC / 0.0065),
+                FogDensity = rh > 92 ? 0.35 : 0.06,
+                FogTopElevationM = elevationM + 400,
+                CloudCover = cloud,
+                Wetness = precip > 0.1 ? Math.Min(1.0, 0.35 + precip * 0.12) : 0.0,
+                TimeOfDayHours = nowLocal.Hour + nowLocal.Minute / 60.0,
+            };
+            _db.PutExpiringJson("weather_cache", "grid_key", key, JsonSerializer.Serialize(ws, AlpenJson.Options), CacheTtlMs);
+            return (ws, false, "open-meteo-live");
+        }
+        catch
+        {
+            return (Presets["alpine_morning"], false, "fallback");
+        }
+    }
+}
+
+public sealed class TileProxyService
+{
+    private readonly AppDatabase _db;
+    private readonly HttpClient _http;
+    private const long TileTtlMs = 14L * 24 * 60 * 60 * 1000;
+
+    public TileProxyService(AppDatabase db, HttpClient http) { _db = db; _http = http; }
+
+    public async Task<(string ContentType, byte[] Data)?> GetTileAsync(
+        string layer, int z, int x, int y, CancellationToken ct = default)
+    {
+        if (z < 0 || z > 19 || x < 0 || y < 0) return null;
+        string key = $"{layer}:{z}:{x}:{y}";
+        var cached = _db.GetMapTile(key);
+        if (cached.HasValue) return cached;
+
+        string? url = layer switch
+        {
+            "osm" => $"https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            "swisstopo" => $"https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg",
+            _ => null,
+        };
+        if (url == null) return null;
+
+        try
+        {
+            using var res = await _http.GetAsync(url, ct);
+            if (!res.IsSuccessStatusCode) return null;
+            var bytes = await res.Content.ReadAsByteArrayAsync(ct);
+            var contentType = res.Content.Headers.ContentType?.MediaType
+                ?? (layer == "osm" ? "image/png" : "image/jpeg");
+            _db.PutMapTile(key, contentType, bytes, TileTtlMs);
+            return (contentType, bytes);
+        }
+        catch { return null; }
+    }
+}
+
+/// <summary>
+/// Heavy-compute C# Terrain Pipeline:
+/// - Caches raw swisstopo Quantized Mesh `.terrain` tiles in SQLite (`terrain_tile_cache`)
+/// - Compiles & caches per-route `RouteCorridorCarver` spatial hashes
+/// - Builds, carves, and caches GPU-ready `ARM1` binary meshes off the browser main thread!
+/// </summary>
+public sealed class TerrainTileService
+{
+    private readonly AppDatabase _db;
+    private readonly HttpClient _http;
+    private readonly SemaphoreSlim _layerLock = new(1, 1);
+    private string? _tileUrlTemplate;
+    private string _tileVersion = "1.43646.0";
+
+    private readonly ConcurrentDictionary<string, (RoutePackage Route, RouteCorridorCarver Carver)> _carvers = new();
+    private readonly ConcurrentDictionary<string, byte[]> _carvedCache = new();
+
+    public TerrainTileService(AppDatabase db, HttpClient http) { _db = db; _http = http; }
+
+    public void InvalidateRoute(string routeId)
+    {
+        _carvers.TryRemove(routeId, out _);
+        foreach (var k in _carvedCache.Keys.Where(k => k.StartsWith(routeId + "|", StringComparison.Ordinal)).ToList())
+            _carvedCache.TryRemove(k, out _);
+    }
+
+    private async Task EnsureLayerMetaAsync(CancellationToken ct)
+    {
+        if (_tileUrlTemplate != null) return;
+        await _layerLock.WaitAsync(ct);
+        try
+        {
+            if (_tileUrlTemplate != null) return;
+            using var res = await _http.GetAsync(SwisstopoEndpoints.TerrainQuantizedMesh + "layer.json", ct);
+            res.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+            string tpl = "{z}/{x}/{y}.terrain";
+            if (doc.RootElement.TryGetProperty("tiles", out var tiles) && tiles.GetArrayLength() > 0)
+                tpl = tiles[0].GetString() ?? tpl;
+            if (doc.RootElement.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.String)
+                _tileVersion = ver.GetString() ?? _tileVersion;
+
+            _tileUrlTemplate = tpl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? tpl
+                : SwisstopoEndpoints.TerrainQuantizedMesh + tpl.TrimStart('/');
+        }
+        finally
+        {
+            _layerLock.Release();
+        }
+    }
+
+    public async Task<byte[]?> GetCarvedTerrainMeshAsync(
+        string routeId, int z, int x, int y, string tier, CancellationToken ct = default)
+    {
+        string carvedKey = $"{routeId}|{tier}|{z}/{x}/{y}";
+        if (_carvedCache.TryGetValue(carvedKey, out var cachedMesh))
+            return cachedMesh;
+
+        if (!_carvers.TryGetValue(routeId, out var routeEntry))
+        {
+            var route = _db.GetRoute(routeId);
+            if (route == null) return null;
+            routeEntry = (route, new RouteCorridorCarver(route));
+            _carvers[routeId] = routeEntry;
+        }
+
+        string rawKey = $"{z}/{x}/{y}";
+        byte[]? rawBytes = _db.GetTerrainTile(rawKey);
+        if (rawBytes == null)
+        {
+            await EnsureLayerMetaAsync(ct);
+            if (_tileUrlTemplate == null) return null;
+
+            string url = _tileUrlTemplate
+                .Replace("{z}", z.ToString(CultureInfo.InvariantCulture))
+                .Replace("{x}", x.ToString(CultureInfo.InvariantCulture))
+                .Replace("{y}", y.ToString(CultureInfo.InvariantCulture))
+                .Replace("{version}", _tileVersion);
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Accept", "application/vnd.quantized-mesh,application/octet-stream;q=0.9,*/*;q=0.01");
+            using var res = await _http.SendAsync(req, ct);
+            if (!res.IsSuccessStatusCode) return null;
+            rawBytes = await res.Content.ReadAsByteArrayAsync(ct);
+            _db.PutTerrainTile(rawKey, rawBytes);
+        }
+
+        // Execute heavy Quantized Mesh decoding, LV95 projection, 3-pass subdivision & carving on threadpool!
+        var built = await Task.Run(() =>
+            TerrainMeshBuilder.BuildCarvedBinaryMesh(
+                rawBytes, z, x, y, tier, routeEntry.Route.OriginLV95, routeEntry.Carver), ct);
+
+        if (_carvedCache.Count > 300) _carvedCache.Clear();
+        _carvedCache[carvedKey] = built;
+        return built;
+    }
+}
