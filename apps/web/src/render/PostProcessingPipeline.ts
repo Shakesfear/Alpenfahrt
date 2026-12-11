@@ -265,6 +265,15 @@ export class PostProcessingPipeline {
         0.45, // soft radius
         1.18, // HDR threshold — never washes out daytime foliage/sky
       );
+      // Guard HighPass filter against NaN/Inf pixels so mipmap blur can NEVER spread black squares
+      bloom.materialHighPassFilter.fragmentShader =
+        bloom.materialHighPassFilter.fragmentShader.replace(
+          'vec4 texel = texture2D( tDiffuse, vUv );',
+          `vec4 texel = texture2D( tDiffuse, vUv );
+          if (any(isnan(texel.rgb)) || any(isinf(texel.rgb))) texel.rgb = vec3(0.0);
+          texel.rgb = clamp(texel.rgb, vec3(0.0), vec3(24.0));`,
+        );
+      bloom.materialHighPassFilter.needsUpdate = true;
       composer.addPass(bloom);
       this.bloomPass = bloom;
     }

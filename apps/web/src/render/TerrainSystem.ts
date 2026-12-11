@@ -133,7 +133,7 @@ function applyAlpineTerrainShader(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        vec3 wn = normalize(vTerrWorldNormal);
+        vec3 wn = normalize(vTerrWorldNormal + vec3(0.0, 1e-5, 0.0));
         float absEle = uOriginElevationM + vTerrWorldPos.y;
         float camDist = length(vTerrWorldPos - cameraPosition);
 
@@ -148,7 +148,7 @@ function applyAlpineTerrainShader(
         float slopeMask = smoothstep(0.84, 0.56, wn.y);
         if (slopeMask > 0.01) {
           vec3 blendW = abs(wn);
-          blendW = pow(blendW, vec3(3.0));
+          blendW = blendW * blendW * blendW;
           blendW /= max(blendW.x + blendW.y + blendW.z, 0.0001);
 
           // Layered alpine granite strata

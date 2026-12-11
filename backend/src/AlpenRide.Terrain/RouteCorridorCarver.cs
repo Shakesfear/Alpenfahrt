@@ -5,15 +5,15 @@ namespace AlpenRide.Terrain;
 public readonly record struct CorridorQuery(double Dist, double RoadEleM, double HalfWidthM, double TanE, double TanN);
 
 /// <summary>
-/// High-performance compiled C# O(1) spatial hash index & 3-pass adaptive midpoint
-/// triangle subdivider that carves swisstopo terrain cleanly beneath the roadbed while
-/// keeping neighboring hillside houses (≥12.5m from centerline) 100% untouched.
+/// High-performance compiled C# O(1) spatial hash index & 4-pass adaptive midpoint
+/// triangle subdivider that carves swisstopo terrain cleanly beneath the roadbed on even
+/// vertical alpine cliffs while keeping neighboring hillside houses (≥15.5m) untouched.
 /// </summary>
 public sealed class RouteCorridorCarver
 {
-    private const double CellSizeM = 32.0;
-    private const double CarveOuterBlendM = 9.5;
-    private const double RoadBedClearanceM = 0.28;
+    private const double CellSizeM = 36.0;
+    private const double CarveOuterBlendM = 12.5;
+    private const double RoadBedClearanceM = 0.34;
 
     private readonly Dictionary<(int, int), List<int>> _cells = new();
     private readonly List<RouteStation> _stations;
@@ -95,11 +95,12 @@ public sealed class RouteCorridorCarver
         if (hit.Dist >= outerRadius) return rawTerrainEleM;
 
         double targetBed = hit.RoadEleM - RoadBedClearanceM;
-        double innerRadius = hit.HalfWidthM + 1.35;
+        double innerRadius = hit.HalfWidthM + 2.2;
         if (hit.Dist <= innerRadius) return targetBed;
 
         double u = (hit.Dist - innerRadius) / (outerRadius - innerRadius);
-        double blend = u * u * (3.0 - 2.0 * u);
+        // Cubic ease-in on steep uphill cliffs keeps rock faces stepped cleanly behind the road shoulder
+        double blend = rawTerrainEleM > targetBed + 1.0 ? u * u * u : u * u * (3.0 - 2.0 * u);
         return targetBed + (rawTerrainEleM - targetBed) * blend;
     }
 
@@ -109,16 +110,28 @@ public sealed class RouteCorridorCarver
         List<double> elevations,
         List<float> uvs,
         uint[] initialIndices,
-        int maxSubdivPasses = 3)
+        int maxSubdivPasses = 4)
     {
         uint[] curIndices = initialIndices;
 
         for (int pass = 0; pass < maxSubdivPasses; pass++)
         {
-            var nextIndices = new List<uint>(curIndices.Length + 512);
+            var nextIndices = new List<uint>(curIndices.Length + 1024);
             var edgeMidCache = new Dictionary<ulong, uint>();
-            double minEdgeSq = pass == 0 ? 8.5 * 8.5 : pass == 1 ? 4.8 * 4.8 : 2.5 * 2.5;
-            double checkDist = pass == 0 ? 18.0 : pass == 1 ? 12.0 : 7.5;
+            double minEdgeSq = pass switch
+            {
+                0 => 9.0 * 9.0,
+                1 => 5.0 * 5.0,
+                2 => 2.8 * 2.8,
+                _ => 1.8 * 1.8,
+            };
+            double checkDist = pass switch
+            {
+                0 => 26.0,
+                1 => 18.0,
+                2 => 12.0,
+                _ => 7.5,
+            };
 
             uint GetMidpoint(uint i0, uint i1)
             {
@@ -154,24 +167,37 @@ public sealed class RouteCorridorCarver
                 bool split = false;
                 if (maxEdgeSq > minEdgeSq)
                 {
+                    // Check centroid, all 3 vertices, AND all 3 edge midpoints so no long steep cliff triangle is ever missed!
                     var qc = QueryNearest((ea + eb + ec) / 3.0, (na + nb + nc) / 3.0);
-                    if (qc.HasValue && qc.Value.Dist < checkDist)
-                    {
-                        split = true;
-                    }
+                    if (qc.HasValue && qc.Value.Dist < checkDist) split = true;
                     else
                     {
-                        double thr = checkDist * 0.8;
-                        var q0 = QueryNearest((ea + eb) * 0.5, (na + nb) * 0.5);
-                        if (q0.HasValue && q0.Value.Dist < thr) split = true;
+                        double thr = checkDist * 0.85;
+                        var qa = QueryNearest(ea, na);
+                        if (qa.HasValue && qa.Value.Dist < thr) split = true;
                         else
                         {
-                            var q1 = QueryNearest((eb + ec) * 0.5, (nb + nc) * 0.5);
-                            if (q1.HasValue && q1.Value.Dist < thr) split = true;
+                            var qb = QueryNearest(eb, nb);
+                            if (qb.HasValue && qb.Value.Dist < thr) split = true;
                             else
                             {
-                                var q2 = QueryNearest((ec + ea) * 0.5, (nc + na) * 0.5);
-                                if (q2.HasValue && q2.Value.Dist < thr) split = true;
+                                var qv = QueryNearest(ec, nc);
+                                if (qv.HasValue && qv.Value.Dist < thr) split = true;
+                                else
+                                {
+                                    var q0 = QueryNearest((ea + eb) * 0.5, (na + nb) * 0.5);
+                                    if (q0.HasValue && q0.Value.Dist < thr) split = true;
+                                    else
+                                    {
+                                        var q1 = QueryNearest((eb + ec) * 0.5, (nb + nc) * 0.5);
+                                        if (q1.HasValue && q1.Value.Dist < thr) split = true;
+                                        else
+                                        {
+                                            var q2 = QueryNearest((ec + ea) * 0.5, (nc + na) * 0.5);
+                                            if (q2.HasValue && q2.Value.Dist < thr) split = true;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -198,8 +224,29 @@ public sealed class RouteCorridorCarver
             if (splitCount == 0) break;
         }
 
+        // Carve every vertex against the road corridor
         for (int i = 0; i < easts.Count; i++)
             elevations[i] = CarveElevation(easts[i], norths[i], elevations[i]);
+
+        // Final face-level guarantee: no carved triangle spanning across the asphalt can ever poke above roadbed
+        for (int t = 0; t + 2 < curIndices.Length; t += 3)
+        {
+            int ia = (int)curIndices[t], ib = (int)curIndices[t + 1], ic = (int)curIndices[t + 2];
+            double ce = (easts[ia] + easts[ib] + easts[ic]) / 3.0;
+            double cn = (norths[ia] + norths[ib] + norths[ic]) / 3.0;
+            var q = QueryNearest(ce, cn);
+            if (!q.HasValue) continue;
+            var hit = q.Value;
+            if (hit.Dist > hit.HalfWidthM + 2.0) continue;
+
+            double maxAllowed = hit.RoadEleM - 0.24;
+            if ((elevations[ia] + elevations[ib] + elevations[ic]) / 3.0 > maxAllowed)
+            {
+                if (elevations[ia] > maxAllowed) elevations[ia] = hit.RoadEleM - RoadBedClearanceM;
+                if (elevations[ib] > maxAllowed) elevations[ib] = hit.RoadEleM - RoadBedClearanceM;
+                if (elevations[ic] > maxAllowed) elevations[ic] = hit.RoadEleM - RoadBedClearanceM;
+            }
+        }
 
         return curIndices;
     }

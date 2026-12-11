@@ -6,9 +6,13 @@ namespace AlpenRide.Terrain;
 
 /// <summary>
 /// Builds GPU-ready binary terrain tile meshes (`ARM1` format) on the C# server:
-/// decodes swisstopo Quantized Mesh, projects to route-origin local ENU, runs 3-pass
-/// adaptive corridor carving, computes smooth vertex normals and exact SWISSIMAGE UVs,
-/// and packs into a zero-copy little-endian binary buffer for direct Three.js upload.
+/// - Decodes swisstopo Quantized Mesh
+/// - Projects to route-origin local ENU
+/// - Runs 4-pass adaptive corridor carving so steep cliffs never spill onto asphalt
+/// - Extrudes watertight perimeter skirts around all boundary half-edges to eliminate
+///   holes & sky-cracks between adjacent tiles and LOD rings (z=14 / z=13 / z=11)
+/// - Computes smooth vertex normals and exact SWISSIMAGE UVs
+/// - Packs into a zero-copy little-endian binary buffer for direct Three.js upload
 /// </summary>
 public static class TerrainMeshBuilder
 {
@@ -29,6 +33,7 @@ public static class TerrainMeshBuilder
         bool isNear = tier != "far";
         int imgZoom = tier == "core" ? 16 : tier == "near" ? 15 : 13;
         double verticalBias = tier == "core" ? 0.0 : tier == "near" ? -0.2 : -6.0;
+        float skirtDepthM = tier == "core" ? 18f : tier == "near" ? 45f : 140f;
 
         var (tlTx, tlTy) = SwissCoordinates.LonLatToMercatorTileFrac(bounds.WestDeg, bounds.NorthDeg, imgZoom);
         var (brTx, brTy) = SwissCoordinates.LonLatToMercatorTileFrac(bounds.EastDeg, bounds.SouthDeg, imgZoom);
@@ -41,10 +46,10 @@ public static class TerrainMeshBuilder
         double spanTy = maxTy - minTy + 1;
 
         int vc = decoded.VertexCount;
-        var easts = new List<double>(vc + 512);
-        var norths = new List<double>(vc + 512);
-        var elevations = new List<double>(vc + 512);
-        var uvs = new List<float>((vc + 512) * 2);
+        var easts = new List<double>(vc + 1024);
+        var norths = new List<double>(vc + 1024);
+        var elevations = new List<double>(vc + 1024);
+        var uvs = new List<float>((vc + 1024) * 2);
 
         double lonSpan = bounds.EastDeg - bounds.WestDeg;
         double latSpan = bounds.NorthDeg - bounds.SouthDeg;
@@ -65,75 +70,128 @@ public static class TerrainMeshBuilder
             uvs.Add((float)(1.0 - (mTy - minTy) / spanTy));
         }
 
-        uint[] finalIndices = decoded.Indices;
+        uint[] surfaceIndices = decoded.Indices;
         if (isNear && carver != null)
         {
-            int subdivPasses = tier == "core" ? 3 : 2;
-            finalIndices = carver.RefineAndCarveMesh(easts, norths, elevations, uvs, decoded.Indices, subdivPasses);
+            int subdivPasses = tier == "core" ? 4 : 2;
+            surfaceIndices = carver.RefineAndCarveMesh(easts, norths, elevations, uvs, decoded.Indices, subdivPasses);
         }
 
-        int finalVertCount = easts.Count;
-        var positions = new float[finalVertCount * 3];
+        int surfVertCount = easts.Count;
+        var posList = new List<float>(surfVertCount * 3 + 1024);
+        var normList = new List<float>(surfVertCount * 3 + 1024);
+        var uvOut = new List<float>(surfVertCount * 2 + 1024);
+        var idxList = new List<uint>(surfaceIndices.Length + 1024);
+
         double origE = routeOrigin.East;
         double origN = routeOrigin.North;
         double origEle = routeOrigin.Elevation;
 
-        for (int i = 0; i < finalVertCount; i++)
+        for (int i = 0; i < surfVertCount; i++)
         {
-            positions[i * 3] = (float)(easts[i] - origE);
-            positions[i * 3 + 1] = (float)(elevations[i] + verticalBias - origEle);
-            positions[i * 3 + 2] = (float)-(norths[i] - origN);
+            posList.Add((float)(easts[i] - origE));
+            posList.Add((float)(elevations[i] + verticalBias - origEle));
+            posList.Add((float)-(norths[i] - origN));
+            normList.Add(0f); normList.Add(0f); normList.Add(0f);
+            uvOut.Add(uvs[i * 2]);
+            uvOut.Add(uvs[i * 2 + 1]);
         }
 
-        // Compute smooth area-weighted vertex normals in compiled C#
-        var normals = new float[finalVertCount * 3];
-        for (int t = 0; t + 2 < finalIndices.Length; t += 3)
+        // Compute smooth area-weighted surface normals AND track directed half-edges to locate tile boundaries
+        var halfEdges = new HashSet<ulong>(surfaceIndices.Length);
+        for (int t = 0; t + 2 < surfaceIndices.Length; t += 3)
         {
-            int i0 = (int)finalIndices[t] * 3;
-            int i1 = (int)finalIndices[t + 1] * 3;
-            int i2 = (int)finalIndices[t + 2] * 3;
+            uint ua = surfaceIndices[t], ub = surfaceIndices[t + 1], uc = surfaceIndices[t + 2];
+            idxList.Add(ua); idxList.Add(ub); idxList.Add(uc);
 
-            float ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
-            float abx = positions[i1] - ax, aby = positions[i1 + 1] - ay, abz = positions[i1 + 2] - az;
-            float acx = positions[i2] - ax, acy = positions[i2 + 1] - ay, acz = positions[i2 + 2] - az;
+            halfEdges.Add(((ulong)ua << 32) | ub);
+            halfEdges.Add(((ulong)ub << 32) | uc);
+            halfEdges.Add(((ulong)uc << 32) | ua);
+
+            int i0 = (int)ua * 3, i1 = (int)ub * 3, i2 = (int)uc * 3;
+            float ax = posList[i0], ay = posList[i0 + 1], az = posList[i0 + 2];
+            float abx = posList[i1] - ax, aby = posList[i1 + 1] - ay, abz = posList[i1 + 2] - az;
+            float acx = posList[i2] - ax, acy = posList[i2 + 1] - ay, acz = posList[i2 + 2] - az;
 
             float nx = aby * acz - abz * acy;
             float ny = abz * acx - abx * acz;
             float nz = abx * acy - aby * acx;
 
-            normals[i0] += nx; normals[i0 + 1] += ny; normals[i0 + 2] += nz;
-            normals[i1] += nx; normals[i1 + 1] += ny; normals[i1 + 2] += nz;
-            normals[i2] += nx; normals[i2 + 1] += ny; normals[i2 + 2] += nz;
+            normList[i0] += nx; normList[i0 + 1] += ny; normList[i0 + 2] += nz;
+            normList[i1] += nx; normList[i1 + 1] += ny; normList[i1 + 2] += nz;
+            normList[i2] += nx; normList[i2 + 1] += ny; normList[i2 + 2] += nz;
         }
-        for (int i = 0; i < finalVertCount; i++)
+
+        for (int i = 0; i < surfVertCount; i++)
         {
             int o = i * 3;
-            float nx = normals[o], ny = normals[o + 1], nz = normals[o + 2];
+            float nx = normList[o], ny = normList[o + 1], nz = normList[o + 2];
             float len = MathF.Sqrt(nx * nx + ny * ny + nz * nz);
             if (len > 1e-6f)
             {
                 float inv = 1f / len;
-                normals[o] = nx * inv;
-                normals[o + 1] = ny * inv;
-                normals[o + 2] = nz * inv;
+                normList[o] = nx * inv;
+                normList[o + 1] = ny * inv;
+                normList[o + 2] = nz * inv;
             }
             else
             {
-                normals[o] = 0; normals[o + 1] = 1; normals[o + 2] = 0;
+                normList[o] = 0; normList[o + 1] = 1; normList[o + 2] = 0;
             }
         }
+
+        // Emit watertight perimeter skirts along every boundary half-edge (eliminates all tile/LOD holes!)
+        var skirtVertMap = new Dictionary<uint, uint>();
+        uint GetSkirtVertex(uint surfIdx)
+        {
+            if (skirtVertMap.TryGetValue(surfIdx, out uint existing)) return existing;
+            uint newIdx = (uint)(posList.Count / 3);
+            int o = (int)surfIdx * 3;
+            posList.Add(posList[o]);
+            posList.Add(posList[o + 1] - skirtDepthM);
+            posList.Add(posList[o + 2]);
+            // Copy surface normal so skirt shading blends invisibly with the mountainside!
+            normList.Add(normList[o]);
+            normList.Add(normList[o + 1]);
+            normList.Add(normList[o + 2]);
+            uvOut.Add(uvOut[(int)surfIdx * 2]);
+            uvOut.Add(uvOut[(int)surfIdx * 2 + 1]);
+            skirtVertMap[surfIdx] = newIdx;
+            return newIdx;
+        }
+
+        foreach (ulong he in halfEdges)
+        {
+            uint a = (uint)(he >> 32);
+            uint b = (uint)(he & 0xFFFFFFFF);
+            ulong twin = ((ulong)b << 32) | a;
+            if (halfEdges.Contains(twin)) continue; // Interior edge
+
+            // Boundary half-edge (a -> b): hang skirt quad downward with matching outward winding
+            uint aDown = GetSkirtVertex(a);
+            uint bDown = GetSkirtVertex(b);
+            idxList.Add(b); idxList.Add(a); idxList.Add(bDown);
+            idxList.Add(a); idxList.Add(aDown); idxList.Add(bDown);
+        }
+
+        int finalVertCount = posList.Count / 3;
+        int finalIdxCount = idxList.Count;
+        var positions = posList.ToArray();
+        var normals = normList.ToArray();
+        var uvsArr = uvOut.ToArray();
+        var indices = idxList.ToArray();
 
         // Pack ARM1 binary response: 32-byte header + positions + normals + uvs + indices
         int posBytes = positions.Length * 4;
         int normBytes = normals.Length * 4;
-        int uvBytes = finalVertCount * 2 * 4;
-        int idxBytes = finalIndices.Length * 4;
+        int uvBytes = uvsArr.Length * 4;
+        int idxBytes = indices.Length * 4;
         var packet = new byte[32 + posBytes + normBytes + uvBytes + idxBytes];
         var span = packet.AsSpan();
 
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(0, 4), MagicArm1);
         BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(4, 4), (uint)finalVertCount);
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(8, 4), (uint)finalIndices.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(8, 4), (uint)finalIdxCount);
         BinaryPrimitives.WriteInt32LittleEndian(span.Slice(12, 4), imgZoom);
         BinaryPrimitives.WriteInt32LittleEndian(span.Slice(16, 4), minTx);
         BinaryPrimitives.WriteInt32LittleEndian(span.Slice(20, 4), maxTx);
@@ -143,12 +201,8 @@ public static class TerrainMeshBuilder
         int cursor = 32;
         Buffer.BlockCopy(positions, 0, packet, cursor, posBytes); cursor += posBytes;
         Buffer.BlockCopy(normals, 0, packet, cursor, normBytes); cursor += normBytes;
-        for (int i = 0; i < finalVertCount * 2; i++)
-        {
-            BinaryPrimitives.WriteSingleLittleEndian(span.Slice(cursor, 4), uvs[i]);
-            cursor += 4;
-        }
-        Buffer.BlockCopy(finalIndices, 0, packet, cursor, idxBytes);
+        Buffer.BlockCopy(uvsArr, 0, packet, cursor, uvBytes); cursor += uvBytes;
+        Buffer.BlockCopy(indices, 0, packet, cursor, idxBytes);
 
         return packet;
     }

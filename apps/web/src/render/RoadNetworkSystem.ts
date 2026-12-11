@@ -9,9 +9,7 @@ import {
 import type { RoadNetworkPolyline } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 
-export interface NetworkRoadSlice {
-  /** Base index of the 4 vertices [leftApron, leftEdge, rightEdge, rightApron] in position array */
-  vertOffset: number;
+interface SliceEndpoint {
   cx: number;
   cz: number;
   lx: number;
@@ -22,10 +20,15 @@ export interface NetworkRoadSlice {
   laz: number;
   rax: number;
   raz: number;
-  /** Distance (m) from active cycling route centerline (Infinity if > 32m away) */
   routeDistM: number;
-  /** Local Y of the active cycling route centerline when routeDistM < 32m */
   routeLocalY: number;
+}
+
+export interface NetworkRoadSegment {
+  /** Base vertex index of 8 vertices (4 for start slice A, 4 for end slice B) */
+  vertOffset: number;
+  a: SliceEndpoint;
+  b: SliceEndpoint;
 }
 
 export interface FilteredRoadRun {
@@ -50,7 +53,6 @@ export function filterSurroundingRoadPolylines(
 ): FilteredRoadRun[] {
   if (polylines.length === 0 || route.stations.length < 2) return [];
 
-  // Coarse spatial mask of cells within ~500m of the active route
   const nearCells = new Set<string>();
   for (let i = 0; i < route.stations.length; i++) {
     const s = route.stations[i]!;
@@ -71,7 +73,6 @@ export function filterSurroundingRoadPolylines(
     const rawPts = poly.pointsLV95;
     if (rawPts.length < 2) continue;
 
-    // Fast coarse reject if no vertex lies near the route corridor
     let anyNear = false;
     for (let i = 0; i < rawPts.length; i++) {
       const [e, n] = rawPts[i]!;
@@ -84,7 +85,6 @@ export function filterSurroundingRoadPolylines(
     }
     if (!anyNear) continue;
 
-    // Resample polyline to <= 7m spacing so side roads hug alpine hills smoothly
     const dense: Array<[number, number]> = [rawPts[0]!];
     for (let i = 1; i < rawPts.length; i++) {
       const [ax, ay] = rawPts[i - 1]!;
@@ -99,7 +99,6 @@ export function filterSurroundingRoadPolylines(
     }
     if (dense.length < 2) continue;
 
-    // Split into contiguous non-overlapping runs, preserving branching junctions & cross streets!
     let currentRun: Array<[number, number]> = [];
     const flushRun = () => {
       if (currentRun.length >= 2) {
@@ -130,15 +129,11 @@ export function filterSurroundingRoadPolylines(
       const alignA = qA !== null ? Math.abs(ux * qA.tanE + uy * qA.tanN) : 0;
       const alignB = qB !== null ? Math.abs(ux * qB.tanE + uy * qB.tanN) : 0;
 
-      // Suppress ONLY segments running parallel directly underneath our active cycling route.
-      // Any road branching straight/left/right at a junction (|dot| < 0.78 or leaving corridor) is KEPT!
       const isParallelOverlap = closeA && closeB && alignA > 0.78 && alignB > 0.78;
       if (isParallelOverlap) {
         flushRun();
       } else {
-        if (currentRun.length === 0) {
-          currentRun.push(ptA);
-        }
+        if (currentRun.length === 0) currentRun.push(ptA);
         currentRun.push(ptB);
       }
     }
@@ -150,19 +145,16 @@ export function filterSurroundingRoadPolylines(
 
 /**
  * Renders the real surrounding Swiss road network from swisstopo MVT `transportation` tiles
- * in 2 GPU draw calls (major marked roads + minor village streets):
- * - Seamlessly shows continuing main roads at junctions where the cycling route turns off
- * - Smoothly blends junction mouths flush (-3.5cm) beneath the active cycling route deck
- * - Dynamically snaps every vertex onto the real `swissALTI3D` terrain mesh via `TileHeightIndex`
- *   with beveled roadside aprons so roads never float on steep alpine cross-slopes
+ * in 2 GPU draw calls (major marked roads + minor village streets), using independent per-segment
+ * quads so ungrounded or cliff-spanning segments collapse cleanly without ever stretching spikes.
  */
 export class RoadNetworkSystem {
   public readonly group = new THREE.Group();
   private materials: NetworkRoadMaterialSuite | null = null;
   private majorMesh: THREE.Mesh | null = null;
   private minorMesh: THREE.Mesh | null = null;
-  private majorSlices: NetworkRoadSlice[] = [];
-  private minorSlices: NetworkRoadSlice[] = [];
+  private majorSegs: NetworkRoadSegment[] = [];
+  private minorSegs: NetworkRoadSegment[] = [];
   private lastSnappedTerrainRevision = -1;
 
   constructor() {
@@ -208,7 +200,7 @@ export class RoadNetworkSystem {
     );
     if (majorBuilt) {
       this.majorMesh = majorBuilt.mesh;
-      this.majorSlices = majorBuilt.slices;
+      this.majorSegs = majorBuilt.segs;
       this.group.add(majorBuilt.mesh);
     }
 
@@ -222,7 +214,7 @@ export class RoadNetworkSystem {
     );
     if (minorBuilt) {
       this.minorMesh = minorBuilt.mesh;
-      this.minorSlices = minorBuilt.slices;
+      this.minorSegs = minorBuilt.segs;
       this.group.add(minorBuilt.mesh);
     }
 
@@ -239,13 +231,13 @@ export class RoadNetworkSystem {
     origEle: number,
     material: THREE.Material,
     vScale: number,
-  ): { mesh: THREE.Mesh; slices: NetworkRoadSlice[] } | null {
+  ): { mesh: THREE.Mesh; segs: NetworkRoadSegment[] } | null {
     if (runs.length === 0) return null;
 
     const positions: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
-    const slices: NetworkRoadSlice[] = [];
+    const segs: NetworkRoadSegment[] = [];
     const localScratch = { x: 0, y: 0, z: 0 };
     const apronW = 0.55;
 
@@ -255,6 +247,9 @@ export class RoadNetworkSystem {
       if (pts.length < 2) continue;
 
       const hw = run.widthM * 0.5;
+      const slices: Array<{ ep: SliceEndpoint; vCoord: number }> = [];
+      let cumDist = 0;
+
       const localPts: Array<{ x: number; z: number; east: number; north: number }> = [];
       for (let i = 0; i < pts.length; i++) {
         const [e, n] = pts[i]!;
@@ -262,18 +257,12 @@ export class RoadNetworkSystem {
         localPts.push({ x: localScratch.x, z: localScratch.z, east: e, north: n });
       }
 
-      const runStartVert = positions.length / 3;
-      let cumDist = 0;
-
       for (let i = 0; i < localPts.length; i++) {
         const curr = localPts[i]!;
         const prev = localPts[Math.max(0, i - 1)]!;
         const next = localPts[Math.min(localPts.length - 1, i + 1)]!;
-        if (i > 0) {
-          cumDist += Math.hypot(curr.x - prev.x, curr.z - prev.z);
-        }
+        if (i > 0) cumDist += Math.hypot(curr.x - prev.x, curr.z - prev.z);
 
-        // 2D forward & right vectors in XZ plane
         let fx = next.x - prev.x;
         let fz = next.z - prev.z;
         const fLen = Math.hypot(fx, fz);
@@ -284,62 +273,50 @@ export class RoadNetworkSystem {
           fx /= fLen;
           fz /= fLen;
         }
-        // Right = forward x up(0,1,0) = (-fz, 0, fx)
         const rx = -fz;
         const rz = fx;
 
         const q = carver.queryNearest(curr.east, curr.north);
-        const routeDistM = q ? q.dist : Infinity;
-        const routeLocalY = q ? q.roadEleM - origEle : 0;
-
-        const vertOffset = positions.length / 3;
-        const lax = curr.x - rx * (hw + apronW);
-        const laz = curr.z - rz * (hw + apronW);
-        const lx = curr.x - rx * hw;
-        const lz = curr.z - rz * hw;
-        const rrx = curr.x + rx * hw;
-        const rrz = curr.z + rz * hw;
-        const rax = curr.x + rx * (hw + apronW);
-        const raz = curr.z + rz * (hw + apronW);
-
-        // Collapsed initially until snapped onto real swissALTI3D terrain (zero floating!)
-        positions.push(
-          curr.x, -999, curr.z,
-          curr.x, -999, curr.z,
-          curr.x, -999, curr.z,
-          curr.x, -999, curr.z,
-        );
-        const vCoord = cumDist * vScale;
-        uvs.push(0.0, vCoord, 0.12, vCoord, 0.88, vCoord, 1.0, vCoord);
-
         slices.push({
-          vertOffset,
-          cx: curr.x,
-          cz: curr.z,
-          lx,
-          lz,
-          rx: rrx,
-          rz: rrz,
-          lax,
-          laz,
-          rax,
-          raz,
-          routeDistM,
-          routeLocalY,
+          vCoord: cumDist * vScale,
+          ep: {
+            cx: curr.x,
+            cz: curr.z,
+            lax: curr.x - rx * (hw + apronW),
+            laz: curr.z - rz * (hw + apronW),
+            lx: curr.x - rx * hw,
+            lz: curr.z - rz * hw,
+            rx: curr.x + rx * hw,
+            rz: curr.z + rz * hw,
+            rax: curr.x + rx * (hw + apronW),
+            raz: curr.z + rz * (hw + apronW),
+            routeDistM: q ? q.dist : Infinity,
+            routeLocalY: q ? q.roadEleM - origEle : 0,
+          },
         });
+      }
 
-        if (i > 0) {
-          const prevBase = runStartVert + (i - 1) * 4;
-          const curBase = runStartVert + i * 4;
-          // 3 strip quads per segment: left apron, asphalt deck, right apron
-          for (let strip = 0; strip < 3; strip++) {
-            const a = prevBase + strip;
-            const b = prevBase + strip + 1;
-            const c = curBase + strip;
-            const d = curBase + strip + 1;
-            indices.push(a, c, b, b, c, d);
-          }
+      // Emit independent 8-vertex segment blocks so invalid segments collapse with zero stretched triangles
+      for (let i = 0; i < slices.length - 1; i++) {
+        const sA = slices[i]!;
+        const sB = slices[i + 1]!;
+        const vertOffset = positions.length / 3;
+
+        for (let k = 0; k < 8; k++) positions.push(0, -999, 0);
+        uvs.push(
+          0.0, sA.vCoord, 0.12, sA.vCoord, 0.88, sA.vCoord, 1.0, sA.vCoord,
+          0.0, sB.vCoord, 0.12, sB.vCoord, 0.88, sB.vCoord, 1.0, sB.vCoord,
+        );
+
+        for (let strip = 0; strip < 3; strip++) {
+          const a = vertOffset + strip;
+          const b = vertOffset + strip + 1;
+          const c = vertOffset + 4 + strip;
+          const d = vertOffset + 4 + strip + 1;
+          indices.push(a, c, b, b, c, d);
         }
+
+        segs.push({ vertOffset, a: sA.ep, b: sB.ep });
       }
     }
 
@@ -355,28 +332,69 @@ export class RoadNetworkSystem {
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     mesh.frustumCulled = false;
-    return { mesh, slices };
+    return { mesh, segs };
   }
 
-  /**
-   * Snaps all surrounding Swiss roads smoothly onto the real `swissALTI3D` terrain mesh
-   * and blends junction mouths flush (-3.5cm) beneath the active cycling route deck.
-   */
   public snapToTerrain(terrain: TerrainSystem, force = false): void {
     const rev = terrain.getHeightRevision();
     if (!force && rev === this.lastSnappedTerrainRevision) return;
     this.lastSnappedTerrainRevision = rev;
 
-    this.snapMeshSlices(this.majorMesh, this.majorSlices, terrain);
-    this.snapMeshSlices(this.minorMesh, this.minorSlices, terrain);
+    this.snapMeshSegments(this.majorMesh, this.majorSegs, terrain);
+    this.snapMeshSegments(this.minorMesh, this.minorSegs, terrain);
   }
 
-  private snapMeshSlices(
+  private resolveSliceHeights(
+    ep: SliceEndpoint,
+    gx: number,
+    gy: number,
+    gz: number,
+    terrain: TerrainSystem,
+  ): { leftY: number; rightY: number; apronDrop: number; centerY: number } | null {
+    const hC = terrain.sampleHeightAt(ep.cx + gx, ep.cz + gz);
+    if (hC === null) return null;
+
+    const hL = terrain.sampleHeightAt(ep.lx + gx, ep.lz + gz) ?? hC;
+    const hR = terrain.sampleHeightAt(ep.rx + gx, ep.rz + gz) ?? hC;
+
+    // Limit extreme cross-slope tilt across a single road width
+    const baseC = hC - gy + 0.05;
+    let leftY = Math.max(baseC - 0.65, Math.min(baseC + 0.65, hL - gy + 0.05));
+    let rightY = Math.max(baseC - 0.65, Math.min(baseC + 0.65, hR - gy + 0.05));
+    let apronDrop = 0.24;
+
+    if (ep.routeDistM < 16.0) {
+      // Smooth continuous weight for at-grade junction blending (avoids hard height jumps near overpasses!)
+      const dEle = Math.abs(ep.routeLocalY - (hC - gy));
+      const gradeWeight =
+        dEle <= 1.5 ? 1.0 : dEle >= 3.2 ? 0.0 : 1.0 - (dEle - 1.5) / (3.2 - 1.5);
+
+      if (gradeWeight > 0.001) {
+        const junctionY = ep.routeLocalY + 0.01;
+        const distBlend =
+          ep.routeDistM <= 6.5
+            ? 1.0
+            : 1.0 -
+              (() => {
+                const u = (ep.routeDistM - 6.5) / (16.0 - 6.5);
+                return u * u * (3 - 2 * u);
+              })();
+        const w = gradeWeight * distBlend;
+        leftY = leftY + (junctionY - leftY) * w;
+        rightY = rightY + (junctionY - rightY) * w;
+        apronDrop = apronDrop + (0.05 - apronDrop) * w;
+      }
+    }
+
+    return { leftY, rightY, apronDrop, centerY: (leftY + rightY) * 0.5 };
+  }
+
+  private snapMeshSegments(
     mesh: THREE.Mesh | null,
-    slices: readonly NetworkRoadSlice[],
+    segs: readonly NetworkRoadSegment[],
     terrain: TerrainSystem,
   ): void {
-    if (!mesh || slices.length === 0) return;
+    if (!mesh || segs.length === 0) return;
 
     const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     const arr = posAttr.array as Float32Array;
@@ -384,68 +402,49 @@ export class RoadNetworkSystem {
     const gy = this.group.position.y;
     const gz = this.group.position.z;
 
-    for (let i = 0; i < slices.length; i++) {
-      const s = slices[i]!;
-      const hC = terrain.sampleHeightAt(s.cx + gx, s.cz + gz);
-      const base = s.vertOffset * 3;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i]!;
+      const base = seg.vertOffset * 3;
+      const resA = this.resolveSliceHeights(seg.a, gx, gy, gz, terrain);
+      const resB = this.resolveSliceHeights(seg.b, gx, gy, gz, terrain);
 
-      if (hC === null) {
-        // Collapse outside loaded terrain tiles so no side road ever floats in mid-air
-        arr[base] = s.cx; arr[base + 1] = -999; arr[base + 2] = s.cz;
-        arr[base + 3] = s.cx; arr[base + 4] = -999; arr[base + 5] = s.cz;
-        arr[base + 6] = s.cx; arr[base + 7] = -999; arr[base + 8] = s.cz;
-        arr[base + 9] = s.cx; arr[base + 10] = -999; arr[base + 11] = s.cz;
+      // Collapse cleanly if either endpoint is outside loaded terrain or spans a steep vertical gorge (> 4.5m drop)
+      if (!resA || !resB || Math.abs(resA.centerY - resB.centerY) > 4.5) {
+        for (let v = 0; v < 8; v++) {
+          arr[base + v * 3] = 0;
+          arr[base + v * 3 + 1] = -999;
+          arr[base + v * 3 + 2] = 0;
+        }
         continue;
       }
 
-      const hL = terrain.sampleHeightAt(s.lx + gx, s.lz + gz) ?? hC;
-      const hR = terrain.sampleHeightAt(s.rx + gx, s.rz + gz) ?? hC;
+      const writeSlice = (off: number, ep: SliceEndpoint, r: { leftY: number; rightY: number; apronDrop: number }) => {
+        arr[off] = ep.lax; arr[off + 1] = r.leftY - r.apronDrop; arr[off + 2] = ep.laz;
+        arr[off + 3] = ep.lx; arr[off + 4] = r.leftY; arr[off + 5] = ep.lz;
+        arr[off + 6] = ep.rx; arr[off + 7] = r.rightY; arr[off + 8] = ep.rz;
+        arr[off + 9] = ep.rax; arr[off + 10] = r.rightY - r.apronDrop; arr[off + 11] = ep.raz;
+      };
 
-      // Conform each road edge cleanly to the actual sloped terrain (+0.05m over SWISSIMAGE)
-      let leftEdgeY = hL - gy + 0.05;
-      let rightEdgeY = hR - gy + 0.05;
-      let apronDrop = 0.24;
-
-      // Smoothly blend AT-GRADE junction mouths strictly BELOW (-5cm) the active cycling route deck (+0.06m)
-      // so cross-streets on steep alpine hills (e.g. Airolo) NEVER protrude above our active road!
-      // Skip vertical pull for grade-separated underpasses (> 2.8m below/above the active route).
-      const atGradeJunction =
-        s.routeDistM < 16.0 && Math.abs(s.routeLocalY - (hC - gy)) <= 2.8;
-
-      if (atGradeJunction) {
-        const junctionY = s.routeLocalY + 0.01;
-        if (s.routeDistM <= 6.5) {
-          leftEdgeY = junctionY;
-          rightEdgeY = junctionY;
-          apronDrop = 0.05;
-        } else {
-          const u = (s.routeDistM - 6.5) / (16.0 - 6.5);
-          const blend = u * u * (3 - 2 * u);
-          leftEdgeY = junctionY + (leftEdgeY - junctionY) * blend;
-          rightEdgeY = junctionY + (rightEdgeY - junctionY) * blend;
-          apronDrop = 0.05 + 0.19 * blend;
-        }
-      }
-
-      arr[base] = s.lax;
-      arr[base + 1] = leftEdgeY - apronDrop;
-      arr[base + 2] = s.laz;
-
-      arr[base + 3] = s.lx;
-      arr[base + 4] = leftEdgeY;
-      arr[base + 5] = s.lz;
-
-      arr[base + 6] = s.rx;
-      arr[base + 7] = rightEdgeY;
-      arr[base + 8] = s.rz;
-
-      arr[base + 9] = s.rax;
-      arr[base + 10] = rightEdgeY - apronDrop;
-      arr[base + 11] = s.raz;
+      writeSlice(base, seg.a, resA);
+      writeSlice(base + 12, seg.b, resB);
     }
 
     posAttr.needsUpdate = true;
     mesh.geometry.computeVertexNormals();
+    // Guard against zero-length normals on collapsed segments so HDR Bloom never sees NaN
+    const normAttr = mesh.geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    if (normAttr) {
+      const nArr = normAttr.array as Float32Array;
+      for (let i = 0; i < nArr.length; i += 3) {
+        const nx = nArr[i]!, ny = nArr[i + 1]!, nz = nArr[i + 2]!;
+        if (!Number.isFinite(nx + ny + nz) || nx * nx + ny * ny + nz * nz < 1e-6) {
+          nArr[i] = 0;
+          nArr[i + 1] = 1;
+          nArr[i + 2] = 0;
+        }
+      }
+      normAttr.needsUpdate = true;
+    }
   }
 
   public clear(): void {
@@ -463,8 +462,8 @@ export class RoadNetworkSystem {
       this.materials.dispose();
       this.materials = null;
     }
-    this.majorSlices = [];
-    this.minorSlices = [];
+    this.majorSegs = [];
+    this.minorSegs = [];
     this.lastSnappedTerrainRevision = -1;
   }
 

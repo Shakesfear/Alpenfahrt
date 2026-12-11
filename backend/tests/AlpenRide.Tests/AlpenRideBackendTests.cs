@@ -86,8 +86,9 @@ public sealed class AlpenRideBackendTests
         Assert.Equal(TerrainMeshBuilder.MagicArm1, BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(0, 4)));
         uint vertCount = BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(4, 4));
         uint idxCount = BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(8, 4));
-        Assert.True(vertCount >= 4);
-        Assert.True(idxCount >= 6);
+        // 4 base vertices + 4 perimeter skirt vertices = at least 8; 2 base tris + 8 skirt tris = at least 30 indices
+        Assert.True(vertCount >= 8);
+        Assert.True(idxCount >= 30);
         Assert.Equal(32 + (int)vertCount * 32 + (int)idxCount * 4, packet.Length);
     }
 
