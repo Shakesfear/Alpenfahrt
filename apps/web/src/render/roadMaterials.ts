@@ -682,3 +682,112 @@ export function createKmMilestoneSignTexture(
   tex.anisotropy = 4;
   return tex;
 }
+
+export interface NetworkRoadMaterialSuite {
+  major: THREE.MeshStandardMaterial;
+  minor: THREE.MeshStandardMaterial;
+  uniforms: WetRoadUniforms;
+  dispose: () => void;
+}
+
+function buildNetworkAsphaltMaterial(
+  isMajor: boolean,
+  uniforms: WetRoadUniforms,
+  disposables: Array<{ dispose: () => void }>,
+): THREE.MeshStandardMaterial {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+
+  // UV x in [0..0.12] and [0.88..1.0] is the sloped gravel/curb apron; [0.12..0.88] is paved asphalt
+  for (let y = 0; y < size; y++) {
+    const vNorm = y / size;
+    for (let x = 0; x < size; x++) {
+      const uNorm = x / size;
+      const coarse = valueNoise2D(uNorm * 18, vNorm * 18);
+      const fine = hash2(x, y);
+      const idx = (y * size + x) * 4;
+
+      if (uNorm < 0.12 || uNorm > 0.88) {
+        // Natural dark earthy gravel/verge apron blending smoothly into alpine meadows
+        const s = 56 + (coarse - 0.5) * 14 + (fine - 0.5) * 16;
+        d[idx] = Math.max(20, Math.min(255, s + 2));
+        d[idx + 1] = Math.max(22, Math.min(255, s + 6));
+        d[idx + 2] = Math.max(18, Math.min(255, s - 6));
+      } else {
+        // Clean Swiss SMA-11 asphalt matching our primary road deck
+        const base = isMajor ? 53 : 59;
+        const s = base + (coarse - 0.5) * 12 + (fine - 0.5) * 15;
+        d[idx] = Math.max(18, Math.min(255, s));
+        d[idx + 1] = Math.max(20, Math.min(255, s + 2));
+        d[idx + 2] = Math.max(22, Math.min(255, s + 5));
+      }
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  if (isMajor) {
+    // Crisp Swiss white edge lines & dashed center line (no yellow cycling line -> visually distinct from active route!)
+    const leftEdge = Math.round(size * 0.145);
+    const rightEdge = Math.round(size * 0.855);
+    ctx.fillStyle = 'rgba(236, 240, 244, 0.85)';
+    ctx.fillRect(leftEdge, 0, 4, size);
+    ctx.fillRect(rightEdge - 4, 0, 4, size);
+
+    ctx.fillStyle = 'rgba(234, 238, 242, 0.78)';
+    ctx.fillRect(size / 2 - 2, 18, 4, 88);
+    ctx.fillRect(size / 2 - 2, 146, 4, 88);
+  } else {
+    // Subtle dark granite curb edge line on village/residential side streets
+    ctx.fillStyle = 'rgba(98, 102, 106, 0.45)';
+    ctx.fillRect(Math.round(size * 0.12), 0, 3, size);
+    ctx.fillRect(Math.round(size * 0.88) - 3, 0, 3, size);
+  }
+
+  const albedo = new THREE.CanvasTexture(canvas);
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.wrapS = THREE.ClampToEdgeWrapping;
+  albedo.wrapT = THREE.RepeatWrapping;
+  albedo.anisotropy = 8;
+  disposables.push(albedo);
+
+  const mat = new THREE.MeshStandardMaterial({
+    map: albedo,
+    roughness: isMajor ? 0.82 : 0.88,
+    metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+  applyWetRoadShader(mat, uniforms, isMajor ? 0.9 : 0.65);
+  disposables.push(mat);
+  return mat;
+}
+
+/**
+ * Shared wet-capable PBR material pair for the surrounding Swiss road network
+ * (intersecting main roads & village streets from swisstopo MVT `transportation`).
+ */
+export function createNetworkRoadMaterialSuite(): NetworkRoadMaterialSuite {
+  const disposables: Array<{ dispose: () => void }> = [];
+  const uniforms: WetRoadUniforms = {
+    uWetness: { value: 0 },
+    uRainIntensity: { value: 0 },
+    uTime: { value: 0 },
+  };
+  const major = buildNetworkAsphaltMaterial(true, uniforms, disposables);
+  const minor = buildNetworkAsphaltMaterial(false, uniforms, disposables);
+  return {
+    major,
+    minor,
+    uniforms,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}

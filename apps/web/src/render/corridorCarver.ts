@@ -9,6 +9,9 @@ export interface CorridorQueryResult {
   dist: number;
   roadEleM: number;
   halfWidthM: number;
+  /** Unit LV95 East/North tangent of the nearest active route segment */
+  tanE: number;
+  tanN: number;
 }
 
 export interface RefinedTerrainMesh {
@@ -58,6 +61,8 @@ export class RouteCorridorCarver {
     let bestDistSq = Infinity;
     let bestEle = 0;
     let bestHalfWidth = 3.0;
+    let bestTanE = 0;
+    let bestTanN = 1;
 
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
@@ -86,6 +91,11 @@ export class RouteCorridorCarver {
             bestDistSq = dSq;
             bestEle = s0.elevationM + (s1.elevationM - s0.elevationM) * t;
             bestHalfWidth = s0.roadWidthM * 0.5;
+            if (abLenSq > 1e-6) {
+              const invLen = 1 / Math.sqrt(abLenSq);
+              bestTanE = abx * invLen;
+              bestTanN = aby * invLen;
+            }
           }
         }
       }
@@ -96,6 +106,8 @@ export class RouteCorridorCarver {
       dist: Math.sqrt(bestDistSq),
       roadEleM: bestEle,
       halfWidthM: bestHalfWidth,
+      tanE: bestTanE,
+      tanN: bestTanN,
     };
   }
 

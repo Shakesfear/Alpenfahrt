@@ -19,6 +19,33 @@ export interface WaterPolygonLV95 {
   centroidNorth: number;
 }
 
+export type NetworkRoadClass =
+  | 'motorway'
+  | 'trunk'
+  | 'primary'
+  | 'secondary'
+  | 'tertiary'
+  | 'minor'
+  | 'service';
+
+export interface RoadNetworkPolyline {
+  roadClass: NetworkRoadClass;
+  widthM: number;
+  isMajor: boolean;
+  /** Polyline vertices in Swiss LV95 [east, north] */
+  pointsLV95: Array<[number, number]>;
+}
+
+const ROAD_CLASS_SPEC: Record<NetworkRoadClass, { widthM: number; isMajor: boolean }> = {
+  motorway: { widthM: 9.2, isMajor: true },
+  trunk: { widthM: 8.0, isMajor: true },
+  primary: { widthM: 6.8, isMajor: true },
+  secondary: { widthM: 6.0, isMajor: true },
+  tertiary: { widthM: 5.4, isMajor: true },
+  minor: { widthM: 4.4, isMajor: false },
+  service: { widthM: 3.6, isMajor: false },
+};
+
 const MVT_ZOOM = 14; // Official swisstopo base.vt maxzoom (~2.4km x 2.4km per tile)
 const MASK_SIZE = 256; // ~9m/pixel classification grid
 
@@ -47,6 +74,7 @@ function mercatorTilePixelToWGS84(
 export class SwissLandcoverMask {
   private readonly tileMasks = new Map<string, Uint8Array>();
   private readonly waterPolygons: WaterPolygonLV95[] = [];
+  private readonly roadPolylines: RoadNetworkPolyline[] = [];
 
   public getLoadedTileCount(): number {
     return this.tileMasks.size;
@@ -56,9 +84,14 @@ export class SwissLandcoverMask {
     return this.waterPolygons;
   }
 
+  public getRoadPolylines(): readonly RoadNetworkPolyline[] {
+    return this.roadPolylines;
+  }
+
   public clear(): void {
     this.tileMasks.clear();
     this.waterPolygons.length = 0;
+    this.roadPolylines.length = 0;
   }
 
   /**
@@ -232,8 +265,45 @@ export class SwissLandcoverMask {
       // 4. Real Swiss Buildings (exclusion so trees never grow through houses!)
       rasterLayer('building', LANDCOVER_BITS.BUILDING);
 
-      // 5. Roads (exclusion so trees never block intersecting streets!)
+      // 5. Roads (exclusion mask + extract real Swiss road network polylines for junctions & side roads!)
       rasterLayer('transportation', LANDCOVER_BITS.ROAD, undefined, 2.0);
+
+      const transLayer = vt.layers['transportation'];
+      if (transLayer && transLayer.length > 0 && this.roadPolylines.length < 3500) {
+        for (let i = 0; i < transLayer.length; i++) {
+          const feat = transLayer.feature(i);
+          if (feat.type !== 2) continue; // LineStrings only
+          const brunnel = String(feat.properties['brunnel'] ?? '').toLowerCase();
+          if (brunnel === 'tunnel') continue;
+
+          const rawClass = String(feat.properties['class'] ?? '').toLowerCase() as NetworkRoadClass;
+          const spec = ROAD_CLASS_SPEC[rawClass];
+          if (!spec) continue;
+
+          const lines = feat.loadGeometry();
+          for (const line of lines) {
+            if (line.length < 2) continue;
+            const pointsLV95: Array<[number, number]> = [];
+            for (let p = 0; p < line.length; p++) {
+              const pt = line[p]!;
+              const wgs = mercatorTilePixelToWGS84(x, y, MVT_ZOOM, pt.x, pt.y, transLayer.extent);
+              const lv = wgs84ToLV95(wgs);
+              const prev = pointsLV95[pointsLV95.length - 1];
+              if (!prev || Math.hypot(lv.east - prev[0], lv.north - prev[1]) > 0.8) {
+                pointsLV95.push([lv.east, lv.north]);
+              }
+            }
+            if (pointsLV95.length >= 2) {
+              this.roadPolylines.push({
+                roadClass: rawClass,
+                widthM: spec.widthM,
+                isMajor: spec.isMajor,
+                pointsLV95,
+              });
+            }
+          }
+        }
+      }
 
       this.tileMasks.set(key, mask);
     } catch {

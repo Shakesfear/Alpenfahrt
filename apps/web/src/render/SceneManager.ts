@@ -25,6 +25,7 @@ import {
   type GraphicsQuality,
 } from './PostProcessingPipeline.js';
 import { RoadCorridor } from './RoadCorridor.js';
+import { RoadNetworkSystem } from './RoadNetworkSystem.js';
 import { SkyAtmosphere } from './SkyAtmosphere.js';
 import { SwissBuildings3DSystem } from './SwissBuildings3DSystem.js';
 import { SwissLandcoverMask } from './SwissLandcoverMask.js';
@@ -57,6 +58,7 @@ export class SceneManager {
   private readonly sky: SkyAtmosphere;
   private readonly terrain: TerrainSystem;
   private readonly road: RoadCorridor;
+  private readonly roadNetwork: RoadNetworkSystem;
   private readonly buildings: BuildingSystem;
   private readonly swissBuildings3d: SwissBuildings3DSystem;
   private readonly landcoverMask: SwissLandcoverMask;
@@ -128,6 +130,7 @@ export class SceneManager {
     );
     this.terrain = new TerrainSystem();
     this.road = new RoadCorridor();
+    this.roadNetwork = new RoadNetworkSystem();
     this.buildings = new BuildingSystem();
     this.swissBuildings3d = new SwissBuildings3DSystem();
     this.landcoverMask = new SwissLandcoverMask();
@@ -136,6 +139,7 @@ export class SceneManager {
     this.audio = new AudioEngine();
     this.scene.add(
       this.terrain.group,
+      this.roadNetwork.group,
       this.road.group,
       this.buildings.group,
       this.swissBuildings3d.group,
@@ -158,6 +162,7 @@ export class SceneManager {
     this.terrain.clear();
     this.terrain.setRoute(route);
     this.road.build(route, this.origin);
+    this.roadNetwork.clear();
     this.buildings.clear();
     this.swissBuildings3d.clear();
     this.water.clear();
@@ -167,7 +172,7 @@ export class SceneManager {
     const first = route.stations[0]!;
     this.terrain.update(first.lat, first.lon, this.origin);
 
-    // Phase R1/R5: Stream real swisstopo 3D Buildings, MVT forest/water masks & animated alpine water
+    // Phase R1/R5: Stream real swisstopo 3D Buildings, MVT forest/water/road network & animated alpine water
     if (route.isSwiss) {
       this.swissBuildings3d.initForOrigin(this.origin, this.cameraRig.camera, this.renderer);
       const activeOrigin = this.origin;
@@ -178,6 +183,12 @@ export class SceneManager {
             this.landcoverMask.getWaterPolygons(),
             this.route,
             activeOrigin,
+          );
+          this.roadNetwork.buildFromPolylines(
+            this.landcoverMask.getRoadPolylines(),
+            this.route,
+            activeOrigin,
+            this.terrain,
           );
         }
       });
@@ -315,6 +326,7 @@ export class SceneManager {
       if (shift) {
         this.terrain.shiftOrigin(shift);
         this.road.shiftOrigin(shift);
+        this.roadNetwork.shiftOrigin(shift);
         this.buildings.shiftOrigin(shift);
         this.swissBuildings3d.syncOrigin(this.origin);
         this.water.shiftOrigin(shift);
@@ -347,6 +359,7 @@ export class SceneManager {
       // Update swisstopo terrain, sweeping volumetric cloud shadows, snowline & wetness
       this.terrain.update(st.lat, st.lon, this.origin);
       this.nature.snapToTerrain(this.terrain);
+      this.roadNetwork.snapToTerrain(this.terrain);
       const cu = this.sky.cloudShadowUniforms;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,
@@ -393,6 +406,7 @@ export class SceneManager {
         this.riderVec,
         isCovered,
       );
+      this.roadNetwork.updateWeather(elapsedSec, this.weather.wetness, rainOutside);
       this.buildings.updateLighting(this.weather.timeOfDayHours, this.weather.fogDensity);
       this.swissBuildings3d.update(
         this.cameraRig.camera,
@@ -438,6 +452,7 @@ export class SceneManager {
     this.postProcessing.dispose();
     this.terrain.dispose();
     this.road.dispose();
+    this.roadNetwork.dispose();
     this.buildings.dispose();
     this.swissBuildings3d.dispose();
     this.landcoverMask.clear();
