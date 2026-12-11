@@ -271,6 +271,9 @@ function buildAsphaltPbr(
     roughnessMap,
     roughness: 1.0,
     metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
   });
   applyWetRoadShader(mat, uniforms, 1.0);
   disposables.push(mat);
@@ -761,8 +764,8 @@ function buildNetworkAsphaltMaterial(
     roughness: isMajor ? 0.82 : 0.88,
     metalness: 0.04,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   });
   applyWetRoadShader(mat, uniforms, isMajor ? 0.9 : 0.65);
   disposables.push(mat);

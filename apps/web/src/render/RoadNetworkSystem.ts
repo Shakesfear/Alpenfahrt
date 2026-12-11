@@ -401,28 +401,29 @@ export class RoadNetworkSystem {
       const hL = terrain.sampleHeightAt(s.lx + gx, s.lz + gz) ?? hC;
       const hR = terrain.sampleHeightAt(s.rx + gx, s.rz + gz) ?? hC;
 
-      // Conform each road edge cleanly to the actual sloped terrain (+0.08m over SWISSIMAGE)
-      let leftEdgeY = hL - gy + 0.08;
-      let rightEdgeY = hR - gy + 0.08;
-      let apronDrop = 0.28;
+      // Conform each road edge cleanly to the actual sloped terrain (+0.05m over SWISSIMAGE)
+      let leftEdgeY = hL - gy + 0.05;
+      let rightEdgeY = hR - gy + 0.05;
+      let apronDrop = 0.24;
 
-      // Smoothly blend AT-GRADE junction mouths flush (-3.5cm) beneath the active cycling route deck (+0.06m).
+      // Smoothly blend AT-GRADE junction mouths strictly BELOW (-5cm) the active cycling route deck (+0.06m)
+      // so cross-streets on steep alpine hills (e.g. Airolo) NEVER protrude above our active road!
       // Skip vertical pull for grade-separated underpasses (> 2.8m below/above the active route).
       const atGradeJunction =
-        s.routeDistM < 15.0 && Math.abs(s.routeLocalY - (hC - gy)) <= 2.8;
+        s.routeDistM < 16.0 && Math.abs(s.routeLocalY - (hC - gy)) <= 2.8;
 
       if (atGradeJunction) {
-        const junctionY = s.routeLocalY + 0.025;
-        if (s.routeDistM <= 4.5) {
+        const junctionY = s.routeLocalY + 0.01;
+        if (s.routeDistM <= 6.5) {
           leftEdgeY = junctionY;
           rightEdgeY = junctionY;
-          apronDrop = 0.06;
+          apronDrop = 0.05;
         } else {
-          const u = (s.routeDistM - 4.5) / (15.0 - 4.5);
+          const u = (s.routeDistM - 6.5) / (16.0 - 6.5);
           const blend = u * u * (3 - 2 * u);
           leftEdgeY = junctionY + (leftEdgeY - junctionY) * blend;
           rightEdgeY = junctionY + (rightEdgeY - junctionY) * blend;
-          apronDrop = 0.06 + 0.22 * blend;
+          apronDrop = 0.05 + 0.19 * blend;
         }
       }
 
