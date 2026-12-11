@@ -212,17 +212,21 @@ function buildAsphaltPbr(
       const fine = hash2(x, y);
       const micro = valueNoise2D(uNorm * 96, vNorm * 96);
 
-      // Occasional subtle tar crack
-      const crackNoise = valueNoise2D(uNorm * 7 + 3.1, vNorm * 14 + 1.7);
-      const isCrack = Math.abs(crackNoise - 0.5) < 0.008 ? 1 : 0;
-
-      const hVal = Math.max(0, Math.min(1, 0.52 + (coarse - 0.5) * 0.24 + (fine - 0.5) * 0.22 + (micro - 0.5) * 0.16 - isCrack * 0.35));
+      // Subtle Swiss SMA-11 asphalt micro-aggregate (no artificial contour-loop tar squiggles)
+      const patch = valueNoise2D(uNorm * 6 + 1.4, vNorm * 6 + 2.9);
+      const hVal = Math.max(
+        0,
+        Math.min(1, 0.52 + (coarse - 0.5) * 0.16 + (fine - 0.5) * 0.24 + (micro - 0.5) * 0.14),
+      );
       height[y * size + x] = hVal;
 
       // Wheel tracks polish aggregate slightly smoother
-      rough[y * size + x] = Math.max(0.45, Math.min(0.95, 0.87 - wear * 0.22 + (fine - 0.5) * 0.08 - isCrack * 0.25));
+      rough[y * size + x] = Math.max(
+        0.5,
+        Math.min(0.95, 0.88 - wear * 0.18 + (fine - 0.5) * 0.08 + (patch - 0.5) * 0.05),
+      );
 
-      const baseShade = 50 + (coarse - 0.5) * 16 + (fine - 0.5) * 18 - wear * 9 - isCrack * 28;
+      const baseShade = 54 + (coarse - 0.5) * 12 + (fine - 0.5) * 16 + (patch - 0.5) * 8 - wear * 8;
       const idx = (y * size + x) * 4;
       d[idx] = Math.max(12, Math.min(255, baseShade));
       d[idx + 1] = Math.max(14, Math.min(255, baseShade + 2));
@@ -253,7 +257,7 @@ function buildAsphaltPbr(
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.anisotropy = 8;
 
-  const normalMap = heightfieldToNormalTexture(height, size, 1.35);
+  const normalMap = heightfieldToNormalTexture(height, size, 0.95);
   normalMap.wrapS = THREE.ClampToEdgeWrapping;
   const roughnessMap = grayscaleToDataTexture(rough, size);
   roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
@@ -263,7 +267,7 @@ function buildAsphaltPbr(
   const mat = new THREE.MeshStandardMaterial({
     map: albedo,
     normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.55, 0.55),
     roughnessMap,
     roughness: 1.0,
     metalness: 0.04,
@@ -521,15 +525,15 @@ function buildRetainingWallPbr(
       const sx = (x + stag) % size;
       const col = Math.floor(sx / cW);
       const fx = (sx % cW) / cW;
-      const mortar = fx < 0.05 || fx > 0.95 || fy < 0.08 || fy > 0.92;
+      const mortar = fx < 0.028 || fx > 0.972 || fy < 0.045 || fy > 0.955;
       const blockVar = hash2(col * 19 + 5, row * 23 + 7);
       const n = valueNoise2D((x / size) * 20, (y / size) * 20);
-      height[idx] = mortar ? 0.15 : 0.65 + n * 0.3;
+      height[idx] = mortar ? 0.36 : 0.62 + n * 0.24;
 
-      const shade = mortar ? 46 : 92 + blockVar * 44 + (n - 0.5) * 24;
-      d[idx * 4] = shade + 3;
-      d[idx * 4 + 1] = shade + 1;
-      d[idx * 4 + 2] = shade - 2;
+      const shade = mortar ? 86 : 106 + blockVar * 28 + (n - 0.5) * 18;
+      d[idx * 4] = shade + 4;
+      d[idx * 4 + 1] = shade + 2;
+      d[idx * 4 + 2] = shade - 3;
       d[idx * 4 + 3] = 255;
     }
   }
@@ -541,13 +545,13 @@ function buildRetainingWallPbr(
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.anisotropy = 4;
 
-  const normalMap = heightfieldToNormalTexture(height, size, 2.2);
+  const normalMap = heightfieldToNormalTexture(height, size, 1.15);
   disposables.push(albedo, normalMap);
 
   const mat = new THREE.MeshStandardMaterial({
     map: albedo,
     normalMap,
-    normalScale: new THREE.Vector2(1.1, 1.1),
+    normalScale: new THREE.Vector2(0.55, 0.55),
     roughness: 0.94,
     metalness: 0.0,
   });

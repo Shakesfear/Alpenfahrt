@@ -1,6 +1,102 @@
 import * as THREE from 'three';
 
 /**
+ * Attaches a stable per-building float attribute `aBldgId` to a `swissBUILDINGS3D`
+ * BufferGeometry so every roof triangle and facade wall of the same house receives
+ * one cohesive architectural style (eliminating grid-boundary split roofs/walls).
+ *
+ * Uses the tile's native `_batchid` / `_BATCHID` attribute when present (standard in
+ * swisstopo `.b3dm` tiles), and falls back to fast 3D connected-component union-find
+ * across shared vertex positions when absent.
+ */
+export function attachBuildingIdAttribute(
+  geometry: THREE.BufferGeometry,
+  tileSalt = 0,
+): THREE.BufferAttribute {
+  const existing = geometry.getAttribute('aBldgId');
+  if (existing instanceof THREE.BufferAttribute) return existing;
+
+  const posAttr = geometry.getAttribute('position');
+  const count = posAttr ? posAttr.count : 0;
+  const ids = new Float32Array(count);
+
+  const batchAttr =
+    geometry.getAttribute('_batchid') ??
+    geometry.getAttribute('_BATCHID') ??
+    geometry.getAttribute('batchid');
+
+  if (batchAttr && batchAttr.count === count) {
+    for (let i = 0; i < count; i++) {
+      ids[i] = Math.round(batchAttr.getX(i)) + tileSalt * 1009;
+    }
+  } else if (posAttr && count > 0) {
+    // Fast quantized-position Union-Find so all vertices of one connected building share 1 ID
+    const parent = new Int32Array(count);
+    for (let i = 0; i < count; i++) parent[i] = i;
+
+    const find = (x: number): number => {
+      let r = x;
+      while (parent[r]! !== r) r = parent[r]!;
+      let cur = x;
+      while (cur !== r) {
+        const nxt = parent[cur]!;
+        parent[cur] = r;
+        cur = nxt;
+      }
+      return r;
+    };
+    const unite = (a: number, b: number): void => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+
+    // Merge coincident vertices (10cm quantization welds non-indexed faces of the same building)
+    const spatialMap = new Map<string, number>();
+    for (let i = 0; i < count; i++) {
+      const qx = Math.round(posAttr.getX(i) * 10);
+      const qy = Math.round(posAttr.getY(i) * 10);
+      const qz = Math.round(posAttr.getZ(i) * 10);
+      const key = `${qx}:${qy}:${qz}`;
+      const first = spatialMap.get(key);
+      if (first === undefined) {
+        spatialMap.set(key, i);
+      } else {
+        unite(first, i);
+      }
+    }
+
+    // Merge triangle edges
+    const index = geometry.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(count / 3);
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      unite(i0, i1);
+      unite(i1, i2);
+    }
+
+    // Assign compact deterministic ID per connected building component
+    const rootToId = new Map<number, number>();
+    let nextId = 1;
+    for (let i = 0; i < count; i++) {
+      const r = find(i);
+      let id = rootToId.get(r);
+      if (id === undefined) {
+        id = nextId++;
+        rootToId.set(r, id);
+      }
+      ids[i] = id + tileSalt * 1009;
+    }
+  }
+
+  const attr = new THREE.BufferAttribute(ids, 1);
+  geometry.setAttribute('aBldgId', attr);
+  return attr;
+}
+
+/**
  * Generates a lightweight Swiss cellar/foundation plinth (`Sockelgeschoss`) geometry
  * extending downward by `dropM` meters along `-upLocal` beneath ONLY ground-level
  * exterior vertical wall bottom edges.

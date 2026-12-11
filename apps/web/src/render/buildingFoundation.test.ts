@@ -1,8 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { buildFoundationSkirtGeometry } from './buildingFoundation.js';
+import { attachBuildingIdAttribute, buildFoundationSkirtGeometry } from './buildingFoundation.js';
 
-describe('buildFoundationSkirtGeometry (Hillside House Cellar Plinth)', () => {
+describe('buildFoundationSkirtGeometry & attachBuildingIdAttribute', () => {
+  it('assigns one uniform building ID per connected house and distinct IDs for separate houses', () => {
+    const houseA = new THREE.BoxGeometry(18, 6, 12).toNonIndexed();
+    houseA.translate(0, 3, 0);
+    const houseB = new THREE.BoxGeometry(14, 6, 10).toNonIndexed();
+    houseB.translate(30, 3, 0);
+
+    const pA = houseA.getAttribute('position') as THREE.BufferAttribute;
+    const pB = houseB.getAttribute('position') as THREE.BufferAttribute;
+    const mergedPos = new Float32Array((pA.count + pB.count) * 3);
+    mergedPos.set(pA.array as Float32Array, 0);
+    mergedPos.set(pB.array as Float32Array, pA.count * 3);
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+
+    const ids = attachBuildingIdAttribute(merged, 3);
+    const idA = ids.getX(0);
+    const idB = ids.getX(pA.count);
+    expect(idA).not.toBe(idB);
+    for (let i = 0; i < pA.count; i++) expect(ids.getX(i)).toBe(idA);
+    for (let i = pA.count; i < pA.count + pB.count; i++) expect(ids.getX(i)).toBe(idB);
+  });
   it('extrudes downward foundation walls only below ground-floor wall bottoms and skips roofs & upper stories', () => {
     // 2-story stepped building: ground floor y=[0, 4], upper setback story y=[4, 8]
     const gnd = new THREE.BoxGeometry(8, 4, 8);

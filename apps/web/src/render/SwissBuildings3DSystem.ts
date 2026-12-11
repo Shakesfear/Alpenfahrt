@@ -4,7 +4,10 @@ import { TilesRenderer } from '3d-tiles-renderer';
 import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
 import { geodeticToEcef, lv95ToWGS84, type FloatingOrigin } from '@swiss-cycling/geo';
 import { SWISSTOPO_ENDPOINTS, type LV95Coordinate } from '@swiss-cycling/shared';
-import { buildFoundationSkirtGeometry } from './buildingFoundation.js';
+import {
+  attachBuildingIdAttribute,
+  buildFoundationSkirtGeometry,
+} from './buildingFoundation.js';
 
 const DEG2RAD = Math.PI / 180;
 // swisstopo 3D Tiles (`swissBUILDINGS3D`) store orthometric LN02 heights (m ü. M.) directly on WGS84
@@ -88,15 +91,18 @@ function createSwissBuildings3DMaterial(
       .replace(
         '#include <common>',
         `#include <common>
+        attribute float aBldgId;
         varying vec3 vBldgWorldPos;
-        varying vec3 vBldgWorldNormal;`,
+        varying vec3 vBldgWorldNormal;
+        varying float vBldgId;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vec4 bldgWp = modelMatrix * vec4(transformed, 1.0);
         vBldgWorldPos = bldgWp.xyz;
-        vBldgWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+        vBldgWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+        vBldgId = aBldgId;`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -108,6 +114,7 @@ function createSwissBuildings3DMaterial(
         uniform float uWetness;
         varying vec3 vBldgWorldPos;
         varying vec3 vBldgWorldNormal;
+        varying float vBldgId;
 
         float bHash21(vec2 p) {
           p = fract(p * vec2(127.1, 311.7));
@@ -130,9 +137,10 @@ function createSwissBuildings3DMaterial(
         `#include <color_fragment>
         vec3 wn = normalize(vBldgWorldNormal);
         float absEle = uOriginElevationM + vBldgWorldPos.y;
-        // Stable per-building style seed quantized to 14m cells
-        vec2 bCell = floor(vBldgWorldPos.xz / 14.0);
-        float bSeed = bHash21(bCell);
+        // Exact per-building cohesive style seed (zero split roofs or split facades!)
+        float bId = floor(vBldgId + 0.5);
+        vec2 bCell = vec2(mod(bId, 257.0), floor(bId / 257.0) + 1.0);
+        float bSeed = bHash21(bCell + vec2(3.17, 11.43));
         float bSeed2 = bHash21(bCell + vec2(19.3, 7.1));
 
         float isRoof = smoothstep(0.24, 0.42, abs(wn.y));
@@ -141,19 +149,19 @@ function createSwissBuildings3DMaterial(
         float litMask = 0.0;
 
         if (isRoof > 0.5) {
-          // Swiss Roof Tiles (Terracotta in valleys <1250m, Dark Alpine Slate higher up)
+          // Swiss Roof Tiles (predominantly warm clay terracotta in valleys, alpine slate higher up)
           vec2 roofUv = vBldgWorldPos.xz * 2.2;
           float row = floor(roofUv.y);
           float stagger = mod(row, 2.0) * 0.5;
           vec2 tileF = fract(vec2(roofUv.x + stagger, roofUv.y));
           float seam = smoothstep(0.0, 0.08, tileF.x) * smoothstep(0.0, 0.12, tileF.y);
-          float tileVar = (bHash21(floor(vec2(roofUv.x + stagger, row))) - 0.5) * 0.14;
+          float tileVar = (bHash21(floor(vec2(roofUv.x + stagger, row))) - 0.5) * 0.12;
 
-          bool useSlate = absEle > 1250.0 || bSeed > 0.52;
-          vec3 terraCol = vec3(0.54, 0.24, 0.16) + vec3(tileVar * 0.8, tileVar * 0.35, tileVar * 0.25);
-          vec3 slateCol = vec3(0.22, 0.24, 0.27) + vec3(tileVar * 0.5);
+          bool useSlate = absEle > 1280.0 || bSeed > 0.72;
+          vec3 terraCol = vec3(0.55, 0.25, 0.16) + vec3(tileVar * 0.7, tileVar * 0.3, tileVar * 0.2);
+          vec3 slateCol = vec3(0.23, 0.25, 0.28) + vec3(tileVar * 0.45);
           vec3 flatCol = vec3(0.38, 0.40, 0.42) * (0.9 + 0.2 * bNoise(vBldgWorldPos.xz * 1.8));
-          vec3 pitchedCol = (useSlate ? slateCol : terraCol) * (0.72 + 0.28 * seam);
+          vec3 pitchedCol = (useSlate ? slateCol : terraCol) * (0.76 + 0.24 * seam);
           diffuseColor.rgb = mix(pitchedCol, flatCol, isFlatRoof);
         } else {
           // Triplanar Wall UV (meters along wall horizontally, meters vertically)
@@ -244,7 +252,7 @@ function createSwissBuildings3DMaterial(
         totalEmissiveRadiance += vec3(1.0, 0.74, 0.38) * litMask * uWindowGlow;`,
       );
   };
-  mat.customProgramCacheKey = () => 'swiss-buildings-3d-triplanar-v1';
+  mat.customProgramCacheKey = () => 'swiss-buildings-3d-triplanar-v2';
   return mat;
 }
 
@@ -346,6 +354,7 @@ export class SwissBuildings3DSystem {
           if (!obj.geometry.attributes['normal']) {
             obj.geometry.computeVertexNormals();
           }
+          attachBuildingIdAttribute(obj.geometry, this.loadedTilesCount);
           obj.material = this.sharedMaterial!;
           obj.castShadow = true;
           obj.receiveShadow = true;

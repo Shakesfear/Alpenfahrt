@@ -249,13 +249,19 @@ function createFeatheredSpruceCrownGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
   let cursor = 0;
 
+  // 11 closely-overlapping, vertically-jittered Norway spruce bough whorls (zero pagoda gaps!)
   const tiers = [
-    { y: 2.3, radius: 3.1, count: 7, droop: -0.32, width: 2.35 },
-    { y: 4.1, radius: 2.7, count: 7, droop: -0.26, width: 2.1 },
-    { y: 5.9, radius: 2.25, count: 6, droop: -0.2, width: 1.85 },
-    { y: 7.6, radius: 1.75, count: 6, droop: -0.14, width: 1.55 },
-    { y: 9.2, radius: 1.25, count: 5, droop: -0.06, width: 1.25 },
-    { y: 10.6, radius: 0.72, count: 4, droop: 0.12, width: 0.9 },
+    { y: 1.5, radius: 3.15, count: 8, droop: -0.34, width: 2.55 },
+    { y: 2.45, radius: 2.95, count: 8, droop: -0.31, width: 2.45 },
+    { y: 3.4, radius: 2.7, count: 7, droop: -0.28, width: 2.3 },
+    { y: 4.35, radius: 2.45, count: 7, droop: -0.25, width: 2.15 },
+    { y: 5.3, radius: 2.2, count: 7, droop: -0.21, width: 1.95 },
+    { y: 6.25, radius: 1.92, count: 6, droop: -0.17, width: 1.78 },
+    { y: 7.2, radius: 1.64, count: 6, droop: -0.12, width: 1.58 },
+    { y: 8.1, radius: 1.36, count: 6, droop: -0.07, width: 1.38 },
+    { y: 9.0, radius: 1.08, count: 5, droop: -0.02, width: 1.18 },
+    { y: 9.85, radius: 0.8, count: 5, droop: 0.05, width: 0.96 },
+    { y: 10.65, radius: 0.55, count: 4, droop: 0.14, width: 0.78 },
   ];
 
   const v0 = new THREE.Vector3();
@@ -265,10 +271,11 @@ function createFeatheredSpruceCrownGeometry(): THREE.BufferGeometry {
 
   for (let ti = 0; ti < tiers.length; ti++) {
     const tier = tiers[ti]!;
-    const angleOffset = ti * 0.52;
+    const angleOffset = ti * 0.71;
 
     for (let bi = 0; bi < tier.count; bi++) {
-      const azim = angleOffset + (bi / tier.count) * Math.PI * 2 + (hash(ti * 13 + bi * 7) - 0.5) * 0.25;
+      const azim = angleOffset + (bi / tier.count) * Math.PI * 2 + (hash(ti * 13 + bi * 7) - 0.5) * 0.34;
+      const yJitter = (hash(ti * 37 + bi * 19) - 0.5) * 0.42;
       const cosA = Math.cos(azim);
       const sinA = Math.sin(azim);
       // Tangent perpendicular to radial direction
@@ -278,8 +285,8 @@ function createFeatheredSpruceCrownGeometry(): THREE.BufferGeometry {
       const hw = tier.width * 0.5;
       const tipX = cosA * tier.radius;
       const tipZ = sinA * tier.radius;
-      const tipY = tier.y + tier.droop * tier.radius;
-      const innerY = tier.y + 0.55;
+      const tipY = tier.y + yJitter + tier.droop * tier.radius;
+      const innerY = tier.y + yJitter + 0.62;
 
       // Quad from inner trunk attachment out to drooping bough tip
       v0.set(cosA * 0.12 - tx * hw * 0.55, innerY, sinA * 0.12 - tz * hw * 0.55);
