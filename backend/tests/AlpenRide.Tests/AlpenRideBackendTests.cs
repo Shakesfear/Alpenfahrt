@@ -93,6 +93,113 @@ public sealed class AlpenRideBackendTests
     }
 
     [Fact]
+    public void TerrainMeshBuilder_NeverEmitsInteriorSkirtWallsAcrossSubdividedRoad()
+    {
+        // Synthetic 3x3 grid tile (9 verts, 8 tris) with a road running right across its interior center
+        var raw = new byte[88 + 4 + 9 * 6 + 4 + 24 * 2];
+        var span = raw.AsSpan();
+        BinaryPrimitives.WriteSingleLittleEndian(span.Slice(24, 4), 350f);
+        BinaryPrimitives.WriteSingleLittleEndian(span.Slice(28, 4), 450f);
+        int off = 88;
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(off, 4), 9); off += 4;
+
+        static ushort EncZZ(int v) => (ushort)((v << 1) ^ (v >> 31));
+        // 9 vertices ordered by first appearance in HWM triangulation (3x3 grid)
+        // idx: 0=(0,0), 1=(0.5,0), 2=(0.5,0.5), 3=(0,0.5), 4=(1,0), 5=(1,0.5), 6=(0.5,1), 7=(0,1), 8=(1,1)
+        int[] uVals = [0, 16384, 16384, 0, 32767, 32767, 16384, 0, 32767];
+        int[] vVals = [0, 0, 16384, 16384, 0, 16384, 32767, 32767, 32767];
+        int[] hVals = [10000, 12000, 18000, 14000, 10000, 14000, 24000, 20000, 20000];
+
+        int prev = 0;
+        foreach (var val in uVals) { BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(off, 2), EncZZ(val - prev)); prev = val; off += 2; }
+        prev = 0;
+        foreach (var val in vVals) { BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(off, 2), EncZZ(val - prev)); prev = val; off += 2; }
+        prev = 0;
+        foreach (var val in hVals) { BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(off, 2), EncZZ(val - prev)); prev = val; off += 2; }
+
+        // 8 CCW triangles covering the 2x2 quads in HWM first-appearance order
+        uint[] tris =
+        [
+            0, 1, 2,  0, 2, 3,
+            1, 4, 5,  1, 5, 2,
+            3, 2, 6,  3, 6, 7,
+            2, 5, 8,  2, 8, 6,
+        ];
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(off, 4), 8); off += 4;
+        uint highest = 0;
+        foreach (var idx in tris)
+        {
+            uint code = highest - idx;
+            BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(off, 2), (ushort)code);
+            off += 2;
+            if (code == 0) highest++;
+        }
+
+        // Put a road directly across the center of tile (14, 17136, 12515) so adaptive subdivision splits interior triangles
+        var bounds = SwissCoordinates.GetGeodeticTileBounds(17136, 12515, 14);
+        double midLat = (bounds.SouthDeg + bounds.NorthDeg) * 0.5;
+        double midLon = (bounds.WestDeg + bounds.EastDeg) * 0.5;
+        var origin = SwissCoordinates.Wgs84ToLV95(midLat, midLon, 380);
+        var route = new RoutePackage
+        {
+            Id = "subdiv-test",
+            OriginLV95 = origin,
+            Stations =
+            [
+                new RouteStation { DistanceM = 0, East = origin.East - 80, North = origin.North, ElevationM = 380, RoadWidthM = 6 },
+                new RouteStation { DistanceM = 80, East = origin.East, North = origin.North, ElevationM = 380, RoadWidthM = 6 },
+                new RouteStation { DistanceM = 160, East = origin.East + 80, North = origin.North, ElevationM = 380, RoadWidthM = 6 },
+            ],
+        };
+
+        var carver = new RouteCorridorCarver(route);
+        var packet = TerrainMeshBuilder.BuildCarvedBinaryMesh(raw, 14, 17136, 12515, "core", origin, carver);
+        uint vc = BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(4, 4));
+        uint ic = BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(8, 4));
+        // Confirm subdivision actually happened
+        Assert.True(vc > 30);
+
+        // Compute outer XZ tile bounding box
+        float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+        float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+        var pos = new float[vc * 3];
+        Buffer.BlockCopy(packet, 32, pos, 0, pos.Length * 4);
+        for (int i = 0; i < vc; i++)
+        {
+            minX = MathF.Min(minX, pos[i * 3]);
+            maxX = MathF.Max(maxX, pos[i * 3]);
+            minZ = MathF.Min(minZ, pos[i * 3 + 2]);
+            maxZ = MathF.Max(maxZ, pos[i * 3 + 2]);
+        }
+
+        // Verify ZERO vertical skirt triangles exist inside the tile interior!
+        var indices = new uint[ic];
+        Buffer.BlockCopy(packet, 32 + (int)vc * 32, indices, 0, indices.Length * 4);
+        int borderSkirts = 0;
+        int interiorSkirts = 0;
+        for (int t = 0; t + 2 < ic; t += 3)
+        {
+            int ia = (int)indices[t] * 3, ib = (int)indices[t + 1] * 3, ic2 = (int)indices[t + 2] * 3;
+            float ax = pos[ia], ay = pos[ia + 1], az = pos[ia + 2];
+            float bx = pos[ib], by = pos[ib + 1], bz = pos[ib + 2];
+            float cx = pos[ic2], cy = pos[ic2 + 1], cz = pos[ic2 + 2];
+            float areaXZ = MathF.Abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) * 0.5f;
+            float dy = MathF.Max(ay, MathF.Max(by, cy)) - MathF.Min(ay, MathF.Min(by, cy));
+            if (areaXZ < 0.05f && dy > 15f)
+            {
+                float mx = (ax + bx + cx) / 3f;
+                float mz = (az + bz + cz) / 3f;
+                bool onOuterBorder = (mx - minX < 15f) || (maxX - mx < 15f) || (mz - minZ < 15f) || (maxZ - mz < 15f);
+                if (onOuterBorder) borderSkirts++;
+                else interiorSkirts++;
+            }
+        }
+
+        Assert.True(borderSkirts >= 16);
+        Assert.Equal(0, interiorSkirts);
+    }
+
+    [Fact]
     public async Task ApiEndpoints_ServeHealthRoutesAndWeatherPresets()
     {
         Environment.SetEnvironmentVariable("CYCLING_DB_PATH", ":memory:");

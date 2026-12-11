@@ -110,13 +110,13 @@ public sealed class RouteCorridorCarver
         List<double> elevations,
         List<float> uvs,
         uint[] initialIndices,
-        int maxSubdivPasses = 4)
+        int maxSubdivPasses = 4,
+        List<byte>? borderMasks = null)
     {
         uint[] curIndices = initialIndices;
 
         for (int pass = 0; pass < maxSubdivPasses; pass++)
         {
-            var nextIndices = new List<uint>(curIndices.Length + 1024);
             var edgeMidCache = new Dictionary<ulong, uint>();
             double minEdgeSq = pass switch
             {
@@ -133,11 +133,16 @@ public sealed class RouteCorridorCarver
                 _ => 7.5,
             };
 
-            uint GetMidpoint(uint i0, uint i1)
+            static ulong EdgeKey(uint i0, uint i1)
             {
                 uint lo = i0 < i1 ? i0 : i1;
                 uint hi = i0 < i1 ? i1 : i0;
-                ulong key = ((ulong)lo << 32) | hi;
+                return ((ulong)lo << 32) | hi;
+            }
+
+            uint GetMidpoint(uint i0, uint i1)
+            {
+                ulong key = EdgeKey(i0, i1);
                 if (edgeMidCache.TryGetValue(key, out uint cached)) return cached;
 
                 uint newIdx = (uint)easts.Count;
@@ -146,13 +151,18 @@ public sealed class RouteCorridorCarver
                 elevations.Add((elevations[(int)i0] + elevations[(int)i1]) * 0.5);
                 uvs.Add((uvs[(int)i0 * 2] + uvs[(int)i1 * 2]) * 0.5f);
                 uvs.Add((uvs[(int)i0 * 2 + 1] + uvs[(int)i1 * 2 + 1]) * 0.5f);
+                borderMasks?.Add((byte)(borderMasks[(int)i0] & borderMasks[(int)i1]));
                 edgeMidCache[key] = newIdx;
                 return newIdx;
             }
 
+            int triCount = curIndices.Length / 3;
+            var shouldSplit = new bool[triCount];
             int splitCount = 0;
-            for (int t = 0; t + 2 < curIndices.Length; t += 3)
+
+            for (int ti = 0; ti < triCount; ti++)
             {
+                int t = ti * 3;
                 uint a = curIndices[t], b = curIndices[t + 1], c = curIndices[t + 2];
                 double ea = easts[(int)a], na = norths[(int)a];
                 double eb = easts[(int)b], nb = norths[(int)b];
@@ -205,14 +215,68 @@ public sealed class RouteCorridorCarver
 
                 if (split)
                 {
-                    uint ab = GetMidpoint(a, b);
-                    uint bc = GetMidpoint(b, c);
-                    uint ca = GetMidpoint(c, a);
+                    shouldSplit[ti] = true;
+                    // Pre-create all 3 edge midpoints so neighbor triangles see them during conforming closure
+                    GetMidpoint(a, b);
+                    GetMidpoint(b, c);
+                    GetMidpoint(c, a);
+                    splitCount++;
+                }
+            }
+
+            if (splitCount == 0) break;
+
+            // Emit Red-Green conforming triangulation: unsplit neighbors sharing split edges
+            // are cleanly fanned into 2/3/4 triangles so ZERO T-junction cracks ever form!
+            var nextIndices = new List<uint>(curIndices.Length + splitCount * 9);
+            for (int ti = 0; ti < triCount; ti++)
+            {
+                int t = ti * 3;
+                uint a = curIndices[t], b = curIndices[t + 1], c = curIndices[t + 2];
+
+                bool hasAb = edgeMidCache.TryGetValue(EdgeKey(a, b), out uint ab);
+                bool hasBc = edgeMidCache.TryGetValue(EdgeKey(b, c), out uint bc);
+                bool hasCa = edgeMidCache.TryGetValue(EdgeKey(c, a), out uint ca);
+
+                if (shouldSplit[ti] || (hasAb && hasBc && hasCa))
+                {
                     nextIndices.Add(a); nextIndices.Add(ab); nextIndices.Add(ca);
                     nextIndices.Add(ab); nextIndices.Add(b); nextIndices.Add(bc);
                     nextIndices.Add(ca); nextIndices.Add(bc); nextIndices.Add(c);
                     nextIndices.Add(ab); nextIndices.Add(bc); nextIndices.Add(ca);
-                    splitCount++;
+                }
+                else if (hasAb && hasCa)
+                {
+                    nextIndices.Add(a); nextIndices.Add(ab); nextIndices.Add(ca);
+                    nextIndices.Add(ab); nextIndices.Add(b); nextIndices.Add(c);
+                    nextIndices.Add(ab); nextIndices.Add(c); nextIndices.Add(ca);
+                }
+                else if (hasAb && hasBc)
+                {
+                    nextIndices.Add(b); nextIndices.Add(bc); nextIndices.Add(ab);
+                    nextIndices.Add(bc); nextIndices.Add(c); nextIndices.Add(a);
+                    nextIndices.Add(bc); nextIndices.Add(a); nextIndices.Add(ab);
+                }
+                else if (hasBc && hasCa)
+                {
+                    nextIndices.Add(c); nextIndices.Add(ca); nextIndices.Add(bc);
+                    nextIndices.Add(ca); nextIndices.Add(a); nextIndices.Add(b);
+                    nextIndices.Add(ca); nextIndices.Add(b); nextIndices.Add(bc);
+                }
+                else if (hasAb)
+                {
+                    nextIndices.Add(a); nextIndices.Add(ab); nextIndices.Add(c);
+                    nextIndices.Add(ab); nextIndices.Add(b); nextIndices.Add(c);
+                }
+                else if (hasBc)
+                {
+                    nextIndices.Add(a); nextIndices.Add(b); nextIndices.Add(bc);
+                    nextIndices.Add(a); nextIndices.Add(bc); nextIndices.Add(c);
+                }
+                else if (hasCa)
+                {
+                    nextIndices.Add(a); nextIndices.Add(b); nextIndices.Add(ca);
+                    nextIndices.Add(ca); nextIndices.Add(b); nextIndices.Add(c);
                 }
                 else
                 {
@@ -221,7 +285,6 @@ public sealed class RouteCorridorCarver
             }
 
             curIndices = nextIndices.ToArray();
-            if (splitCount == 0) break;
         }
 
         // Carve every vertex against the road corridor

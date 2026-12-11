@@ -50,15 +50,26 @@ public static class TerrainMeshBuilder
         var norths = new List<double>(vc + 1024);
         var elevations = new List<double>(vc + 1024);
         var uvs = new List<float>((vc + 1024) * 2);
+        // 4-bit outer tile border bitmask (W=1, E=2, S=4, N=8) so skirts ONLY extrude on true outer tile borders
+        var borderMasks = new List<byte>(vc + 1024);
 
         double lonSpan = bounds.EastDeg - bounds.WestDeg;
         double latSpan = bounds.NorthDeg - bounds.SouthDeg;
 
         for (int i = 0; i < vc; i++)
         {
-            double lonDeg = bounds.WestDeg + decoded.UNorm[i] * lonSpan;
-            double latDeg = bounds.SouthDeg + decoded.VNorm[i] * latSpan;
+            float u = decoded.UNorm[i];
+            float v = decoded.VNorm[i];
+            double lonDeg = bounds.WestDeg + u * lonSpan;
+            double latDeg = bounds.SouthDeg + v * latSpan;
             double orthoH = decoded.Heights[i];
+
+            byte mask = 0;
+            if (u <= 1e-5f) mask |= 0x01;
+            if (u >= 1f - 1e-5f) mask |= 0x02;
+            if (v <= 1e-5f) mask |= 0x04;
+            if (v >= 1f - 1e-5f) mask |= 0x08;
+            borderMasks.Add(mask);
 
             var lv = SwissCoordinates.Wgs84ToLV95(latDeg, lonDeg, orthoH);
             easts.Add(lv.East);
@@ -74,7 +85,7 @@ public static class TerrainMeshBuilder
         if (isNear && carver != null)
         {
             int subdivPasses = tier == "core" ? 4 : 2;
-            surfaceIndices = carver.RefineAndCarveMesh(easts, norths, elevations, uvs, decoded.Indices, subdivPasses);
+            surfaceIndices = carver.RefineAndCarveMesh(easts, norths, elevations, uvs, decoded.Indices, subdivPasses, borderMasks);
         }
 
         int surfVertCount = easts.Count;
@@ -164,6 +175,9 @@ public static class TerrainMeshBuilder
         {
             uint a = (uint)(he >> 32);
             uint b = (uint)(he & 0xFFFFFFFF);
+            // ONLY extrude perimeter skirts along edges lying on the exact same outer tile border (W/E/S/N);
+            // NEVER emit interior curtain walls!
+            if ((borderMasks[(int)a] & borderMasks[(int)b]) == 0) continue;
             ulong twin = ((ulong)b << 32) | a;
             if (halfEdges.Contains(twin)) continue; // Interior edge
 
