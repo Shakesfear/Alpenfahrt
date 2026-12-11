@@ -183,6 +183,7 @@ export class SceneManager {
             this.landcoverMask.getWaterPolygons(),
             this.route,
             activeOrigin,
+            this.terrain,
           );
           this.roadNetwork.buildFromPolylines(
             this.landcoverMask.getRoadPolylines(),
@@ -360,6 +361,7 @@ export class SceneManager {
       this.terrain.update(st.lat, st.lon, this.origin);
       this.nature.snapToTerrain(this.terrain);
       this.roadNetwork.snapToTerrain(this.terrain);
+      this.water.snapToTerrain(this.terrain);
       const cu = this.sky.cloudShadowUniforms;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,

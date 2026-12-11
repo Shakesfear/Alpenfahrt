@@ -3,6 +3,7 @@ import Pbf from 'pbf';
 import { wgs84ToLV95 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { lonLatToMercatorTileFrac } from './quantizedMesh.js';
+import { extractMvtWaterPolygons } from './waterGeometry.js';
 
 export const LANDCOVER_BITS = {
   FOREST: 0x01,
@@ -15,6 +16,10 @@ export const LANDCOVER_BITS = {
 export interface WaterPolygonLV95 {
   /** Outer ring vertices in Swiss LV95 [east, north] */
   ringLV95: Array<[number, number]>;
+  /** Interior island holes in Swiss LV95 [east, north] */
+  holesLV95: Array<Array<[number, number]>>;
+  /** swisstopo MVT water class ('lake', 'river', etc.) */
+  waterClass: string;
   centroidEast: number;
   centroidNorth: number;
 }
@@ -101,9 +106,19 @@ export class SwissLandcoverMask {
     this.clear();
     if (!route.isSwiss || route.stations.length === 0) return 0;
 
-    // Collect unique z=14 Mercator tiles touched by the route (padded by 1 neighbor if close to edge)
-    const tileCoords = new Map<string, { x: number; y: number }>();
-    const step = Math.max(1, Math.floor(route.stations.length / 200));
+    // Collect unique z=14 Mercator tiles touched by the route (direct tiles first,
+    // then neighbor tiles within 45% of a tile border so nearby lakes/reservoirs
+    // spanning adjacent tiles render seamlessly from shore to shore).
+    const directTiles = new Map<string, { x: number; y: number }>();
+    const neighborTiles = new Map<string, { x: number; y: number }>();
+    const step = Math.max(1, Math.floor(route.stations.length / 220));
+
+    const addNeighbor = (nx: number, ny: number) => {
+      const k = `${nx}/${ny}`;
+      if (!directTiles.has(k) && !neighborTiles.has(k)) {
+        neighborTiles.set(k, { x: nx, y: ny });
+      }
+    };
 
     for (let i = 0; i < route.stations.length; i += step) {
       const s = route.stations[i]!;
@@ -111,19 +126,32 @@ export class SwissLandcoverMask {
       const tx = Math.floor(tf.tx);
       const ty = Math.floor(tf.ty);
       const key = `${tx}/${ty}`;
-      if (!tileCoords.has(key)) tileCoords.set(key, { x: tx, y: ty });
+      if (!directTiles.has(key)) {
+        directTiles.set(key, { x: tx, y: ty });
+        neighborTiles.delete(key);
+      }
 
-      // Include adjacent tile if station lies within 12% of tile border
       const fx = tf.tx - tx;
       const fy = tf.ty - ty;
-      if (fx < 0.12) tileCoords.set(`${tx - 1}/${ty}`, { x: tx - 1, y: ty });
-      if (fx > 0.88) tileCoords.set(`${tx + 1}/${ty}`, { x: tx + 1, y: ty });
-      if (fy < 0.12) tileCoords.set(`${tx}/${ty - 1}`, { x: tx, y: ty - 1 });
-      if (fy > 0.88) tileCoords.set(`${tx}/${ty + 1}`, { x: tx, y: ty + 1 });
+      const west = fx < 0.48;
+      const east = fx > 0.52;
+      const north = fy < 0.48;
+      const south = fy > 0.52;
+      if (west) addNeighbor(tx - 1, ty);
+      if (east) addNeighbor(tx + 1, ty);
+      if (north) addNeighbor(tx, ty - 1);
+      if (south) addNeighbor(tx, ty + 1);
+      if (west && north) addNeighbor(tx - 1, ty - 1);
+      if (east && north) addNeighbor(tx + 1, ty - 1);
+      if (west && south) addNeighbor(tx - 1, ty + 1);
+      if (east && south) addNeighbor(tx + 1, ty + 1);
     }
 
-    // Cap to 24 tiles (~130 km^2) for ultra-fast parallel load even on 100 km rides
-    const list = Array.from(tileCoords.entries()).slice(0, 24);
+    // Prioritize direct route tiles first, then pad up to 44 tiles (~240 km^2)
+    const list = [
+      ...Array.from(directTiles.entries()),
+      ...Array.from(neighborTiles.entries()),
+    ].slice(0, 44);
     await Promise.all(
       list.map(([key, { x, y }], idx) => this.fetchAndRasterizeTile(key, x, y, idx)),
     );
@@ -232,29 +260,48 @@ export class SwissLandcoverMask {
       rasterLayer('waterway', LANDCOVER_BITS.WATER, undefined, 2.0);
 
       const waterLayer = vt.layers['water'];
-      if (waterLayer && waterLayer.length > 0 && this.waterPolygons.length < 180) {
-        for (let i = 0; i < waterLayer.length; i++) {
-          const feat = waterLayer.feature(i);
-          if (feat.type !== 3) continue; // Polygons only
-          const rings = feat.loadGeometry();
-          const outer = rings[0];
-          if (!outer || outer.length < 4) continue;
-
-          const ringLV95: Array<[number, number]> = [];
-          let sumE = 0;
-          let sumN = 0;
-          const lim = outer.length - 1;
-          for (let p = 0; p < lim; p++) {
-            const pt = outer[p]!;
+      if (waterLayer && waterLayer.length > 0 && this.waterPolygons.length < 1500) {
+        const toLV95Ring = (pts: ReadonlyArray<{ x: number; y: number }>): Array<[number, number]> => {
+          const out: Array<[number, number]> = [];
+          for (const pt of pts) {
             const wgs = mercatorTilePixelToWGS84(x, y, MVT_ZOOM, pt.x, pt.y, waterLayer.extent);
             const lv = wgs84ToLV95(wgs);
-            ringLV95.push([lv.east, lv.north]);
-            sumE += lv.east;
-            sumN += lv.north;
+            out.push([lv.east, lv.north]);
           }
-          if (ringLV95.length >= 3) {
+          return out;
+        };
+
+        for (let i = 0; i < waterLayer.length; i++) {
+          if (this.waterPolygons.length >= 1500) break;
+          const feat = waterLayer.feature(i);
+          if (feat.type !== 3) continue; // Polygons only
+          const waterClass = String(feat.properties['class'] ?? 'lake').toLowerCase();
+          // Skip tiny backyard swimming pools so natural lakes, reservoirs & rivers never get crowded out
+          if (waterClass === 'pool') continue;
+
+          const rings = feat.loadGeometry();
+          const clippedPolys = extractMvtWaterPolygons(rings, waterLayer.extent);
+          for (const poly of clippedPolys) {
+            const ringLV95 = toLV95Ring(poly.outer);
+            if (ringLV95.length < 3) continue;
+
+            let sumE = 0;
+            let sumN = 0;
+            for (const [e, n] of ringLV95) {
+              sumE += e;
+              sumN += n;
+            }
+
+            const holesLV95: Array<Array<[number, number]>> = [];
+            for (const h of poly.holes) {
+              const hLV = toLV95Ring(h);
+              if (hLV.length >= 3) holesLV95.push(hLV);
+            }
+
             this.waterPolygons.push({
               ringLV95,
+              holesLV95,
+              waterClass,
               centroidEast: sumE / ringLV95.length,
               centroidNorth: sumN / ringLV95.length,
             });
