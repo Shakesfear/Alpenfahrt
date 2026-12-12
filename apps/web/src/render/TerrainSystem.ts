@@ -11,6 +11,7 @@ import {
 } from './quantizedMesh.js';
 import { TileHeightIndex } from './terrainHeightIndex.js';
 import { injectAerialPerspective } from './aerialPerspective.js';
+import { createSwissTerrainPbrSuite, type SwissTerrainPbrSuite } from './terrainMaterials.js';
 
 interface TerrainLayerJson {
   tiles?: string[];
@@ -42,6 +43,12 @@ export interface TerrainShaderUniforms {
   uCloudCover: { value: number };
   uCloudSunDir: { value: THREE.Vector3 };
   uCloudDaylight: { value: number };
+  uMeadowAlbedo: { value: THREE.Texture };
+  uMeadowNormal: { value: THREE.Texture };
+  uForestAlbedo: { value: THREE.Texture };
+  uForestNormal: { value: THREE.Texture };
+  uRockAlbedo: { value: THREE.Texture };
+  uRockNormal: { value: THREE.Texture };
 }
 
 const CORE_ZOOM = 14; // ~850 m x 1.2 km ultra-sharp swissALTI3D corridor tiles (~5-8m vertices!)
@@ -78,6 +85,12 @@ function applyAlpineTerrainShader(
     shader.uniforms['uCloudCover'] = uniforms.uCloudCover;
     shader.uniforms['uCloudSunDir'] = uniforms.uCloudSunDir;
     shader.uniforms['uCloudDaylight'] = uniforms.uCloudDaylight;
+    shader.uniforms['uMeadowAlbedo'] = uniforms.uMeadowAlbedo;
+    shader.uniforms['uMeadowNormal'] = uniforms.uMeadowNormal;
+    shader.uniforms['uForestAlbedo'] = uniforms.uForestAlbedo;
+    shader.uniforms['uForestNormal'] = uniforms.uForestNormal;
+    shader.uniforms['uRockAlbedo'] = uniforms.uRockAlbedo;
+    shader.uniforms['uRockNormal'] = uniforms.uRockNormal;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -104,6 +117,12 @@ function applyAlpineTerrainShader(
         uniform float uCloudCover;
         uniform vec3 uCloudSunDir;
         uniform float uCloudDaylight;
+        uniform sampler2D uMeadowAlbedo;
+        uniform sampler2D uMeadowNormal;
+        uniform sampler2D uForestAlbedo;
+        uniform sampler2D uForestNormal;
+        uniform sampler2D uRockAlbedo;
+        uniform sampler2D uRockNormal;
         varying vec3 vTerrWorldPos;
         varying vec3 vTerrWorldNormal;
 
@@ -137,61 +156,116 @@ function applyAlpineTerrainShader(
         vec3 wn = normalize(vTerrWorldNormal + vec3(0.0, 1e-5, 0.0));
         float absEle = uOriginElevationM + vTerrWorldPos.y;
         float camDist = length(vTerrWorldPos - cameraPosition);
-        float nearFade = 1.0 - smoothstep(35.0, 380.0, camDist);
-        float ultraNear = 1.0 - smoothstep(12.0, 120.0, camDist);
+        float nearFade = 1.0 - smoothstep(28.0, 290.0, camDist);
+        float ultraNear = 1.0 - smoothstep(10.0, 110.0, camDist);
 
-        // 1. Multi-scale alpine meadow & soil micro-albedo splatting (eliminates smooth Play-Doh hillsides)
-        float macroTurf = terrFbm(vTerrWorldPos.xz * 0.09);
-        float microTurf = terrFbm(vTerrWorldPos.xz * 0.34);
-        float fineBlade = terrNoise(vTerrWorldPos.xz * 2.4);
-        float greenChroma = clamp((diffuseColor.g - max(diffuseColor.r, diffuseColor.b) * 0.86) * 4.5, 0.0, 1.0);
-        float meadowMod = 0.78 + macroTurf * 0.22 + microTurf * 0.14 + fineBlade * 0.14;
-        // Subtle warm dry-grass / rich clover botanical shift on green SWISSIMAGE areas
-        vec3 botanicalTint = mix(vec3(0.92, 0.99, 0.88), vec3(1.07, 1.01, 0.86), macroTurf);
-        vec3 detailedBase = diffuseColor.rgb * mix(vec3(1.0), botanicalTint, greenChroma * nearFade * 0.55);
-        diffuseColor.rgb = detailedBase * mix(1.0, meadowMod, nearFade * ${isNear ? '0.92' : '0.35'});
+        // 1. Multi-biome anti-tiled PBR texture splatting (Meadow Turf + Forest Floor + Fractured Granite)
+        vec2 pXZ = vTerrWorldPos.xz;
+        float macroTurf = terrFbm(pXZ * 0.055);
+        float fineBlade = terrNoise(pXZ * 2.6);
+        vec2 uvFine = pXZ * 0.24;
+        vec2 uvCoarse = mat2(0.80, -0.60, 0.60, 0.80) * pXZ * 0.068;
 
-        // 2. Triplanar layered Swiss granite & limestone cliffs on steep slopes (>28 deg)
-        float slopeMask = smoothstep(0.88, 0.54, wn.y);
+        // Classify SWISSIMAGE pixel into Meadow vs Dark Conifer Forest Floor vs Urban/Road/Scree
+        float baseLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        float greenChroma = clamp((diffuseColor.g - max(diffuseColor.r, diffuseColor.b) * 0.85) * 4.8, 0.0, 1.0);
+        float forestFloorW = smoothstep(0.24, 0.08, baseLum) * smoothstep(0.05, 0.35, greenChroma);
+        float meadowW = smoothstep(0.12, 0.55, greenChroma) * (1.0 - forestFloorW * 0.78);
+
+        vec3 pbrBiomeNorm = vec3(0.0, 0.0, 1.0);
+        float pbrHeight = 0.5;
+
+        ${
+          isNear
+            ? `
+        if (nearFade > 0.01) {
+          vec3 mColA = texture2D(uMeadowAlbedo, uvFine).rgb;
+          vec3 mColB = texture2D(uMeadowAlbedo, uvCoarse).rgb;
+          vec3 meadowTex = mix(mColA, mColB, 0.38);
+          vec4 mNrmA = texture2D(uMeadowNormal, uvFine);
+          vec4 mNrmB = texture2D(uMeadowNormal, uvCoarse);
+          vec3 meadowN = normalize(mix(mNrmA.rgb, mNrmB.rgb, 0.35) * 2.0 - 1.0);
+
+          vec3 fColA = texture2D(uForestAlbedo, uvFine * 1.15).rgb;
+          vec3 fColB = texture2D(uForestAlbedo, uvCoarse * 1.1).rgb;
+          vec3 forestTex = mix(fColA, fColB, 0.35);
+          vec4 fNrmA = texture2D(uForestNormal, uvFine * 1.15);
+          vec3 forestN = normalize(fNrmA.rgb * 2.0 - 1.0);
+
+          // Height-modulated blend between lush meadow turf & needle-moss forest floor
+          float fWeight = clamp(forestFloorW + (fNrmA.a - mNrmA.a) * 0.25, 0.0, 1.0);
+          vec3 groundTex = mix(meadowTex, forestTex, fWeight);
+          pbrBiomeNorm = normalize(mix(meadowN, forestN, fWeight));
+          pbrHeight = mix(mNrmA.a, fNrmA.a, fWeight);
+
+          // Preserve real SWISSIMAGE macro hues/fields while replacing blurry ortho pixels with crisp PBR texture!
+          float vegMask = clamp(meadowW + forestFloorW, 0.0, 1.0);
+          vec3 macroTint = diffuseColor.rgb / max(vec3(0.18), vec3(baseLum));
+          vec3 tintedPbr = groundTex * clamp(macroTint, vec3(0.68), vec3(1.38)) * (0.72 + baseLum * 1.15);
+          float detailBlend = vegMask * nearFade * (0.58 + 0.26 * ultraNear);
+          diffuseColor.rgb = mix(diffuseColor.rgb, tintedPbr, detailBlend);
+
+          // Crisp mineral micro-grain on non-vegetated soil / paths / scree
+          float nonVegGrain = (0.86 + 0.28 * (pbrHeight * 0.6 + fineBlade * 0.4));
+          diffuseColor.rgb *= mix(1.0, nonVegGrain, (1.0 - vegMask) * nearFade * 0.65);
+        }`
+            : `
+        float meadowMod = 0.85 + macroTurf * 0.22 + fineBlade * 0.08;
+        diffuseColor.rgb *= mix(1.0, meadowMod, nearFade * 0.35);`
+        }
+
+        // 2. Triplanar Fractured Swiss Granite & Limestone Cliffs on steep slopes (>26 deg)
+        float slopeMask = smoothstep(0.90, 0.56, wn.y);
         float rockStrataVal = 0.5;
+        vec3 triRockNrm = vec3(0.0, 0.0, 1.0);
         if (slopeMask > 0.01) {
           vec3 blendW = abs(wn);
           blendW = blendW * blendW * blendW;
           blendW /= max(blendW.x + blendW.y + blendW.z, 0.0001);
 
-          // Layered alpine granite strata + vertical joint fractures
-          float rX = terrFbm(vec2(vTerrWorldPos.z * 0.07, vTerrWorldPos.y * 0.20 + sin(vTerrWorldPos.z * 0.04) * 1.4));
-          float rZ = terrFbm(vec2(vTerrWorldPos.x * 0.07, vTerrWorldPos.y * 0.20 + sin(vTerrWorldPos.x * 0.04) * 1.4));
-          float rY = terrFbm(vTerrWorldPos.xz * 0.11);
-          rockStrataVal = rX * blendW.x + rY * blendW.y + rZ * blendW.z;
+          vec2 rUvX = vec2(vTerrWorldPos.z * 0.11, vTerrWorldPos.y * 0.14);
+          vec2 rUvZ = vec2(vTerrWorldPos.x * 0.11, vTerrWorldPos.y * 0.14);
+          vec2 rUvY = vTerrWorldPos.xz * 0.12;
 
-          float fineRock = terrNoise(vTerrWorldPos.xz * 0.95 + vec2(vTerrWorldPos.y * 1.3));
-          float crevice = smoothstep(0.26, 0.62, terrNoise(vTerrWorldPos.xy * 0.42 + vTerrWorldPos.zy * 0.42));
-          vec3 darkGranite = vec3(0.19, 0.20, 0.22);
-          vec3 warmLimestone = vec3(0.56, 0.54, 0.50);
-          vec3 granite = mix(darkGranite, warmLimestone, rockStrataVal) * (0.70 + 0.22 * crevice + 0.14 * fineRock);
-          // Subtle alpine moss clinging to gentler rock ledges below treeline
-          float mossBand = smoothstep(0.55, 0.80, wn.y) * (1.0 - smoothstep(1750.0, 2250.0, absEle)) * smoothstep(0.45, 0.75, macroTurf);
-          granite = mix(granite, vec3(0.24, 0.34, 0.18), mossBand * 0.38);
-          diffuseColor.rgb = mix(diffuseColor.rgb, granite, slopeMask * 0.86);
+          vec3 rkCol =
+            texture2D(uRockAlbedo, rUvX).rgb * blendW.x +
+            texture2D(uRockAlbedo, rUvY).rgb * blendW.y +
+            texture2D(uRockAlbedo, rUvZ).rgb * blendW.z;
+          vec4 rkNrm =
+            texture2D(uRockNormal, rUvX) * blendW.x +
+            texture2D(uRockNormal, rUvY) * blendW.y +
+            texture2D(uRockNormal, rUvZ) * blendW.z;
+          triRockNrm = normalize(rkNrm.rgb * 2.0 - 1.0);
+          rockStrataVal = rkNrm.a;
+
+          // Macro geological strata variation so cliffs never repeat across 500m mountainsides
+          float macroRock = 0.76 + 0.44 * terrFbm(vec2((pXZ.x + pXZ.y) * 0.018, vTerrWorldPos.y * 0.055));
+          vec3 granite = rkCol * macroRock;
+
+          // Alpine moss & grass clinging to gentler ledges below treeline
+          float mossBand = smoothstep(0.56, 0.82, wn.y) * (1.0 - smoothstep(1750.0, 2250.0, absEle)) * smoothstep(0.42, 0.72, macroTurf);
+          granite = mix(granite, vec3(0.20, 0.30, 0.15), mossBand * 0.42);
+          // Height-blended transition between meadow/scree and exposed fractured rock
+          float hSlope = clamp(slopeMask * 1.15 + (rockStrataVal - pbrHeight) * 0.22 * slopeMask, 0.0, 1.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, granite, hSlope * 0.92);
         }
 
         // 3. Dynamic alpine snowline (settles on ledges, leaves vertical cliffs exposed rock)
-        float snowNoise = (terrFbm(vTerrWorldPos.xz * 0.015) - 0.5) * 180.0;
+        float snowNoise = (terrFbm(pXZ * 0.015) - 0.5) * 180.0;
         float snowAltMask = smoothstep(uSnowlineM - 140.0, uSnowlineM + 120.0, absEle + snowNoise);
         float snowLedge = smoothstep(0.58, 0.82, wn.y);
         float snowMask = snowAltMask * snowLedge;
-        float snowSparkle = step(0.93, terrNoise(vTerrWorldPos.xz * 6.5 + vTerrWorldPos.y * 2.0)) * ultraNear;
+        float snowSparkle = step(0.93, terrNoise(pXZ * 6.5 + vTerrWorldPos.y * 2.0)) * ultraNear;
         vec3 alpineSnow = vec3(0.92, 0.95, 0.99) * (0.93 + 0.07 * fineBlade) + vec3(0.35, 0.38, 0.42) * snowSparkle * uCloudDaylight;
         diffuseColor.rgb = mix(diffuseColor.rgb, alpineSnow, snowMask * 0.92);
 
         // 4. Wet ground darkening in rain
-        diffuseColor.rgb *= mix(1.0, 0.72, uWetness * (1.0 - snowMask));
+        diffuseColor.rgb *= mix(1.0, 0.70, uWetness * (1.0 - snowMask));
 
         // 5. Sweeping volumetric cloud shadows projected from alpine cumulus layer onto mountainsides
         if (uCloudDaylight > 0.1 && uCloudCover > 0.08 && uCloudSunDir.y > 0.08) {
           float cloudAlt = max(600.0, 2900.0 - absEle);
-          vec2 projXZ = vTerrWorldPos.xz + (uCloudSunDir.xz / max(0.22, uCloudSunDir.y)) * cloudAlt;
+          vec2 projXZ = pXZ + (uCloudSunDir.xz / max(0.22, uCloudSunDir.y)) * cloudAlt;
           vec2 cUv = projXZ * 0.00042 + vec2(uCloudTime * 0.008, uCloudTime * 0.004);
           float cDens = terrFbm(cUv);
           float cThresh = 1.0 - clamp(0.18 + uCloudCover * 0.72, 0.12, 0.92);
@@ -203,42 +277,29 @@ function applyAlpineTerrainShader(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         {
-          // Phase P2: Analytical PBR detail normal splatting (grass turf + craggy granite strata + snow ripples)
-          float nFade = (1.0 - smoothstep(25.0, 320.0, camDist)) * ${isNear ? '1.0' : '0.25'};
+          // Multi-biome PBR Normal Mapping (meadow grass turf + forest floor + fractured granite cliff)
+          float nFade = (1.0 - smoothstep(22.0, 280.0, camDist)) * ${isNear ? '1.0' : '0.25'};
           if (nFade > 0.01) {
-            vec2 pXZ = vTerrWorldPos.xz;
-            float eps = 0.22;
-            // Meadow turf & soil micro-relief
-            float gC = terrNoise(pXZ * 1.15) * 0.6 + terrNoise(pXZ * 3.4) * 0.4;
-            float gX = terrNoise((pXZ + vec2(eps, 0.0)) * 1.15) * 0.6 + terrNoise((pXZ + vec2(eps, 0.0)) * 3.4) * 0.4;
-            float gZ = terrNoise((pXZ + vec2(0.0, eps)) * 1.15) * 0.6 + terrNoise((pXZ + vec2(0.0, eps)) * 3.4) * 0.4;
-            vec3 turfGrad = vec3((gC - gX) / eps, 0.0, (gC - gZ) / eps) * (0.28 * (1.0 - snowMask * 0.7));
-
-            // Steep alpine granite rock cliff strata & fracture normal relief
-            float rEps = 0.35;
-            float rkC = terrFbm(vec2((pXZ.x + pXZ.y) * 0.18, vTerrWorldPos.y * 0.42));
-            float rkX = terrFbm(vec2((pXZ.x + rEps + pXZ.y) * 0.18, vTerrWorldPos.y * 0.42));
-            float rkY = terrFbm(vec2((pXZ.x + pXZ.y) * 0.18, (vTerrWorldPos.y + rEps) * 0.42));
-            float rkZ = terrFbm(vec2((pXZ.x + pXZ.y + rEps) * 0.18, vTerrWorldPos.y * 0.42));
-            vec3 rockGrad = vec3((rkC - rkX) / rEps, (rkC - rkY) / rEps * 1.35, (rkC - rkZ) / rEps) * (1.35 * slopeMask);
-
-            vec3 worldPerturbed = normalize(wn + (turfGrad * (1.0 - slopeMask * 0.6) + rockGrad) * nFade);
+            vec3 detailN = mix(pbrBiomeNorm, triRockNrm, slopeMask * 0.9);
+            float nStrength = mix(0.62, 1.15, slopeMask) * (1.0 - snowMask * 0.75) * nFade;
+            vec3 worldPerturbed = normalize(wn + vec3(detailN.x, detailN.y * 0.35 * slopeMask, detailN.y) * nStrength);
             vec3 viewPerturbed = normalize((viewMatrix * vec4(worldPerturbed, 0.0)).xyz + vec3(0.0, 0.0, 1e-5));
-            normal = normalize(mix(normal, viewPerturbed, nFade * 0.88));
+            normal = normalize(mix(normal, viewPerturbed, nFade * 0.90));
           }
         }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        float rockRough = mix(0.88, 0.64, rockStrataVal);
-        roughnessFactor = mix(0.92, rockRough, slopeMask * 0.85);
-        roughnessFactor = mix(roughnessFactor, 0.68 - snowSparkle * 0.42, snowMask);
-        roughnessFactor = mix(roughnessFactor, 0.34, uWetness * (1.0 - snowMask) * 0.68);`,
+        float groundRough = mix(0.94, 0.78, pbrHeight) * mix(1.0, 0.92, forestFloorW);
+        float rockRough = mix(0.88, 0.62, rockStrataVal);
+        roughnessFactor = mix(groundRough, rockRough, slopeMask * 0.88);
+        roughnessFactor = mix(roughnessFactor, 0.66 - snowSparkle * 0.42, snowMask);
+        roughnessFactor = mix(roughnessFactor, 0.30, uWetness * (1.0 - snowMask) * 0.72);`,
       );
     injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}-p2`;
+  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}-opt1-pbr`;
 }
 
 /**
@@ -251,15 +312,8 @@ export class TerrainSystem {
   private readonly loadedTiles = new Map<string, LoadedTerrainTile>();
   private readonly pendingKeys = new Set<string>();
   private readonly failedKeys = new Set<string>();
-  private readonly uniforms: TerrainShaderUniforms = {
-    uOriginElevationM: { value: 1500 },
-    uSnowlineM: { value: 2650 },
-    uWetness: { value: 0 },
-    uCloudTime: { value: 0 },
-    uCloudCover: { value: 0.25 },
-    uCloudSunDir: { value: new THREE.Vector3(0.5, 0.7, -0.4).normalize() },
-    uCloudDaylight: { value: 1.0 },
-  };
+  private readonly pbrSuite: SwissTerrainPbrSuite;
+  private readonly uniforms: TerrainShaderUniforms;
 
   private tileUrlTemplate: string | null = null;
   private tileVersion = '1.43646.0';
@@ -274,6 +328,22 @@ export class TerrainSystem {
 
   constructor() {
     this.group.name = 'SwisstopoTerrainGroup';
+    this.pbrSuite = createSwissTerrainPbrSuite(256);
+    this.uniforms = {
+      uOriginElevationM: { value: 1500 },
+      uSnowlineM: { value: 2650 },
+      uWetness: { value: 0 },
+      uCloudTime: { value: 0 },
+      uCloudCover: { value: 0.25 },
+      uCloudSunDir: { value: new THREE.Vector3(0.5, 0.7, -0.4).normalize() },
+      uCloudDaylight: { value: 1.0 },
+      uMeadowAlbedo: { value: this.pbrSuite.meadowAlbedo },
+      uMeadowNormal: { value: this.pbrSuite.meadowNormal },
+      uForestAlbedo: { value: this.pbrSuite.forestAlbedo },
+      uForestNormal: { value: this.pbrSuite.forestNormal },
+      uRockAlbedo: { value: this.pbrSuite.rockAlbedo },
+      uRockNormal: { value: this.pbrSuite.rockNormal },
+    };
   }
 
   /** Monotonic counter bumped whenever a core/near terrain height tile loads or unloads */
@@ -390,6 +460,7 @@ export class TerrainSystem {
   public dispose(): void {
     this.disposed = true;
     this.clear();
+    this.pbrSuite.dispose();
   }
 
   private async ensureLayerInitialized(): Promise<void> {

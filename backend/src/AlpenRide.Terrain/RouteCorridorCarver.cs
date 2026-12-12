@@ -207,22 +207,25 @@ public sealed class RouteCorridorCarver
 
         for (int pass = 0; pass < maxSubdivPasses; pass++)
         {
+            // Keep dense mountain switchback tiles (e.g., Gotthard Tremola) fast (<150ms, <1.5MB)
+            if (curIndices.Length / 3 > 42000) break;
+
             var edgeMidCache = new Dictionary<ulong, uint>();
             double minEdgeSq = pass switch
             {
-                0 => 9.0 * 9.0,
-                1 => 5.0 * 5.0,
-                2 => 2.8 * 2.8,
-                3 => 1.8 * 1.8,
-                _ => 1.2 * 1.2,
+                0 => 11.0 * 11.0,
+                1 => 6.5 * 6.5,
+                2 => 4.0 * 4.0,
+                3 => 2.6 * 2.6,
+                _ => 2.2 * 2.2,
             };
             double checkDist = pass switch
             {
-                0 => 28.0,
-                1 => 18.0,
-                2 => 12.0,
-                3 => 7.5,
-                _ => 5.5,
+                0 => 26.0,
+                1 => 17.0,
+                2 => 11.5,
+                3 => 7.2,
+                _ => 5.2,
             };
 
             static ulong EdgeKey(uint i0, uint i1)

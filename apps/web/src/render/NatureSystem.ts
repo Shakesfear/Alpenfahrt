@@ -8,6 +8,14 @@ import {
   injectAerialPerspective,
   SHARED_AERIAL_UNIFORMS,
 } from './aerialPerspective.js';
+import {
+  createBotanicalBeechCrownGeometry,
+  createBotanicalBeechTrunkGeometry,
+  createBotanicalSpruceCrownGeometry,
+  createBotanicalSpruceTrunkGeometry,
+  createBotanicalTreeTextures,
+  createDenseForestGroveGeometry,
+} from './botanicalTrees.js';
 
 interface TreePlacement {
   x: number;
@@ -130,368 +138,76 @@ function applyWindSwayShader(
 }
 
 /**
- * Generates an alpha-tested high-detail Norway Spruce / Alpine Larch bough needle cluster texture.
- */
-function createSpruceBoughTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-
-  const cx = size / 2;
-
-  // Woody central branch & sub-twigs
-  ctx.strokeStyle = '#3d2a1b';
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.moveTo(cx, size - 8);
-  ctx.lineTo(cx, 18);
-  ctx.stroke();
-
-  // Draw dense feathery pine needle fans radiating upward/outward
-  for (let i = 0; i < 420; i++) {
-    const t = i / 420; // 0 = base, 1 = tip
-    const y = size - 16 - t * (size - 32);
-    const maxSpread = (1 - t * 0.72) * (size * 0.44) + 10;
-    const side = i % 2 === 0 ? 1 : -1;
-    const rnd = hash(i * 17.3);
-    const len = maxSpread * (0.45 + rnd * 0.65);
-    const angle = side * (0.45 + hash(i * 31.1) * 0.75);
-
-    const ex = cx + Math.sin(angle) * len;
-    const ey = y - Math.cos(angle) * len * 0.45 + Math.abs(len) * 0.18;
-
-    // Needle cluster color variation (deep shadow inner -> sunlit bright needle tips)
-    const bright = Math.round(rnd * 38 + t * 24);
-    ctx.strokeStyle = `rgb(${26 + Math.round(bright * 0.55)}, ${56 + bright}, ${30 + Math.round(bright * 0.45)})`;
-    ctx.lineWidth = 2.4 + (1 - t) * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(cx + side * 2, y);
-    ctx.lineTo(ex, ey);
-    ctx.stroke();
-
-    // Fine feathery sub-needles off each twig
-    const subCount = 5;
-    for (let s = 1; s <= subCount; s++) {
-      const f = s / subCount;
-      const sx = cx + (ex - cx) * f;
-      const sy = y + (ey - y) * f;
-      const nLen = 9 + hash(i * 7 + s * 13) * 10;
-      const nAng = angle + (s % 2 === 0 ? 0.55 : -0.55);
-      ctx.strokeStyle = `rgb(${32 + Math.round(bright * 0.65)}, ${68 + bright}, ${35 + Math.round(bright * 0.5)})`;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(sx + Math.sin(nAng) * nLen, sy - Math.cos(nAng) * nLen * 0.6);
-      ctx.stroke();
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/**
- * Generates an alpha-tested Swiss alpine meadow grass & wildflower tuft texture.
- */
-function createAlpineGrassTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-
-  // Curved grass blades rising from base
-  for (let i = 0; i < 95; i++) {
-    const bx = 14 + hash(i * 13.3) * (size - 28);
-    const h = 75 + hash(i * 23.7) * 155;
-    const lean = (hash(i * 37.9) - 0.5) * 68;
-    const v = hash(i * 59.1);
-
-    const grad = ctx.createLinearGradient(bx, size, bx + lean, size - h);
-    grad.addColorStop(0, `rgb(${44 + Math.round(v * 18)}, ${72 + Math.round(v * 20)}, ${28})`);
-    grad.addColorStop(0.65, `rgb(${78 + Math.round(v * 32)}, ${120 + Math.round(v * 35)}, ${42})`);
-    grad.addColorStop(1, `rgb(${128 + Math.round(v * 36)}, ${154 + Math.round(v * 30)}, ${62})`);
-
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = 3.5 + hash(i * 7.1) * 2.8;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(bx, size);
-    ctx.quadraticCurveTo(bx + lean * 0.35, size - h * 0.55, bx + lean, size - h);
-    ctx.stroke();
-  }
-
-  // Subtle Swiss alpine meadow wildflowers (buttercup yellow, white daisy, alpine gentian blue)
-  const flowerColors = ['#facc15', '#ffffff', '#fde047', '#3b82f6'];
-  for (let f = 0; f < 14; f++) {
-    const fx = 24 + hash(f * 83.1) * (size - 48);
-    const fy = 40 + hash(f * 41.7) * 115;
-    ctx.fillStyle = flowerColors[f % flowerColors.length]!;
-    ctx.beginPath();
-    ctx.arc(fx, fy, 4.2 + hash(f * 19.3) * 3.0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/**
- * Lightweight 3D opaque multi-tree hillside conifer cluster geometry (zero alpha-card
- * transparent quad borders, so GTAO never casts dark rectangular boxes over distant mountains!).
- */
-function createForestImpostorGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  let cursor = 0;
-
-  // 3 staggered low-poly 5-sided spruce spires merged into 1 ultra-fast hillside forest cluster
-  const spires = [
-    { ox: 0.0, oz: 0.0, h: 15.5, r: 4.1 },
-    { ox: -3.6, oz: 2.1, h: 12.2, r: 3.3 },
-    { ox: 3.4, oz: -1.9, h: 13.0, r: 3.5 },
-  ];
-
-  const sides = 5;
-  for (let si = 0; si < spires.length; si++) {
-    const sp = spires[si]!;
-    // 2 stacked overlapping tiers per spire for an authentic jagged alpine silhouette
-    const tiers = [
-      { yBase: 0.5, yTop: sp.h * 0.68, rBase: sp.r },
-      { yBase: sp.h * 0.38, yTop: sp.h, rBase: sp.r * 0.68 },
-    ];
-    for (let ti = 0; ti < tiers.length; ti++) {
-      const t = tiers[ti]!;
-      const apexIdx = cursor;
-      positions.push(sp.ox, t.yTop, sp.oz);
-      normals.push(0, 1, 0);
-      uvs.push(0.5, 1);
-      cursor++;
-
-      const ringStart = cursor;
-      const rotOff = si * 1.1 + ti * 0.62;
-      for (let k = 0; k < sides; k++) {
-        const ang = rotOff + (k / sides) * Math.PI * 2;
-        const rJit = t.rBase * (0.86 + hash(si * 31 + ti * 13 + k * 7) * 0.28);
-        const cx = Math.cos(ang);
-        const cz = Math.sin(ang);
-        positions.push(sp.ox + cx * rJit, t.yBase, sp.oz + cz * rJit);
-        normals.push(cx * 0.55, 0.78, cz * 0.55);
-        uvs.push(k / sides, 0);
-        cursor++;
-      }
-      for (let k = 0; k < sides; k++) {
-        const next = (k + 1) % sides;
-        indices.push(apexIdx, ringStart + next, ringStart + k);
-      }
-    }
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setIndex(indices);
-  return geom;
-}
-
-/**
- * Builds a multi-tiered feathered conifer canopy geometry composed of 6 drooping radiating
- * bough whorls (36 textured bough cards merged into ONE BufferGeometry for single-call instancing!).
- */
-function createFeatheredSpruceCrownGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  let cursor = 0;
-
-  // 11 closely-overlapping, vertically-jittered Norway spruce bough whorls (zero pagoda gaps!)
-  const tiers = [
-    { y: 1.5, radius: 3.15, count: 8, droop: -0.34, width: 2.55 },
-    { y: 2.45, radius: 2.95, count: 8, droop: -0.31, width: 2.45 },
-    { y: 3.4, radius: 2.7, count: 7, droop: -0.28, width: 2.3 },
-    { y: 4.35, radius: 2.45, count: 7, droop: -0.25, width: 2.15 },
-    { y: 5.3, radius: 2.2, count: 7, droop: -0.21, width: 1.95 },
-    { y: 6.25, radius: 1.92, count: 6, droop: -0.17, width: 1.78 },
-    { y: 7.2, radius: 1.64, count: 6, droop: -0.12, width: 1.58 },
-    { y: 8.1, radius: 1.36, count: 6, droop: -0.07, width: 1.38 },
-    { y: 9.0, radius: 1.08, count: 5, droop: -0.02, width: 1.18 },
-    { y: 9.85, radius: 0.8, count: 5, droop: 0.05, width: 0.96 },
-    { y: 10.65, radius: 0.55, count: 4, droop: 0.14, width: 0.78 },
-  ];
-
-  const v0 = new THREE.Vector3();
-  const v1 = new THREE.Vector3();
-  const v2 = new THREE.Vector3();
-  const v3 = new THREE.Vector3();
-
-  for (let ti = 0; ti < tiers.length; ti++) {
-    const tier = tiers[ti]!;
-    const angleOffset = ti * 0.71;
-
-    for (let bi = 0; bi < tier.count; bi++) {
-      const azim = angleOffset + (bi / tier.count) * Math.PI * 2 + (hash(ti * 13 + bi * 7) - 0.5) * 0.34;
-      const yJitter = (hash(ti * 37 + bi * 19) - 0.5) * 0.42;
-      const cosA = Math.cos(azim);
-      const sinA = Math.sin(azim);
-      // Tangent perpendicular to radial direction
-      const tx = -sinA;
-      const tz = cosA;
-
-      const hw = tier.width * 0.5;
-      const tipX = cosA * tier.radius;
-      const tipZ = sinA * tier.radius;
-      const tipY = tier.y + yJitter + tier.droop * tier.radius;
-      const innerY = tier.y + yJitter + 0.62;
-
-      // Quad from inner trunk attachment out to drooping bough tip
-      v0.set(cosA * 0.12 - tx * hw * 0.55, innerY, sinA * 0.12 - tz * hw * 0.55);
-      v1.set(cosA * 0.12 + tx * hw * 0.55, innerY, sinA * 0.12 + tz * hw * 0.55);
-      v2.set(tipX - tx * hw, tipY, tipZ - tz * hw);
-      v3.set(tipX + tx * hw, tipY, tipZ + tz * hw);
-
-      positions.push(
-        v0.x, v0.y, v0.z,
-        v1.x, v1.y, v1.z,
-        v2.x, v2.y, v2.z,
-        v3.x, v3.y, v3.z,
-      );
-
-      // Soft outward-upward spherical normal so conifer shading looks lush and volumetric
-      const nx = cosA * 0.55;
-      const ny = 0.78;
-      const nz = sinA * 0.55;
-      for (let k = 0; k < 4; k++) {
-        normals.push(nx, ny, nz);
-      }
-
-      uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
-      indices.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
-      cursor += 4;
-    }
-  }
-
-  // Add crossed spire cards at the very top of the spruce
-  for (const rot of [0, Math.PI * 0.5]) {
-    const cx = Math.cos(rot) * 0.72;
-    const cz = Math.sin(rot) * 0.72;
-    positions.push(-cx, 10.2, -cz, cx, 10.2, cz, -cx * 0.5, 12.6, -cz * 0.5, cx * 0.5, 12.6, cz * 0.5);
-    for (let k = 0; k < 4; k++) normals.push(0, 1, 0);
-    uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
-    indices.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
-    cursor += 4;
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setIndex(indices);
-  return geom;
-}
-
-/**
- * Builds an organic multi-lobe 3D broadleaf tree canopy (beech/oak/birch) composed of
- * jittered overlapping crown lobes (zero flat transparent quads -> zero GTAO rectangle boxes!).
- */
-function createBroadleafCrownGeometry(): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  let cursor = 0;
-
-  const lobes = [
-    { cx: 0.0, cy: 5.9, cz: 0.0, rx: 2.75, ry: 2.35, rz: 2.75 },
-    { cx: 1.55, cy: 5.15, cz: 0.85, rx: 1.95, ry: 1.75, rz: 1.9 },
-    { cx: -1.5, cy: 5.25, cz: -0.75, rx: 2.05, ry: 1.8, rz: 1.95 },
-    { cx: 0.45, cy: 7.25, cz: -0.65, rx: 1.75, ry: 1.55, rz: 1.75 },
-    { cx: -0.75, cy: 6.55, cz: 1.35, rx: 1.7, ry: 1.5, rz: 1.65 },
-  ];
-
-  const baseSphere = new THREE.IcosahedronGeometry(1.0, 2);
-  const bPos = baseSphere.getAttribute('position') as THREE.BufferAttribute;
-  const bUv = baseSphere.getAttribute('uv') as THREE.BufferAttribute;
-  const bIdx = baseSphere.getIndex();
-
-  for (let li = 0; li < lobes.length; li++) {
-    const l = lobes[li]!;
-    for (let i = 0; i < bPos.count; i++) {
-      const vx = bPos.getX(i);
-      const vy = bPos.getY(i);
-      const vz = bPos.getZ(i);
-      // Organic leafy silhouette displacement
-      const bump = 0.82 + hash(vx * 17.3 + vy * 31.7 + vz * 43.1 + li * 7.9) * 0.34;
-      const px = l.cx + vx * l.rx * bump;
-      const py = l.cy + vy * l.ry * bump;
-      const pz = l.cz + vz * l.rz * bump;
-      positions.push(px, py, pz);
-
-      // Soft outward-upward spherical crown normal for lush volumetric lighting
-      const nx = px * 0.45;
-      const ny = (py - 4.4) * 0.65 + 0.55;
-      const nz = pz * 0.45;
-      const len = Math.hypot(nx, ny, nz) || 1;
-      normals.push(nx / len, ny / len, nz / len);
-      uvs.push(bUv ? bUv.getX(i) * 2.0 : 0, bUv ? bUv.getY(i) * 2.0 : 0);
-    }
-    if (bIdx) {
-      for (let k = 0; k < bIdx.count; k++) indices.push(cursor + bIdx.getX(k));
-    } else {
-      for (let k = 0; k < bPos.count; k++) indices.push(cursor + k);
-    }
-    cursor += bPos.count;
-  }
-  baseSphere.dispose();
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setIndex(indices);
-  return geom;
-}
-
-/**
- * Builds a 3-plane star grass & wildflower tuft geometry with upward-pointing normals
- * so meadow grass blends smoothly with terrain sunlight.
+ * Builds a genuine 3D curved, tapered Swiss alpine grass clump (14 bent 3D blades with
+ * rich base-to-sunlit-tip vertex colors and zero alpha-card borders -> 100% GTAO-safe!).
  */
 function createGrassTuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
-  const uvs: number[] = [];
+  const colors: number[] = [];
   const indices: number[] = [];
   let cursor = 0;
 
-  const w = 0.58;
-  const h = 0.30;
+  const bladeCount = 14;
+  for (let b = 0; b < bladeCount; b++) {
+    const r1 = hash(b * 17.3 + 5.1);
+    const r2 = hash(b * 31.7 + 11.3);
+    const r3 = hash(b * 53.9 + 2.7);
+    const ang = (b / bladeCount) * Math.PI * 2 + (r1 - 0.5) * 0.45;
+    const rad = Math.sqrt(r2) * 0.36;
+    const bx = Math.cos(ang) * rad;
+    const bz = Math.sin(ang) * rad;
 
-  for (let p = 0; p < 3; p++) {
-    const ang = (p / 3) * Math.PI;
-    const dx = Math.cos(ang) * w;
-    const dz = Math.sin(ang) * w;
-    positions.push(-dx, 0, -dz, dx, 0, dz, -dx, h, -dz, dx, h, dz);
-    for (let k = 0; k < 4; k++) normals.push(0, 1, 0);
-    uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
-    indices.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
-    cursor += 4;
+    const leanAng = ang + (r3 - 0.5) * 0.7;
+    const lx = Math.cos(leanAng);
+    const lz = Math.sin(leanAng);
+    const tx = -lz;
+    const tz = lx;
+
+    const h = 0.24 + r1 * 0.24;
+    const lean = 0.10 + r2 * 0.16;
+    const hw = 0.026 + r3 * 0.014;
+
+    // 5-vertex curved tapered grass blade: base L/R, mid L/R, pointed tip
+    const p0x = bx - tx * hw, p0z = bz - tz * hw;
+    const p1x = bx + tx * hw, p1z = bz + tz * hw;
+    const mx = bx + lx * lean * 0.42, mz = bz + lz * lean * 0.42, my = h * 0.55;
+    const p2x = mx - tx * hw * 0.62, p2z = mz - tz * hw * 0.62;
+    const p3x = mx + tx * hw * 0.62, p3z = mz + tz * hw * 0.62;
+    const p4x = bx + lx * lean, p4z = bz + lz * lean, p4y = h;
+
+    positions.push(
+      p0x, 0, p0z,
+      p1x, 0, p1z,
+      p2x, my, p2z,
+      p3x, my, p3z,
+      p4x, p4y, p4z,
+    );
+    // Soft upward-tilted normal so grass catches sunlight seamlessly with the meadow
+    for (let k = 0; k < 5; k++) normals.push(lx * 0.22, 0.96, lz * 0.22);
+
+    // Rich dark root -> mid emerald -> sunlit warm tip
+    const tipBoost = 0.88 + r3 * 0.24;
+    colors.push(
+      0.24, 0.36, 0.15,
+      0.24, 0.36, 0.15,
+      0.46, 0.66, 0.24,
+      0.46, 0.66, 0.24,
+      0.74 * tipBoost, 0.88 * tipBoost, 0.36 * tipBoost,
+    );
+
+    indices.push(
+      cursor, cursor + 1, cursor + 2,
+      cursor + 1, cursor + 3, cursor + 2,
+      cursor + 2, cursor + 3, cursor + 4,
+    );
+    cursor += 5;
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geom.setIndex(indices);
   return geom;
 }
@@ -719,6 +435,40 @@ export class NatureSystem {
       rights[i] = new THREE.Vector3().crossVectors(fwd, up).normalize();
     }
 
+    // Spatial hash of all route stations (local XZ, 45m cells) so distant low-poly forest groves
+    // NEVER spawn within 78m of another hairpin switchback of the same pass!
+    const routeCellSize = 45;
+    const routeCells = new Map<string, Array<{ x: number; z: number }>>();
+    for (let i = 0; i < centers.length; i++) {
+      const c = centers[i]!;
+      const cx = Math.floor(c.x / routeCellSize);
+      const cz = Math.floor(c.z / routeCellSize);
+      const k = `${cx}:${cz}`;
+      let arr = routeCells.get(k);
+      if (!arr) {
+        arr = [];
+        routeCells.set(k, arr);
+      }
+      arr.push({ x: c.x, z: c.z });
+    }
+    const isNearAnyRouteStation = (x: number, z: number, radiusM: number): boolean => {
+      const rSq = radiusM * radiusM;
+      const cx = Math.floor(x / routeCellSize);
+      const cz = Math.floor(z / routeCellSize);
+      const span = Math.ceil(radiusM / routeCellSize);
+      for (let dx = -span; dx <= span; dx++) {
+        for (let dz = -span; dz <= span; dz++) {
+          const arr = routeCells.get(`${cx + dx}:${cz + dz}`);
+          if (!arr) continue;
+          for (let j = 0; j < arr.length; j++) {
+            const pt = arr[j]!;
+            if ((x - pt.x) * (x - pt.x) + (z - pt.z) * (z - pt.z) < rSq) return true;
+          }
+        }
+      }
+      return false;
+    };
+
     // Collect instanced transforms per flora/rock category
     const spruceList: TreePlacement[] = [];
     const broadleafList: TreePlacement[] = [];
@@ -819,19 +569,20 @@ export class NatureSystem {
         }
       }
 
-      // 3. Dense Near-Field Hero Alpine Forests (7m - 95m, driven by REAL swisstopo MVT forest polygons!)
+      // 3. Dense Near-Field Hero Botanical Forests (6m - 108m, driven by REAL swisstopo MVT forest polygons!)
       if (ele < 2080 && s.structure !== 'bridge') {
-        const fallbackDensity = ele < 1650 ? 0.78 : ele < 1880 ? 0.48 : 0.20;
+        const fallbackDensity = ele < 1650 ? 0.80 : ele < 1880 ? 0.50 : 0.22;
         for (const side of [-1, 1]) {
-          const treesPerSide = useMask ? 5 : 2;
+          const treesPerSide = useMask ? 7 : 3;
           for (let t = 0; t < treesPerSide; t++) {
             const th = hash(i * 31.7 + side * 73.1 + t * 149.3);
             const th2 = hash(i * 107.3 + side * 41.9 + t * 29.7);
             const th3 = hash(i * 59.3 + side * 13.7 + t * 83.1);
 
-            const latOff = hw + 6.5 + Math.pow(th2, 1.15) * 92;
-            const tx = c.x + r.x * latOff * side;
-            const tz = c.z + r.z * latOff * side;
+            const latOff = hw + 5.8 + Math.pow(th2, 1.12) * 102;
+            const alongJit = (th3 - 0.5) * route.stationSpacingM * 0.9;
+            const tx = c.x + r.x * latOff * side + r.z * alongJit;
+            const tz = c.z + r.z * latOff * side - r.x * alongJit;
             const ty = c.y - 1.2 - th2 * 4.5;
 
             const mBits = sampleMaskLocal(tx, ty, tz);
@@ -844,45 +595,49 @@ export class NatureSystem {
                 continue;
               }
               const inRealForest = (mBits & LANDCOVER_BITS.FOREST) !== 0;
-              const openValleyTreeChance = ele < 1350 ? 0.09 : 0.03;
+              const openValleyTreeChance = ele < 1350 ? 0.08 : 0.025;
               if (!inRealForest && th > openValleyTreeChance) continue;
-              if (inRealForest && th > 0.94) continue;
+              if (inRealForest && th > 0.96) continue;
             } else if (i % 2 !== 0 || th > fallbackDensity) {
               continue;
             }
 
-            const tiltX = (th - 0.5) * 0.08;
-            const tiltZ = (th3 - 0.5) * 0.08;
-            const isBroadleaf = ele < 1380 && th3 < 0.38;
+            const tiltX = (th - 0.5) * 0.07;
+            const tiltZ = (th3 - 0.5) * 0.07;
+            const isBroadleaf = ele < 1380 && th3 < 0.36;
             if (isBroadleaf) {
-              const scale = 0.8 + th * 0.85;
-              const tint = new THREE.Color().setHSL(0.27 + (th2 - 0.5) * 0.07, 0.44, 0.21 + th3 * 0.10);
+              const scale = 0.85 + th * 0.85;
+              // Subtle botanical tint multiplier preserving the 512px beech leaf texture's natural hues
+              const tint = new THREE.Color().setHSL(0.27 + (th2 - 0.5) * 0.06, 0.24, 0.72 + th3 * 0.22);
               broadleafList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             } else {
               const isLarch = ele > 1420 && th3 > 0.72;
-              const scale = (0.72 + th * 1.18) * (ele > 1800 ? 0.68 : 1.0);
+              const scale = (0.76 + th * 1.22) * (ele > 1800 ? 0.68 : 1.0);
               const tint = isLarch
-                ? new THREE.Color().setHSL(0.21 + th2 * 0.05, 0.48, 0.50 + th3 * 0.12)
-                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.06, 0.36, 0.41 + th3 * 0.18);
+                ? new THREE.Color().setHSL(0.20 + th2 * 0.05, 0.44, 0.76 + th3 * 0.18)
+                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.05, 0.24, 0.68 + th3 * 0.24);
               spruceList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             }
           }
         }
       }
 
-      // 4. Phase P4: Hillside Forest Canopy Impostors (88m - 640m) blanketing real MVT forest slopes!
-      if (useMask && i % 2 === 0 && ele < 2040 && forestImpostorList.length < 8500) {
+      // 4. Dense Hillside Alpine Forest Groves (72m - 780m, 5 trees/grove -> up to 70,000 hillside spruces!)
+      if (useMask && i % 2 === 0 && ele < 2040 && forestImpostorList.length < 14000) {
         for (const side of [-1, 1]) {
-          for (let f = 0; f < 6; f++) {
+          for (let f = 0; f < 9; f++) {
             const fh1 = hash(i * 19.3 + side * 53.7 + f * 131.9);
             const fh2 = hash(i * 67.1 + side * 29.3 + f * 89.7);
             const fh3 = hash(i * 43.9 + side * 97.1 + f * 17.3);
 
-            const latOff = 88 + Math.pow(fh1, 1.1) * 560;
-            const alongOff = (fh2 - 0.5) * route.stationSpacingM * 2.2;
+            const latOff = 82 + Math.pow(fh1, 1.08) * 700;
+            const alongOff = (fh2 - 0.5) * route.stationSpacingM * 2.4;
             const ix = c.x + r.x * latOff * side + (r.z * alongOff);
             const iz = c.z + r.z * latOff * side - (r.x * alongOff);
             const iy = c.y;
+
+            // Never place a distant low-poly forest grove within 78m of ANY hairpin switchback on the route!
+            if (isNearAnyRouteStation(ix, iz, 78)) continue;
 
             const mBits = sampleMaskLocal(ix, iy, iz);
             if (
@@ -899,10 +654,11 @@ export class NatureSystem {
             }
 
             const scale = 0.85 + fh3 * 0.95;
+            // Rich dark-emerald Swiss Alpine spruce hillside shade (no pale mint cones!)
             const tint = new THREE.Color().setHSL(
-              0.34 + (fh2 - 0.5) * 0.06,
-              0.34 + fh3 * 0.10,
-              0.15 + fh1 * 0.09,
+              0.35 + (fh2 - 0.5) * 0.05,
+              0.36 + fh3 * 0.10,
+              0.085 + fh1 * 0.055,
             );
             forestImpostorList.push({ x: ix, y: iy, z: iz, s: scale, rot: fh2 * Math.PI, tint });
           }
@@ -921,23 +677,31 @@ export class NatureSystem {
     dummy.scale.set(0, 0, 0);
     dummy.updateMatrix();
 
-    // Emit Feathered Norway Spruce & Larch InstancedMeshes
-    if (spruceList.length > 0) {
-      const trunkGeom = new THREE.CylinderGeometry(0.14, 0.34, 8.5, 6);
-      trunkGeom.translate(0, 4.0, 0);
-      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3626, roughness: 0.95 });
-      applyAerialPerspectiveToMaterial(trunkMat, 'spruce-trunk');
+    const treeTex = createBotanicalTreeTextures();
+    this.disposables.push(treeTex);
 
-      const crownGeom = createFeatheredSpruceCrownGeometry();
-      const boughTex = createSpruceBoughTexture();
+    // Emit Botanical 3D Norway Spruce & Alpine Larch InstancedMeshes
+    if (spruceList.length > 0) {
+      const trunkGeom = createBotanicalSpruceTrunkGeometry();
+      const trunkMat = new THREE.MeshStandardMaterial({
+        map: treeTex.barkAlbedo,
+        normalMap: treeTex.barkNormal,
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        color: 0xb89e8a,
+        roughness: 0.94,
+      });
+      applyAerialPerspectiveToMaterial(trunkMat, 'spruce-trunk-pbr');
+
+      const crownGeom = createBotanicalSpruceCrownGeometry();
       const crownMat = new THREE.MeshStandardMaterial({
-        map: boughTex,
-        alphaTest: 0.38,
+        map: treeTex.spruceBoughAlbedo,
+        vertexColors: true,
+        alphaTest: 0.42,
         side: THREE.DoubleSide,
-        roughness: 0.86,
+        roughness: 0.84,
         metalness: 0.0,
       });
-      applyWindSwayShader(crownMat, this.windUniforms, 0.0022, 1.5, 0.44, 6.5);
+      applyWindSwayShader(crownMat, this.windUniforms, 0.0022, 1.5, 0.48, 7.2);
 
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, spruceList.length);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, spruceList.length);
@@ -953,29 +717,39 @@ export class NatureSystem {
       trunkInst.instanceMatrix.needsUpdate = true;
       crownInst.instanceMatrix.needsUpdate = true;
       if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+      trunkInst.castShadow = true;
+      trunkInst.receiveShadow = true;
       crownInst.castShadow = true;
       crownInst.receiveShadow = true;
 
       this.spruceTrunkInst = trunkInst;
       this.spruceCrownInst = crownInst;
-      this.disposables.push(trunkGeom, trunkMat, crownGeom, boughTex, crownMat);
+      this.disposables.push(trunkGeom, trunkMat, crownGeom, crownMat);
       this.group.add(trunkInst, crownInst);
     }
 
-    // Emit Valley Broadleaf InstancedMeshes
+    // Emit Multi-Forked Botanical Swiss Beech / Maple InstancedMeshes
     if (broadleafList.length > 0) {
-      const trunkGeom = new THREE.CylinderGeometry(0.18, 0.36, 4.6, 6);
-      trunkGeom.translate(0, 2.2, 0);
-      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4c3e, roughness: 0.94 });
-      applyAerialPerspectiveToMaterial(trunkMat, 'broadleaf-trunk');
+      const trunkGeom = createBotanicalBeechTrunkGeometry();
+      const trunkMat = new THREE.MeshStandardMaterial({
+        map: treeTex.barkAlbedo,
+        normalMap: treeTex.barkNormal,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        color: 0xc2b9ae, // Authentic silver-grey European beech bark
+        roughness: 0.92,
+      });
+      applyAerialPerspectiveToMaterial(trunkMat, 'beech-trunk-pbr');
 
-      const crownGeom = createBroadleafCrownGeometry();
+      const crownGeom = createBotanicalBeechCrownGeometry();
       const crownMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.86,
+        map: treeTex.beechSprayAlbedo,
+        vertexColors: true,
+        alphaTest: 0.44,
+        side: THREE.DoubleSide,
+        roughness: 0.82,
         metalness: 0.0,
       });
-      applyWindSwayShader(crownMat, this.windUniforms, 0.0028, 2.0, 0.52, 5.2);
+      applyWindSwayShader(crownMat, this.windUniforms, 0.0028, 2.2, 0.56, 5.8);
 
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, broadleafList.length);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, broadleafList.length);
@@ -991,6 +765,8 @@ export class NatureSystem {
       trunkInst.instanceMatrix.needsUpdate = true;
       crownInst.instanceMatrix.needsUpdate = true;
       if (crownInst.instanceColor) crownInst.instanceColor.needsUpdate = true;
+      trunkInst.castShadow = true;
+      trunkInst.receiveShadow = true;
       crownInst.castShadow = true;
       crownInst.receiveShadow = true;
 
@@ -1000,17 +776,16 @@ export class NatureSystem {
       this.group.add(trunkInst, crownInst);
     }
 
-    // Emit Dense Roadside Alpine Grass & Wildflower InstancedMesh (1 draw call!)
+    // Emit Genuine 3D Tapered Roadside Alpine Grass Clumps (zero alpha cards -> zero GTAO boxes!)
     if (grassList.length > 0) {
       const grassGeom = createGrassTuftGeometry();
-      const grassTex = createAlpineGrassTexture();
       const grassMat = new THREE.MeshStandardMaterial({
-        map: grassTex,
-        alphaTest: 0.35,
+        vertexColors: true,
         side: THREE.DoubleSide,
-        roughness: 0.88,
+        roughness: 0.86,
+        metalness: 0.0,
       });
-      applyWindSwayShader(grassMat, this.windUniforms, 0.14, 0.08, 0.62, 0.28);
+      applyWindSwayShader(grassMat, this.windUniforms, 0.16, 0.05, 0.62, 0.34);
 
       const grassInst = new THREE.InstancedMesh(grassGeom, grassMat, grassList.length);
       grassInst.frustumCulled = false;
@@ -1024,19 +799,20 @@ export class NatureSystem {
       grassInst.receiveShadow = true;
 
       this.grassInst = grassInst;
-      this.disposables.push(grassGeom, grassTex, grassMat);
+      this.disposables.push(grassGeom, grassMat);
       this.group.add(grassInst);
     }
 
-    // Emit Distant Hillside Forest Canopy Impostors (1 single opaque 3D InstancedMesh draw call!)
+    // Emit Dense 5-Tree Hillside Forest Groves (1 single opaque 3D InstancedMesh draw call!)
     if (forestImpostorList.length > 0) {
-      const impGeom = createForestImpostorGeometry();
+      const impGeom = createDenseForestGroveGeometry();
       const impMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        roughness: 0.92,
+        vertexColors: true,
+        roughness: 0.90,
         metalness: 0.0,
       });
-      applyWindSwayShader(impMat, this.windUniforms, 0.0008, 2.0, 0.24, 9.0);
+      applyWindSwayShader(impMat, this.windUniforms, 0.0008, 2.0, 0.28, 10.0);
 
       const impInst = new THREE.InstancedMesh(impGeom, impMat, forestImpostorList.length);
       impInst.frustumCulled = false;

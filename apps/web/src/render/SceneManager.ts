@@ -18,6 +18,7 @@ import {
 import { AudioEngine } from '../audio/AudioEngine.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
+import { GroundClutterSystem } from './GroundClutterSystem.js';
 import { NatureSystem } from './NatureSystem.js';
 import {
   GRAPHICS_QUALITY_PRESETS,
@@ -64,6 +65,7 @@ export class SceneManager {
   private readonly landcoverMask: SwissLandcoverMask;
   private readonly water: WaterSystem;
   private readonly nature: NatureSystem;
+  private readonly groundClutter: GroundClutterSystem;
   private readonly audio: AudioEngine;
   private readonly physics: CyclingPhysicsEngine;
   private readonly ble: BleDeviceManager;
@@ -136,6 +138,7 @@ export class SceneManager {
     this.landcoverMask = new SwissLandcoverMask();
     this.water = new WaterSystem();
     this.nature = new NatureSystem();
+    this.groundClutter = new GroundClutterSystem();
     this.audio = new AudioEngine();
     this.scene.add(
       this.terrain.group,
@@ -145,6 +148,7 @@ export class SceneManager {
       this.swissBuildings3d.group,
       this.water.group,
       this.nature.group,
+      this.groundClutter.group,
     );
 
     this.physics = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
@@ -168,6 +172,7 @@ export class SceneManager {
     this.swissBuildings3d.clear();
     this.water.clear();
     this.nature.buildForRoute(route, this.origin);
+    this.groundClutter.setRoute(route);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
@@ -339,6 +344,7 @@ export class SceneManager {
         this.swissBuildings3d.syncOrigin(this.origin);
         this.water.shiftOrigin(shift);
         this.nature.shiftOrigin(shift);
+        this.groundClutter.shiftOrigin();
         this.cameraRig.resetSmoothing();
       }
 
@@ -369,6 +375,18 @@ export class SceneManager {
       this.nature.snapToTerrain(this.terrain);
       this.roadNetwork.snapToTerrain(this.terrain);
       this.water.snapToTerrain(this.terrain);
+      const riderStIdx = Math.max(
+        0,
+        Math.min(this.route.stations.length - 1, Math.floor(dist / Math.max(1, this.route.stationSpacingM))),
+      );
+      this.groundClutter.updateAroundRider(
+        st.east,
+        st.north,
+        riderStIdx,
+        this.origin,
+        this.terrain,
+        this.landcoverMask,
+      );
       const cu = this.sky.cloudShadowUniforms;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,
@@ -426,6 +444,7 @@ export class SceneManager {
       );
       this.water.update(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
+      this.groundClutter.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       this.audio.update({
         speedMs: this.paused ? 0 : tel.speedMs,
         headwindMs: tel.headwindMs,
@@ -468,6 +487,7 @@ export class SceneManager {
     this.landcoverMask.clear();
     this.water.dispose();
     this.nature.dispose();
+    this.groundClutter.dispose();
     this.audio.dispose();
     this.sky.dispose();
     this.renderer.dispose();
