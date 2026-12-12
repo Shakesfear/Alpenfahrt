@@ -11,7 +11,6 @@ import {
 } from './buildingFoundation.js';
 import { injectAerialPerspective } from './aerialPerspective.js';
 
-const DEG2RAD = Math.PI / 180;
 // swisstopo 3D Tiles (`swissBUILDINGS3D`) store orthometric LN02 heights (m ü. M.) directly on WGS84
 const SWISS_GEOID_OFFSET_M = 0.0;
 
@@ -30,42 +29,53 @@ export interface SwissBuildingsStatus {
 /**
  * Computes the exact orthonormal 4x4 transformation matrix mapping WGS84 ECEF coordinates
  * (used by swisstopo 3D Tiles `swissBUILDINGS3D`) into our right-handed Y-up FloatingOrigin
- * local ENU frame (+X = East, +Y = Up, -Z = North / +Z = South).
+ * Swiss LV95 local frame (+X = LV95 East, +Y = Up, -Z = LV95 North / +Z = LV95 South).
+ *
+ * Uses the exact local LV95 grid tangent vectors in ECEF so Swiss Oblique Mercator meridian
+ * convergence (0.6° in Aargau up to 1.8° in Graubünden) is matched exactly, preventing
+ * 20–100 m horizontal building drift into roads kilometers away from the route origin.
  */
 export function computeEcefToLocalMatrix(originLV95: LV95Coordinate): THREE.Matrix4 {
-  const wgs = lv95ToWGS84(originLV95);
-  const phi = wgs.lat * DEG2RAD;
-  const lam = wgs.lon * DEG2RAD;
-  const ecefOrigin = geodeticToEcef(wgs.lat, wgs.lon, originLV95.elevation + SWISS_GEOID_OFFSET_M);
+  const stepM = 100.0;
+  const ele = originLV95.elevation + SWISS_GEOID_OFFSET_M;
 
-  const sinP = Math.sin(phi);
-  const cosP = Math.cos(phi);
-  const sinL = Math.sin(lam);
-  const cosL = Math.cos(lam);
+  const wgsO = lv95ToWGS84(originLV95);
+  const wgsE = lv95ToWGS84({
+    east: originLV95.east + stepM,
+    north: originLV95.north,
+    elevation: originLV95.elevation,
+  });
+  const wgsN = lv95ToWGS84({
+    east: originLV95.east,
+    north: originLV95.north + stepM,
+    elevation: originLV95.elevation,
+  });
 
-  // Local ENU (+X=East, +Y=Up, +Z=South=-North) basis rows in ECEF:
-  const ex = -sinL,
-    ey = cosL,
-    ez = 0;
-  const ux = cosP * cosL,
-    uy = cosP * sinL,
-    uz = sinP;
-  const sx = sinP * cosL,
-    sy = sinP * sinL,
-    sz = -cosP;
+  const ecefO = geodeticToEcef(wgsO.lat, wgsO.lon, ele);
+  const ecefE = geodeticToEcef(wgsE.lat, wgsE.lon, ele);
+  const ecefN = geodeticToEcef(wgsN.lat, wgsN.lon, ele);
 
-  // Rotation matrix R (rows = e, u, s) applied to (P - O)
+  // Exact LV95 Grid East (+X), Up (+Y = East × North), and Grid South (+Z = East × Up = -North)
+  const eastAxis = new THREE.Vector3(
+    ecefE.x - ecefO.x,
+    ecefE.y - ecefO.y,
+    ecefE.z - ecefO.z,
+  ).normalize();
+  const northRaw = new THREE.Vector3(
+    ecefN.x - ecefO.x,
+    ecefN.y - ecefO.y,
+    ecefN.z - ecefO.z,
+  );
+  const upAxis = new THREE.Vector3().crossVectors(eastAxis, northRaw).normalize();
+  const southAxis = new THREE.Vector3().crossVectors(eastAxis, upAxis).normalize();
+
   const rot = new THREE.Matrix4().set(
-    ex, ey, ez, 0,
-    ux, uy, uz, 0,
-    sx, sy, sz, 0,
+    eastAxis.x, eastAxis.y, eastAxis.z, 0,
+    upAxis.x, upAxis.y, upAxis.z, 0,
+    southAxis.x, southAxis.y, southAxis.z, 0,
     0, 0, 0, 1,
   );
-  const trans = new THREE.Matrix4().makeTranslation(
-    -ecefOrigin.x,
-    -ecefOrigin.y,
-    -ecefOrigin.z,
-  );
+  const trans = new THREE.Matrix4().makeTranslation(-ecefO.x, -ecefO.y, -ecefO.z);
   return rot.multiply(trans);
 }
 

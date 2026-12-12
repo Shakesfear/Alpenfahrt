@@ -157,7 +157,8 @@ export class SceneManager {
       deduplicateSharedRoadStations(route.stations);
     }
     this.route = route;
-    this.origin = new FloatingOrigin(route.originLV95, 4000);
+    // Keep rider within 1.2 km of FloatingOrigin so Earth curvature (<0.11m) & LV95/ECEF alignment stay sub-decimeter
+    this.origin = new FloatingOrigin(route.originLV95, 1200);
     this.physics.reset(0, 2.5);
     this.terrain.clear();
     this.terrain.setRoute(route);
