@@ -3,6 +3,7 @@ import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
+import { injectAerialPerspective } from './aerialPerspective.js';
 
 interface TreePlacement {
   x: number;
@@ -72,8 +73,9 @@ function applyWindSwayShader(
         transformed.x += uWindDir.x * gust * amp;
         transformed.z += uWindDir.y * gust * amp;`,
       );
+    injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-wind-sway-${swayScale.toFixed(4)}`;
+  material.customProgramCacheKey = () => `swiss-wind-sway-${swayScale.toFixed(4)}-p1`;
 }
 
 /**

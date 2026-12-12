@@ -15,6 +15,8 @@ export interface QualityPresetSpec {
   maxDpr: number;
   shadowMapSize: number;
   shadowFrustumHalf: number;
+  valleyShadowMapSize: number;
+  valleyShadowFrustumHalf: number;
   usePostProcessing: boolean;
   useGtao: boolean;
   gtaoSamples: number;
@@ -30,7 +32,9 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     label: 'Low',
     maxDpr: 1.0,
     shadowMapSize: 1024,
-    shadowFrustumHalf: 90,
+    shadowFrustumHalf: 58,
+    valleyShadowMapSize: 0,
+    valleyShadowFrustumHalf: 0,
     usePostProcessing: false,
     useGtao: false,
     gtaoSamples: 0,
@@ -44,11 +48,13 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     label: 'Med',
     maxDpr: 1.5,
     shadowMapSize: 2048,
-    shadowFrustumHalf: 130,
+    shadowFrustumHalf: 62,
+    valleyShadowMapSize: 1024,
+    valleyShadowFrustumHalf: 620,
     usePostProcessing: true,
     useGtao: true,
     gtaoSamples: 8,
-    gtaoBlendIntensity: 0.62,
+    gtaoBlendIntensity: 0.72,
     useBloom: true,
     useSmaa: false,
     msaaSamples: 2,
@@ -58,11 +64,13 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     label: 'High',
     maxDpr: 2.0,
     shadowMapSize: 4096,
-    shadowFrustumHalf: 170,
+    shadowFrustumHalf: 72,
+    valleyShadowMapSize: 2048,
+    valleyShadowFrustumHalf: 780,
     usePostProcessing: true,
     useGtao: true,
     gtaoSamples: 12,
-    gtaoBlendIntensity: 0.72,
+    gtaoBlendIntensity: 0.82,
     useBloom: true,
     useSmaa: true,
     msaaSamples: 4,
@@ -72,11 +80,13 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     label: 'Ultra',
     maxDpr: 2.0,
     shadowMapSize: 4096,
-    shadowFrustumHalf: 220,
+    shadowFrustumHalf: 88,
+    valleyShadowMapSize: 2048,
+    valleyShadowFrustumHalf: 960,
     usePostProcessing: true,
     useGtao: true,
     gtaoSamples: 16,
-    gtaoBlendIntensity: 0.78,
+    gtaoBlendIntensity: 0.88,
     useBloom: true,
     useSmaa: true,
     msaaSamples: 4,
@@ -88,8 +98,8 @@ const AlpineGradeShader = {
   name: 'AlpineGradeShader',
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    uSaturation: { value: 1.07 },
-    uContrast: { value: 1.04 },
+    uSaturation: { value: 1.09 },
+    uContrast: { value: 1.06 },
     uVignette: { value: 0.14 },
   },
   vertexShader: /* glsl */ `
@@ -237,12 +247,12 @@ export class PostProcessingPipeline {
       gtao.output = GTAOPass.OUTPUT.Default;
       gtao.blendIntensity = spec.gtaoBlendIntensity;
       gtao.updateGtaoMaterial({
-        radius: 1.75,
-        distanceExponent: 1.7,
-        thickness: 1.25,
+        radius: 1.35,
+        distanceExponent: 1.65,
+        thickness: 1.1,
         scale: 1.0,
         samples: spec.gtaoSamples,
-        distanceFallOff: 0.9,
+        distanceFallOff: 0.85,
       });
       gtao.updatePdMaterial({
         lumaPhi: 8,

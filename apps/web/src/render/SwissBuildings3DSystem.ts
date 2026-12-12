@@ -9,6 +9,7 @@ import {
   attachWallBoundsAttribute,
   buildFoundationSkirtGeometry,
 } from './buildingFoundation.js';
+import { injectAerialPerspective } from './aerialPerspective.js';
 
 const DEG2RAD = Math.PI / 180;
 // swisstopo 3D Tiles (`swissBUILDINGS3D`) store orthometric LN02 heights (m ü. M.) directly on WGS84
@@ -315,8 +316,9 @@ function createSwissBuildings3DMaterial(
         `#include <emissivemap_fragment>
         totalEmissiveRadiance += vec3(1.0, 0.74, 0.38) * litMask * uWindowGlow;`,
       );
+    injectAerialPerspective(shader);
   };
-  mat.customProgramCacheKey = () => 'swiss-buildings-3d-triplanar-v3';
+  mat.customProgramCacheKey = () => 'swiss-buildings-3d-triplanar-v3-p1';
   return mat;
 }
 
@@ -383,8 +385,9 @@ function createSwissFoundationMaterial(
         diffuseColor.rgb = mix(mortarCol, stoneBlock, 0.72 + 0.28 * mortar);
         diffuseColor.rgb *= mix(1.0, 0.76, uWetness);`,
       );
+    injectAerialPerspective(shader);
   };
-  mat.customProgramCacheKey = () => 'swiss-foundation-stone-v1';
+  mat.customProgramCacheKey = () => 'swiss-foundation-stone-v1-p1';
   return mat;
 }
 

@@ -10,6 +10,7 @@ import {
   type GeodeticTileBounds,
 } from './quantizedMesh.js';
 import { TileHeightIndex } from './terrainHeightIndex.js';
+import { injectAerialPerspective } from './aerialPerspective.js';
 
 interface TerrainLayerJson {
   tiles?: string[];
@@ -188,8 +189,9 @@ function applyAlpineTerrainShader(
         `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, 0.58, uWetness * 0.55);`,
       );
+    injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}`;
+  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}-p1`;
 }
 
 /**

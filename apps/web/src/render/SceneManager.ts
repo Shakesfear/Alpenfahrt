@@ -237,7 +237,12 @@ export class SceneManager {
   public setGraphicsQuality(quality: GraphicsQuality): void {
     const spec = GRAPHICS_QUALITY_PRESETS[quality];
     this.postProcessing.setQuality(quality);
-    this.sky.setShadowQuality(spec.shadowMapSize, spec.shadowFrustumHalf);
+    this.sky.setShadowQuality(
+      spec.shadowMapSize,
+      spec.shadowFrustumHalf,
+      spec.valleyShadowMapSize,
+      spec.valleyShadowFrustumHalf,
+    );
     this.swissBuildings3d.resize(this.cameraRig.camera, this.renderer);
   }
 
@@ -394,6 +399,7 @@ export class SceneManager {
         st.elevationM,
         st.structure,
         this.weather,
+        this.origin.getOrigin().elevation,
       );
 
       const isCovered = st.structure === 'tunnel' || st.structure === 'gallery';

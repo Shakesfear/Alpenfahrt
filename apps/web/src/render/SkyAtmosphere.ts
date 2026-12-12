@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import type { StructureType, WeatherState } from '@swiss-cycling/shared';
+import {
+  computeAerialPerspectiveParams,
+  SHARED_AERIAL_UNIFORMS,
+} from './aerialPerspective.js';
 
 const SKY_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
@@ -173,6 +177,7 @@ export interface CloudShadowUniforms {
  */
 export class SkyAtmosphere {
   public readonly sunLight: THREE.DirectionalLight;
+  public readonly valleySunLight: THREE.DirectionalLight;
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly headlight: THREE.SpotLight;
   public readonly skyMesh: THREE.Mesh;
@@ -196,11 +201,15 @@ export class SkyAtmosphere {
     uCloudSunDir: { value: new THREE.Vector3(0.5, 0.7, -0.4).normalize() },
     uCloudDaylight: { value: 1.0 },
   };
-  private shadowFrustumHalf = 170;
+  private shadowFrustumHalf = 72;
   private shadowMapSize = 4096;
+  private valleyShadowFrustumHalf = 780;
+  private valleyShadowMapSize = 2048;
+  private useValleyCascade = true;
   private readonly shadowRight = new THREE.Vector3();
   private readonly shadowUp = new THREE.Vector3();
   private readonly shadowSnappedCenter = new THREE.Vector3();
+  private readonly valleySnappedCenter = new THREE.Vector3();
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
 
   constructor(scene: THREE.Scene, renderer: THREE.WebGLRenderer) {
@@ -239,21 +248,38 @@ export class SkyAtmosphere {
     const envSphere = new THREE.Mesh(new THREE.SphereGeometry(50, 20, 12), this.envSkyMaterial);
     this.envScene.add(envSphere);
 
-    // 3. Sun Directional Light (texel-snapped high-res shadows) & Alpine Hemisphere Bounce
-    this.sunLight = new THREE.DirectionalLight(0xfff5e4, 3.0);
+    // 3. Dual-Cascade Texel-Snapped Sun Lighting:
+    //    - Near Hero Sun (sunLight): 3.5 cm/texel crisp shadows on bike, curbs, houses & trees (0..72m)
+    //    - Far Alpine Valley Sun (valleySunLight): broad ridge & valley shadows across 1.5 km mountains
+    this.sunLight = new THREE.DirectionalLight(0xfff5e4, 2.4);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
     this.sunLight.shadow.camera.near = 1;
-    this.sunLight.shadow.camera.far = 650;
+    this.sunLight.shadow.camera.far = 420;
     const d = this.shadowFrustumHalf;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.06;
+    this.sunLight.shadow.bias = -0.00022;
+    this.sunLight.shadow.normalBias = 0.035;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
+
+    this.valleySunLight = new THREE.DirectionalLight(0xfff1dc, 0.85);
+    this.valleySunLight.castShadow = true;
+    this.valleySunLight.shadow.mapSize.set(this.valleyShadowMapSize, this.valleyShadowMapSize);
+    this.valleySunLight.shadow.camera.near = 10;
+    this.valleySunLight.shadow.camera.far = 2600;
+    const vd = this.valleyShadowFrustumHalf;
+    this.valleySunLight.shadow.camera.left = -vd;
+    this.valleySunLight.shadow.camera.right = vd;
+    this.valleySunLight.shadow.camera.top = vd;
+    this.valleySunLight.shadow.camera.bottom = -vd;
+    this.valleySunLight.shadow.bias = -0.00075;
+    this.valleySunLight.shadow.normalBias = 0.42;
+    scene.add(this.valleySunLight);
+    scene.add(this.valleySunLight.target);
 
     this.hemiLight = new THREE.HemisphereLight(0x9bc8f5, 0x45523f, 0.85);
     scene.add(this.hemiLight);
@@ -297,15 +323,20 @@ export class SkyAtmosphere {
     return this.sunDir;
   }
 
-  /** Dynamically adjust sun shadow map resolution & coverage when switching Graphics Quality */
-  public setShadowQuality(mapSize: number, frustumHalf: number): void {
+  /** Dynamically adjust dual-cascade shadow map resolutions & coverage when switching Graphics Quality */
+  public setShadowQuality(
+    mapSize: number,
+    frustumHalf: number,
+    valleyMapSize = 2048,
+    valleyFrustumHalf = 780,
+  ): void {
     this.shadowMapSize = mapSize;
     this.shadowFrustumHalf = frustumHalf;
     this.sunLight.shadow.camera.left = -frustumHalf;
     this.sunLight.shadow.camera.right = frustumHalf;
     this.sunLight.shadow.camera.top = frustumHalf;
     this.sunLight.shadow.camera.bottom = -frustumHalf;
-    this.sunLight.shadow.camera.far = Math.max(480, frustumHalf * 3.6);
+    this.sunLight.shadow.camera.far = Math.max(380, frustumHalf * 4.5);
     this.sunLight.shadow.camera.updateProjectionMatrix();
 
     if (this.sunLight.shadow.mapSize.x !== mapSize) {
@@ -313,6 +344,27 @@ export class SkyAtmosphere {
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null;
+      }
+    }
+
+    this.useValleyCascade = valleyMapSize > 0 && valleyFrustumHalf > 0;
+    this.valleySunLight.castShadow = this.useValleyCascade;
+    this.valleySunLight.visible = this.useValleyCascade;
+    if (this.useValleyCascade) {
+      this.valleyShadowMapSize = valleyMapSize;
+      this.valleyShadowFrustumHalf = valleyFrustumHalf;
+      this.valleySunLight.shadow.camera.left = -valleyFrustumHalf;
+      this.valleySunLight.shadow.camera.right = valleyFrustumHalf;
+      this.valleySunLight.shadow.camera.top = valleyFrustumHalf;
+      this.valleySunLight.shadow.camera.bottom = -valleyFrustumHalf;
+      this.valleySunLight.shadow.camera.far = Math.max(2200, valleyFrustumHalf * 3.4);
+      this.valleySunLight.shadow.camera.updateProjectionMatrix();
+      if (this.valleySunLight.shadow.mapSize.x !== valleyMapSize) {
+        this.valleySunLight.shadow.mapSize.set(valleyMapSize, valleyMapSize);
+        if (this.valleySunLight.shadow.map) {
+          this.valleySunLight.shadow.map.dispose();
+          this.valleySunLight.shadow.map = null;
+        }
       }
     }
   }
@@ -325,6 +377,7 @@ export class SkyAtmosphere {
     elevationM: number,
     structure: StructureType,
     weather: WeatherState,
+    originElevationM?: number,
   ): void {
     this.skyMesh.position.copy(riderLocalPos);
 
@@ -387,34 +440,58 @@ export class SkyAtmosphere {
       if (prevRt) prevRt.dispose();
     }
 
-    // Sun & hemisphere lighting with texel-snapped shadow frustum (zero shadow edge crawling!)
+    // Dual-Cascade Sun & hemisphere lighting (conserving total direct solar radiance!)
     const inTunnel = structure === 'tunnel';
-    this.sunLight.intensity = inTunnel ? 0.04 : daylight * (3.1 - overcast * 2.0);
+    const totalSunIntensity = inTunnel ? 0.04 : daylight * (3.25 - overcast * 2.1);
+    const nearShare = this.useValleyCascade ? 0.74 : 1.0;
+    const valleyShare = this.useValleyCascade ? 0.26 : 0.0;
+    this.sunLight.intensity = totalSunIntensity * nearShare;
     this.sunLight.color.copy(sunColor);
+    this.valleySunLight.intensity = totalSunIntensity * valleyShare;
+    this.valleySunLight.color.copy(sunColor);
 
-    // Snap shadow frustum center to exact shadow texel increments in light-view basis
+    // Snap BOTH near hero & far valley shadow frustums to exact shadow texel increments (zero crawling!)
     this.shadowRight.crossVectors(this.worldUp, this.sunDir);
     if (this.shadowRight.lengthSq() < 1e-4) this.shadowRight.set(1, 0, 0);
     else this.shadowRight.normalize();
     this.shadowUp.crossVectors(this.sunDir, this.shadowRight).normalize();
 
-    const texelWorldSize = (this.shadowFrustumHalf * 2) / this.shadowMapSize;
-    const projX = Math.round(riderLocalPos.dot(this.shadowRight) / texelWorldSize) * texelWorldSize;
-    const projY = Math.round(riderLocalPos.dot(this.shadowUp) / texelWorldSize) * texelWorldSize;
-    const projZ = riderLocalPos.dot(this.sunDir);
+    const snapCascade = (
+      targetCenter: THREE.Vector3,
+      light: THREE.DirectionalLight,
+      frustumHalf: number,
+      mapSize: number,
+      pullbackMin: number,
+    ) => {
+      const texelWorldSize = (frustumHalf * 2) / Math.max(1, mapSize);
+      const projX = Math.round(riderLocalPos.dot(this.shadowRight) / texelWorldSize) * texelWorldSize;
+      const projY = Math.round(riderLocalPos.dot(this.shadowUp) / texelWorldSize) * texelWorldSize;
+      const projZ = riderLocalPos.dot(this.sunDir);
 
-    this.shadowSnappedCenter
-      .set(0, 0, 0)
-      .addScaledVector(this.shadowRight, projX)
-      .addScaledVector(this.shadowUp, projY)
-      .addScaledVector(this.sunDir, projZ);
+      targetCenter
+        .set(0, 0, 0)
+        .addScaledVector(this.shadowRight, projX)
+        .addScaledVector(this.shadowUp, projY)
+        .addScaledVector(this.sunDir, projZ);
 
-    const sunPullback = Math.max(180, this.shadowFrustumHalf * 1.35);
-    this.sunLight.position.copy(this.shadowSnappedCenter).addScaledVector(this.sunDir, sunPullback);
-    this.sunLight.target.position.copy(this.shadowSnappedCenter);
-    this.sunLight.target.updateMatrixWorld();
+      const sunPullback = Math.max(pullbackMin, frustumHalf * 1.45);
+      light.position.copy(targetCenter).addScaledVector(this.sunDir, sunPullback);
+      light.target.position.copy(targetCenter);
+      light.target.updateMatrixWorld();
+    };
 
-    this.hemiLight.intensity = inTunnel ? 0.22 : 0.2 + daylight * (0.8 - overcast * 0.2);
+    snapCascade(this.shadowSnappedCenter, this.sunLight, this.shadowFrustumHalf, this.shadowMapSize, 140);
+    if (this.useValleyCascade) {
+      snapCascade(
+        this.valleySnappedCenter,
+        this.valleySunLight,
+        this.valleyShadowFrustumHalf,
+        this.valleyShadowMapSize,
+        900,
+      );
+    }
+
+    this.hemiLight.intensity = inTunnel ? 0.22 : 0.22 + daylight * (0.76 - overcast * 0.18);
     this.hemiLight.color.copy(horizonColor);
 
     // Bike headlight
@@ -427,7 +504,20 @@ export class SkyAtmosphere {
       .add(new THREE.Vector3(0, 0.15, 0));
     this.headlight.target.updateMatrixWorld();
 
-    // Elevation-stratified Swiss valley fog (Hochnebel)
+    // Update Physical Rayleigh + Mie Aerial Perspective & elevation-stratified valley mist uniforms
+    const aerial = computeAerialPerspectiveParams(daylight, overcast, weather.fogDensity);
+    SHARED_AERIAL_UNIFORMS.uAtmoSunDir.value.copy(this.sunDir);
+    SHARED_AERIAL_UNIFORMS.uAtmoSunColor.value.copy(sunColor);
+    SHARED_AERIAL_UNIFORMS.uAtmoZenithColor.value.copy(topColor);
+    SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor.value.copy(horizonColor);
+    SHARED_AERIAL_UNIFORMS.uAtmoHazeDensity.value = aerial.hazeDensity;
+    SHARED_AERIAL_UNIFORMS.uAtmoValleyDensity.value = aerial.valleyDensity;
+    SHARED_AERIAL_UNIFORMS.uAtmoOriginEleM.value = originElevationM ?? elevationM;
+    SHARED_AERIAL_UNIFORMS.uAtmoFogTopEleM.value = weather.fogTopElevationM;
+    SHARED_AERIAL_UNIFORMS.uAtmoDaylight.value = daylight;
+    SHARED_AERIAL_UNIFORMS.uAtmoInTunnel.value = inTunnel ? 1.0 : 0.0;
+
+    // Keep fallback FogExp2 active so any unpatched material (e.g. sky-adjacent sprites) still has fog
     const heightAboveFog = elevationM - weather.fogTopElevationM;
     const valleyFogFactor = THREE.MathUtils.clamp(1 - heightAboveFog / 180, 0, 1);
     this.fog.density = inTunnel

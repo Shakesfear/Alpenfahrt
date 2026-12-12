@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { SurfaceType } from '@swiss-cycling/shared';
+import { injectAerialPerspective } from './aerialPerspective.js';
 
 export interface WetRoadUniforms {
   uWetness: { value: number };
@@ -180,8 +181,9 @@ function applyWetRoadShader(
           roughnessFactor = clamp(roughnessFactor + abs(rip) * 0.16 * min(1.0, uRainIntensity * 0.18), 0.04, 0.95);
         }`,
       );
+    injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-wet-road-${puddleBias.toFixed(2)}`;
+  material.customProgramCacheKey = () => `swiss-wet-road-${puddleBias.toFixed(2)}-p1`;
 }
 
 function buildAsphaltPbr(

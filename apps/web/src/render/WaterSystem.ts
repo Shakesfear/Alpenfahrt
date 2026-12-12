@@ -4,6 +4,7 @@ import type { RoutePackage } from '@swiss-cycling/shared';
 import type { WaterPolygonLV95 } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 import { resolveWaterBodyHeight } from './waterGeometry.js';
+import { injectAerialPerspective } from './aerialPerspective.js';
 
 interface WaterUniforms {
   uTime: { value: number };
@@ -383,8 +384,9 @@ export class WaterSystem {
           float ripR = wWave(vWaterWorldPos.xz * 1.25 + uWindDir * uTime * 0.55, uTime * 1.15);
           roughnessFactor = clamp(0.09 + abs(ripR) * 0.18 + uWindSpeed * 0.008, 0.07, 0.34);`,
         );
+      injectAerialPerspective(shader);
     };
-    mat.customProgramCacheKey = () => 'swiss-alpine-water-v3';
+    mat.customProgramCacheKey = () => 'swiss-alpine-water-v3-p1';
     return mat;
   }
 
