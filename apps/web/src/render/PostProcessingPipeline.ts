@@ -1,11 +1,25 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { PostProcessing, type WebGPURenderer } from 'three/webgpu';
+import {
+  clamp,
+  dot,
+  float,
+  max,
+  mix,
+  mrt,
+  normalView,
+  output,
+  pass,
+  screenUV,
+  smoothstep,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
+import { denoise } from 'three/examples/jsm/tsl/display/DenoiseNode.js';
+import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
+import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 
@@ -20,7 +34,9 @@ export interface QualityPresetSpec {
   usePostProcessing: boolean;
   useGtao: boolean;
   gtaoSamples: number;
+  gtaoResolutionScale: number;
   gtaoBlendIntensity: number;
+  useDenoise: boolean;
   useBloom: boolean;
   useSmaa: boolean;
   msaaSamples: number;
@@ -38,7 +54,9 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     usePostProcessing: false,
     useGtao: false,
     gtaoSamples: 0,
+    gtaoResolutionScale: 0.5,
     gtaoBlendIntensity: 0,
+    useDenoise: false,
     useBloom: false,
     useSmaa: false,
     msaaSamples: 0,
@@ -54,7 +72,9 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     usePostProcessing: true,
     useGtao: true,
     gtaoSamples: 8,
-    gtaoBlendIntensity: 0.72,
+    gtaoResolutionScale: 0.5,
+    gtaoBlendIntensity: 0.65,
+    useDenoise: false,
     useBloom: true,
     useSmaa: false,
     msaaSamples: 2,
@@ -62,15 +82,17 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
   high: {
     id: 'high',
     label: 'High',
-    maxDpr: 2.0,
+    maxDpr: 1.75,
     shadowMapSize: 4096,
     shadowFrustumHalf: 72,
     valleyShadowMapSize: 2048,
     valleyShadowFrustumHalf: 780,
     usePostProcessing: true,
     useGtao: true,
-    gtaoSamples: 12,
-    gtaoBlendIntensity: 0.82,
+    gtaoSamples: 10,
+    gtaoResolutionScale: 0.5, // Half-res GTAO + Denoise = 4x fewer AO pixels at crisp full-res quality!
+    gtaoBlendIntensity: 0.72,
+    useDenoise: true,
     useBloom: true,
     useSmaa: true,
     msaaSamples: 4,
@@ -85,88 +107,34 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     valleyShadowFrustumHalf: 960,
     usePostProcessing: true,
     useGtao: true,
-    gtaoSamples: 16,
-    gtaoBlendIntensity: 0.88,
+    gtaoSamples: 14,
+    gtaoResolutionScale: 0.75,
+    gtaoBlendIntensity: 0.78,
+    useDenoise: true,
     useBloom: true,
     useSmaa: true,
     msaaSamples: 4,
   },
 };
 
-/** Subtle photographic alpine color grading + micro-contrast + gentle vignette */
-const AlpineGradeShader = {
-  name: 'AlpineGradeShader',
-  uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
-    uSaturation: { value: 1.09 },
-    uContrast: { value: 1.06 },
-    uVignette: { value: 0.14 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uSaturation;
-    uniform float uContrast;
-    uniform float uVignette;
-    varying vec2 vUv;
-
-    void main() {
-      vec4 tex = texture2D(tDiffuse, vUv);
-      vec3 col = tex.rgb;
-
-      // Subtle filmic S-curve micro-contrast around mid-grey
-      col = (col - 0.5) * uContrast + 0.5;
-      col = max(col, vec3(0.0));
-
-      // Gentle luminance-preserving alpine color richness
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(luma), col, uSaturation);
-
-      // Subtle cool-shadow / warm-highlight alpine daylight split tone
-      vec3 shadowTint = vec3(0.97, 0.99, 1.03);
-      vec3 highlightTint = vec3(1.02, 1.005, 0.985);
-      col *= mix(shadowTint, highlightTint, smoothstep(0.18, 0.85, luma));
-
-      // Gentle optical lens vignette
-      vec2 centered = vUv - 0.5;
-      float vig = 1.0 - dot(centered, centered) * uVignette * 2.2;
-      col *= clamp(vig, 0.75, 1.0);
-
-      gl_FragColor = vec4(col, tex.a);
-    }
-  `,
-};
-
 /**
- * Production HDR Post-Processing Pipeline:
- * RenderPass (HalfFloat HDR) -> GTAOPass (Ground-Truth Contact AO) ->
- * UnrealBloomPass (Selective HDR glints) -> OutputPass (AgX Tone Mapping + sRGB) ->
- * AlpineGradePass -> SMAAPass (crisp edge & foliage anti-aliasing).
+ * Native WebGPU / TSL Single-Pass MRT HDR Post-Processing Pipeline:
+ * Single Geometry Pass (Color + View Normal + Depth MRT) ->
+ * Half-Res GTAO + Optional Poisson-Gaussian Denoise ->
+ * Selective HDR Bloom (threshold 1.22, NaN/Inf safe) ->
+ * Alpine Color Grading & Optical Vignette ->
+ * Optional SMAA Anti-Aliasing -> AgX Tone Mapping + sRGB Output.
  */
 export class PostProcessingPipeline {
-  private readonly renderer: THREE.WebGLRenderer;
+  private readonly renderer: WebGPURenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
 
-  private composer: EffectComposer | null = null;
-  private renderTarget: THREE.WebGLRenderTarget | null = null;
-  private gtaoPass: GTAOPass | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
-  private gradePass: ShaderPass | null = null;
-  private smaaPass: SMAAPass | null = null;
-
+  private postProcessing: PostProcessing | null = null;
   private quality: GraphicsQuality = 'high';
-  private width = 1280;
-  private height = 720;
 
   constructor(
-    renderer: THREE.WebGLRenderer,
+    renderer: WebGPURenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     initialQuality: GraphicsQuality = 'high',
@@ -174,9 +142,6 @@ export class PostProcessingPipeline {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
-    const size = renderer.getSize(new THREE.Vector2());
-    this.width = Math.max(1, Math.round(size.x));
-    this.height = Math.max(1, Math.round(size.y));
     this.setQuality(initialQuality);
   }
 
@@ -191,149 +156,91 @@ export class PostProcessingPipeline {
     this.rebuild();
   }
 
-  public resize(width: number, height: number): void {
-    this.width = Math.max(1, Math.round(width));
-    this.height = Math.max(1, Math.round(height));
-    const dpr = this.renderer.getPixelRatio();
-    if (this.composer) {
-      this.composer.setPixelRatio(dpr);
-      this.composer.setSize(this.width, this.height);
-    }
-    if (this.gtaoPass) {
-      this.gtaoPass.setSize(this.width, this.height);
-    }
-    if (this.bloomPass) {
-      this.bloomPass.setSize(this.width, this.height);
-    }
-    if (this.smaaPass) {
-      this.smaaPass.setSize(Math.round(this.width * dpr), Math.round(this.height * dpr));
-    }
+  public resize(_width: number, _height: number): void {
+    // WebGPU PostProcessing & TSL pass nodes automatically track renderer drawing buffer size
   }
 
   public render(): void {
     const spec = GRAPHICS_QUALITY_PRESETS[this.quality];
-    if (!spec.usePostProcessing || !this.composer) {
+    if (!spec.usePostProcessing || !this.postProcessing) {
       this.renderer.render(this.scene, this.camera);
       return;
     }
-    this.composer.render();
+    this.postProcessing.render();
   }
 
   private rebuild(): void {
-    this.disposeComposer();
+    this.disposePipeline();
 
     const spec = GRAPHICS_QUALITY_PRESETS[this.quality];
     if (!spec.usePostProcessing) return;
 
-    const dpr = this.renderer.getPixelRatio();
-    const rtW = Math.max(1, Math.round(this.width * dpr));
-    const rtH = Math.max(1, Math.round(this.height * dpr));
+    const post = new PostProcessing(this.renderer);
 
-    this.renderTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
-      type: THREE.HalfFloatType,
-      samples: spec.msaaSamples,
-    });
-
-    const composer = new EffectComposer(this.renderer, this.renderTarget);
-    composer.setPixelRatio(dpr);
-    composer.setSize(this.width, this.height);
-
-    // 1. Base HDR Scene Pass
-    composer.addPass(new RenderPass(this.scene, this.camera));
-
-    // 2. Ground-Truth Ambient Occlusion (crisp contact shadows under buildings, tires, rocks)
+    // Single-pass MRT captures scene color, view-space normals, and hardware depth in ONE draw pass!
+    const scenePass = pass(this.scene, this.camera);
     if (spec.useGtao) {
-      const gtao = new GTAOPass(this.scene, this.camera, this.width, this.height);
-      gtao.output = GTAOPass.OUTPUT.Default;
-      gtao.blendIntensity = spec.gtaoBlendIntensity;
-      gtao.updateGtaoMaterial({
-        radius: 1.35,
-        distanceExponent: 1.65,
-        thickness: 1.1,
-        scale: 1.0,
-        samples: spec.gtaoSamples,
-        distanceFallOff: 0.85,
-      });
-      gtao.updatePdMaterial({
-        lumaPhi: 8,
-        depthPhi: 1.8,
-        normalPhi: 3.0,
-        radius: 3.5,
-        radiusExponent: 1.5,
-        rings: 2,
-        samples: 8,
-      });
-      composer.addPass(gtao);
-      this.gtaoPass = gtao;
-    }
-
-    // 3. Selective HDR Bloom (only glints > 1.18 luminance: wet puddles, sun, luminaires, reflectors)
-    if (spec.useBloom) {
-      const bloom = new UnrealBloomPass(
-        new THREE.Vector2(this.width, this.height),
-        0.24, // subtle strength
-        0.45, // soft radius
-        1.18, // HDR threshold — never washes out daytime foliage/sky
+      scenePass.setMRT(
+        mrt({
+          output,
+          normal: normalView,
+        }),
       );
-      // Guard HighPass filter against NaN/Inf pixels so mipmap blur can NEVER spread black squares
-      bloom.materialHighPassFilter.fragmentShader =
-        bloom.materialHighPassFilter.fragmentShader.replace(
-          'vec4 texel = texture2D( tDiffuse, vUv );',
-          `vec4 texel = texture2D( tDiffuse, vUv );
-          if (any(isnan(texel.rgb)) || any(isinf(texel.rgb))) texel.rgb = vec3(0.0);
-          texel.rgb = clamp(texel.rgb, vec3(0.0), vec3(24.0));`,
-        );
-      bloom.materialHighPassFilter.needsUpdate = true;
-      composer.addPass(bloom);
-      this.bloomPass = bloom;
     }
 
-    // 4. AgX Tone Mapping + Linear->sRGB OutputPass
-    composer.addPass(new OutputPass());
+    const sceneColorTex = scenePass.getTextureNode('output');
+    // Guard HDR buffer against NaN/Inf before bloom or grading
+    let colorRgb: ReturnType<typeof vec3> = vec3(clamp(sceneColorTex.rgb, vec3(0.0), vec3(24.0)));
 
-    // 5. Subtle Alpine Color Grading & Vignette
-    const grade = new ShaderPass(AlpineGradeShader);
-    composer.addPass(grade);
-    this.gradePass = grade;
+    // 1. Half-resolution Ground-Truth Ambient Occlusion (4x faster than full-res!)
+    if (spec.useGtao) {
+      const sceneDepth = scenePass.getTextureNode('depth');
+      const sceneNormal = scenePass.getTextureNode('normal');
+      const aoPass = ao(sceneDepth, sceneNormal, this.camera);
+      aoPass.resolutionScale = spec.gtaoResolutionScale;
+      aoPass.samples.value = spec.gtaoSamples;
+      aoPass.radius.value = 1.25;
+      aoPass.distanceExponent.value = 1.65;
+      aoPass.thickness.value = 1.05;
+      aoPass.distanceFallOff.value = 0.85;
 
-    // 6. Subpixel Morphological Anti-Aliasing (eliminates pine needle & guardrail shimmer)
-    if (spec.useSmaa) {
-      const smaa = new SMAAPass(rtW, rtH);
-      composer.addPass(smaa);
-      this.smaaPass = smaa;
+      const aoTex = aoPass.getTextureNode();
+      const aoFinal = spec.useDenoise
+        ? denoise(aoTex, sceneDepth, sceneNormal, this.camera).r
+        : aoTex.r;
+      const aoFactor = mix(float(1.0), clamp(aoFinal, 0.25, 1.0), float(spec.gtaoBlendIntensity));
+      colorRgb = vec3(colorRgb.mul(aoFactor));
     }
 
-    this.composer = composer;
+    // 2. Selective HDR Bloom (only glints > 1.22 luminance: wet sun reflections, reflectors, tunnel lamps)
+    if (spec.useBloom) {
+      const bloomPass = bloom(vec4(colorRgb, float(1.0)), 0.22, 0.42, 1.22);
+      colorRgb = vec3(colorRgb.add(bloomPass.rgb));
+    }
+
+    // 3. Subtle photographic Alpine color richness, daylight split tone & gentle optical vignette
+    const luma = dot(colorRgb, vec3(0.2126, 0.7152, 0.0722));
+    colorRgb = vec3(mix(vec3(luma), colorRgb, float(1.07)));
+    const splitTint = mix(vec3(0.975, 0.992, 1.025), vec3(1.018, 1.005, 0.985), smoothstep(0.18, 0.85, luma));
+    colorRgb = vec3(max(vec3(0.0), colorRgb.mul(splitTint)));
+
+    const centered = screenUV.sub(vec2(0.5, 0.5));
+    const vig = clamp(float(1.0).sub(dot(centered, centered).mul(0.28)), 0.78, 1.0);
+    colorRgb = vec3(colorRgb.mul(vig));
+
+    const gradedNode = vec4(colorRgb, sceneColorTex.a);
+    post.outputNode = spec.useSmaa ? smaa(gradedNode) : gradedNode;
+    this.postProcessing = post;
   }
 
-  private disposeComposer(): void {
-    if (this.gtaoPass) {
-      this.gtaoPass.dispose();
-      this.gtaoPass = null;
-    }
-    if (this.bloomPass) {
-      this.bloomPass.dispose();
-      this.bloomPass = null;
-    }
-    if (this.gradePass) {
-      this.gradePass.dispose();
-      this.gradePass = null;
-    }
-    if (this.smaaPass) {
-      this.smaaPass.dispose();
-      this.smaaPass = null;
-    }
-    if (this.composer) {
-      this.composer.dispose();
-      this.composer = null;
-    }
-    if (this.renderTarget) {
-      this.renderTarget.dispose();
-      this.renderTarget = null;
+  private disposePipeline(): void {
+    if (this.postProcessing) {
+      this.postProcessing.dispose();
+      this.postProcessing = null;
     }
   }
 
   public dispose(): void {
-    this.disposeComposer();
+    this.disposePipeline();
   }
 }

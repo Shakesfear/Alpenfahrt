@@ -1,11 +1,25 @@
 import * as THREE from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  max,
+  normalize,
+  positionLocal,
+  positionWorld,
+  sin,
+  smoothstep,
+  uniform,
+  vec3,
+} from 'three/tsl';
 import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 import {
   applyAerialPerspectiveToMaterial,
-  injectAerialPerspective,
   SHARED_AERIAL_UNIFORMS,
 } from './aerialPerspective.js';
 import {
@@ -39,10 +53,10 @@ interface BoulderPlacement {
   tint: THREE.Color;
 }
 
-interface WindUniforms {
-  uTime: { value: number };
-  uWindStrength: { value: number };
-  uWindDir: { value: THREE.Vector2 };
+interface WindTslUniforms {
+  uTime: ReturnType<typeof uniform<number>>;
+  uWindStrength: ReturnType<typeof uniform<number>>;
+  uWindDir: ReturnType<typeof uniform<THREE.Vector2>>;
 }
 
 function hash(n: number): number {
@@ -51,90 +65,44 @@ function hash(n: number): number {
 }
 
 /**
- * Injects smooth world-space vertex wind sway coupled to the real physics wind vector,
- * plus Phase P4 view-dependent sunlit Subsurface Scattering (SSS) leaf translucency
- * and soft vertical crown ambient occlusion so trees look lush & volumetric.
+ * Native WebGPU / TSL foliage wind sway (`positionNode`) & backlit sunlit Subsurface
+ * Scattering (`emissiveNode`) preserving `map`, `alphaTest`, `vertexColors`, and `instanceColor`.
  */
-function applyWindSwayShader(
-  material: THREE.MeshStandardMaterial,
-  uniforms: WindUniforms,
+function applyWindSwayTsl(
+  material: MeshStandardNodeMaterial,
+  uniforms: WindTslUniforms,
   swayScale: number,
   heightStart = 0.2,
   sssStrength = 0.42,
   crownAoHeight = 5.5,
 ): void {
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms['uTime'] = uniforms.uTime;
-    shader.uniforms['uWindStrength'] = uniforms.uWindStrength;
-    shader.uniforms['uWindDir'] = uniforms.uWindDir;
-    shader.uniforms['uSssSunDir'] = SHARED_AERIAL_UNIFORMS.uAtmoSunDir;
-    shader.uniforms['uSssSunColor'] = SHARED_AERIAL_UNIFORMS.uAtmoSunColor;
-    shader.uniforms['uSssDaylight'] = SHARED_AERIAL_UNIFORMS.uAtmoDaylight;
+  const swayH = max(float(0.0), positionLocal.y.sub(heightStart));
+  const phase = uniforms.uTime
+    .mul(float(1.6).add(uniforms.uWindStrength.mul(0.22)))
+    .add(positionWorld.x.mul(0.13))
+    .add(positionWorld.z.mul(0.17));
+  const gust = sin(phase).mul(0.65).add(sin(phase.mul(2.3).add(1.4)).mul(0.35));
+  const amp = swayH
+    .mul(swayH)
+    .mul(swayScale)
+    .mul(float(0.25).add(uniforms.uWindStrength.mul(0.14)));
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uTime;
-        uniform float uWindStrength;
-        uniform vec2 uWindDir;
-        varying float vFoliageLocalY;
-        varying vec3 vFoliageWorldPos;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vFoliageLocalY = transformed.y;
-        float swayH = max(0.0, transformed.y - ${heightStart.toFixed(2)});
-        #ifdef USE_INSTANCING
-          vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-        #else
-          vec3 instPos = vec3(0.0);
-        #endif
-        float phase = uTime * (1.6 + uWindStrength * 0.22) + instPos.x * 0.13 + instPos.z * 0.17;
-        float gust = sin(phase) * 0.65 + sin(phase * 2.3 + 1.4) * 0.35;
-        float amp = swayH * swayH * ${swayScale.toFixed(4)} * (0.25 + uWindStrength * 0.14);
-        transformed.x += uWindDir.x * gust * amp;
-        transformed.z += uWindDir.y * gust * amp;
-        #ifdef USE_INSTANCING
-          vFoliageWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
-        #else
-          vFoliageWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        #endif`,
-      );
+  material.positionNode = vec3(
+    positionLocal.x.add(uniforms.uWindDir.x.mul(gust).mul(amp)),
+    positionLocal.y,
+    positionLocal.z.add(uniforms.uWindDir.y.mul(gust).mul(amp)),
+  );
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform vec3 uSssSunDir;
-        uniform vec3 uSssSunColor;
-        uniform float uSssDaylight;
-        varying float vFoliageLocalY;
-        varying vec3 vFoliageWorldPos;`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        // Soft self-shadowing vertical canopy AO + organic dappled leaf-cluster variation
-        float crownAo = mix(0.56, 1.04, smoothstep(0.0, ${crownAoHeight.toFixed(2)}, vFoliageLocalY));
-        float leafDapple = 0.78 + 0.38 * fract(sin(dot(floor(vFoliageWorldPos.xz * 2.8 + vec2(vFoliageWorldPos.y * 2.2)), vec2(127.1, 311.7))) * 43758.5453);
-        diffuseColor.rgb *= crownAo * leafDapple;`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        // View-dependent sunlit foliage Subsurface Scattering (backlit emerald-gold needle/leaf translucency)
-        vec3 fViewDir = normalize(vFoliageWorldPos - cameraPosition + vec3(0.0, 1e-5, 0.0));
-        float backLit = clamp(dot(fViewDir, normalize(uSssSunDir)), 0.0, 1.0);
-        float sss = backLit * backLit * backLit;
-        float topExposure = smoothstep(0.0, ${(crownAoHeight * 0.85).toFixed(2)}, vFoliageLocalY);
-        totalEmissiveRadiance += diffuseColor.rgb * uSssSunColor * vec3(1.15, 1.35, 0.65) * (sss * ${sssStrength.toFixed(2)} + 0.05) * topExposure * uSssDaylight;`,
-      );
-    injectAerialPerspective(shader);
-  };
-  material.customProgramCacheKey = () =>
-    `swiss-wind-sway-${swayScale.toFixed(4)}-${sssStrength.toFixed(2)}-p4`;
+  // Backlit emerald-gold needle/leaf Subsurface Scattering
+  const fViewDir = normalize(positionWorld.sub(cameraPosition).add(vec3(0.0, 0.00001, 0.0)));
+  const backLit = clamp(dot(fViewDir, normalize(SHARED_AERIAL_UNIFORMS.uAtmoSunDir)), 0.0, 1.0);
+  const sss = backLit.mul(backLit).mul(backLit);
+  const topExposure = smoothstep(0.0, crownAoHeight * 0.85, positionLocal.y);
+  material.emissiveNode = SHARED_AERIAL_UNIFORMS.uAtmoSunColor
+    .mul(vec3(0.20, 0.34, 0.12))
+    .mul(sss.mul(sssStrength).add(0.03))
+    .mul(topExposure)
+    .mul(SHARED_AERIAL_UNIFORMS.uAtmoDaylight);
 }
 
 /**
@@ -240,10 +208,10 @@ function createAlpineBoulderGeometry(): THREE.BufferGeometry {
 export class NatureSystem {
   public readonly group = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
-  private readonly windUniforms: WindUniforms = {
-    uTime: { value: 0 },
-    uWindStrength: { value: 2.0 },
-    uWindDir: { value: new THREE.Vector2(0.7, 0.7) },
+  private readonly windUniforms: WindTslUniforms = {
+    uTime: uniform(0.0),
+    uWindStrength: uniform(2.0),
+    uWindDir: uniform(new THREE.Vector2(0.7, 0.7)),
   };
   private readonly snapDummy = new THREE.Object3D();
 
@@ -693,7 +661,7 @@ export class NatureSystem {
       applyAerialPerspectiveToMaterial(trunkMat, 'spruce-trunk-pbr');
 
       const crownGeom = createBotanicalSpruceCrownGeometry();
-      const crownMat = new THREE.MeshStandardMaterial({
+      const crownMat = new MeshStandardNodeMaterial({
         map: treeTex.spruceBoughAlbedo,
         vertexColors: true,
         alphaTest: 0.42,
@@ -701,7 +669,7 @@ export class NatureSystem {
         roughness: 0.84,
         metalness: 0.0,
       });
-      applyWindSwayShader(crownMat, this.windUniforms, 0.0022, 1.5, 0.48, 7.2);
+      applyWindSwayTsl(crownMat, this.windUniforms, 0.0022, 1.5, 0.48, 7.2);
 
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, spruceList.length);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, spruceList.length);
@@ -741,7 +709,7 @@ export class NatureSystem {
       applyAerialPerspectiveToMaterial(trunkMat, 'beech-trunk-pbr');
 
       const crownGeom = createBotanicalBeechCrownGeometry();
-      const crownMat = new THREE.MeshStandardMaterial({
+      const crownMat = new MeshStandardNodeMaterial({
         map: treeTex.beechSprayAlbedo,
         vertexColors: true,
         alphaTest: 0.44,
@@ -749,7 +717,7 @@ export class NatureSystem {
         roughness: 0.82,
         metalness: 0.0,
       });
-      applyWindSwayShader(crownMat, this.windUniforms, 0.0028, 2.2, 0.56, 5.8);
+      applyWindSwayTsl(crownMat, this.windUniforms, 0.0028, 2.2, 0.56, 5.8);
 
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, broadleafList.length);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, broadleafList.length);
@@ -779,13 +747,13 @@ export class NatureSystem {
     // Emit Genuine 3D Tapered Roadside Alpine Grass Clumps (zero alpha cards -> zero GTAO boxes!)
     if (grassList.length > 0) {
       const grassGeom = createGrassTuftGeometry();
-      const grassMat = new THREE.MeshStandardMaterial({
+      const grassMat = new MeshStandardNodeMaterial({
         vertexColors: true,
         side: THREE.DoubleSide,
         roughness: 0.86,
         metalness: 0.0,
       });
-      applyWindSwayShader(grassMat, this.windUniforms, 0.16, 0.05, 0.62, 0.34);
+      applyWindSwayTsl(grassMat, this.windUniforms, 0.16, 0.05, 0.62, 0.34);
 
       const grassInst = new THREE.InstancedMesh(grassGeom, grassMat, grassList.length);
       grassInst.frustumCulled = false;
@@ -806,13 +774,13 @@ export class NatureSystem {
     // Emit Dense 5-Tree Hillside Forest Groves (1 single opaque 3D InstancedMesh draw call!)
     if (forestImpostorList.length > 0) {
       const impGeom = createDenseForestGroveGeometry();
-      const impMat = new THREE.MeshStandardMaterial({
+      const impMat = new MeshStandardNodeMaterial({
         color: 0xffffff,
         vertexColors: true,
         roughness: 0.90,
         metalness: 0.0,
       });
-      applyWindSwayShader(impMat, this.windUniforms, 0.0008, 2.0, 0.28, 10.0);
+      applyWindSwayTsl(impMat, this.windUniforms, 0.0008, 2.0, 0.28, 10.0);
 
       const impInst = new THREE.InstancedMesh(impGeom, impMat, forestImpostorList.length);
       impInst.frustumCulled = false;

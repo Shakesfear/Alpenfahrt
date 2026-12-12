@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WebGPURenderer } from 'three/webgpu';
 import type { BleDeviceManager } from '@swiss-cycling/ble';
 import {
   deduplicateSharedRoadStations,
@@ -16,6 +17,7 @@ import {
   type WeatherState,
 } from '@swiss-cycling/shared';
 import { AudioEngine } from '../audio/AudioEngine.js';
+import { createAlpineAerialFogNode } from './aerialPerspective.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
 import { GroundClutterSystem } from './GroundClutterSystem.js';
@@ -37,6 +39,7 @@ export interface SimulationSnapshot {
   telemetry: TelemetryFrame;
   fps: number;
   drawCalls: number;
+  rendererBackend: 'WebGPU' | 'WebGL2' | 'Init';
   terrain: TerrainStatus;
   buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' };
 }
@@ -52,8 +55,11 @@ export interface SimulationSnapshot {
  * - Volumetric Cloud Sky + PMREM IBL Reflections (SkyAtmosphere)
  */
 export class SceneManager {
-  private readonly renderer: THREE.WebGLRenderer;
+  private readonly renderer: WebGPURenderer;
   private readonly scene: THREE.Scene;
+  private rendererReady = false;
+  private rendererBackend: 'WebGPU' | 'WebGL2' | 'Init' = 'Init';
+  private disposed = false;
   private readonly cameraRig: CameraRig;
   private readonly postProcessing: PostProcessingPipeline;
   private readonly sky: SkyAtmosphere;
@@ -105,19 +111,21 @@ export class SceneManager {
     this.ble = ble;
     this.onSnapshot = onSnapshot;
 
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = new WebGPURenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     this.renderer.toneMapping = THREE.AgXToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    // Attach global WebGPU/TSL Rayleigh + Mie Alpine Aerial Perspective + Valley Hochnebel fog node
+    (this.scene as THREE.Scene & { fogNode?: unknown }).fogNode = createAlpineAerialFogNode();
     this.cameraRig = new CameraRig(
       (container.clientWidth || 1280) / Math.max(1, container.clientHeight || 720),
     );
@@ -272,19 +280,46 @@ export class SceneManager {
 
   public start(): void {
     if (this.rafId !== null) return;
-    this.lastTimeMs = performance.now();
-    const tick = (nowMs: number) => {
-      this.rafId = requestAnimationFrame(tick);
-      const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - this.lastTimeMs) / 1000));
-      this.lastTimeMs = nowMs;
-      this.fpsSmoothed += (1 / dtSec - this.fpsSmoothed) * 0.08;
-
-      this.frame(dtSec, nowMs);
-    };
-    this.rafId = requestAnimationFrame(tick);
+    void this.renderer
+      .init()
+      .then(() => {
+        if (this.disposed) {
+          try {
+            this.renderer.dispose();
+          } catch {
+            // Safe ignore if context was torn down before init completed
+          }
+          return;
+        }
+        this.rendererReady = true;
+        this.renderer.info.autoReset = false;
+        const backend = this.renderer.backend as
+          | { isWebGPUBackend?: boolean; device?: { addEventListener?: (t: string, cb: (ev: { error?: { message?: string } }) => void) => void } }
+          | undefined;
+        this.rendererBackend = backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
+        backend?.device?.addEventListener?.('uncapturederror', (ev) => {
+          console.error('[AlpenRide WebGPU uncapturederror]', ev?.error?.message ?? ev);
+        });
+        this.lastTimeMs = performance.now();
+        const tick = (nowMs: number) => {
+          this.rafId = requestAnimationFrame(tick);
+          const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - this.lastTimeMs) / 1000));
+          this.lastTimeMs = nowMs;
+          this.fpsSmoothed += (1 / dtSec - this.fpsSmoothed) * 0.08;
+          this.frame(dtSec, nowMs);
+        };
+        this.rafId = requestAnimationFrame(tick);
+      })
+      .catch((err) => {
+        console.error('[AlpenRide] WebGPURenderer init failed:', err);
+      });
   }
 
   private frame(dtSec: number, nowMs: number): void {
+    if (!this.rendererReady) return;
+    this.renderer.info.reset();
+    let emitSnapshot = false;
+    let lastTel: TelemetryFrame | null = null;
     if (this.route && this.origin) {
       const elapsedSec = nowMs * 0.001;
       const trainerLive = this.ble.isTrainerConnected();
@@ -456,24 +491,31 @@ export class SceneManager {
 
       if (nowMs - this.lastHudEmitMs > 80) {
         this.lastHudEmitMs = nowMs;
-        const b3d = this.swissBuildings3d.getStatus();
-        const buildingStats: SimulationSnapshot['buildings'] = this.route.isSwiss
-          ? { count: b3d.loadedTiles, source: 'swiss3d' }
-          : this.buildings.getStats();
-        this.onSnapshot({
-          telemetry: { ...tel },
-          fps: Math.round(this.fpsSmoothed),
-          drawCalls: this.renderer.info.render.calls,
-          terrain: this.terrain.getStatus(),
-          buildings: buildingStats,
-        });
+        emitSnapshot = true;
+        lastTel = { ...tel };
       }
     }
 
     this.postProcessing.render();
+
+    if (emitSnapshot && lastTel && this.route) {
+      const b3d = this.swissBuildings3d.getStatus();
+      const buildingStats: SimulationSnapshot['buildings'] = this.route.isSwiss
+        ? { count: b3d.loadedTiles, source: 'swiss3d' }
+        : this.buildings.getStats();
+      this.onSnapshot({
+        telemetry: lastTel,
+        fps: Math.round(this.fpsSmoothed),
+        drawCalls: this.renderer.info.render.drawCalls ?? this.renderer.info.render.calls ?? 0,
+        rendererBackend: this.rendererBackend,
+        terrain: this.terrain.getStatus(),
+        buildings: buildingStats,
+      });
+    }
   }
 
   public dispose(): void {
+    this.disposed = true;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -490,7 +532,13 @@ export class SceneManager {
     this.groundClutter.dispose();
     this.audio.dispose();
     this.sky.dispose();
-    this.renderer.dispose();
+    if (this.rendererReady) {
+      try {
+        this.renderer.dispose();
+      } catch {
+        // Ignore teardown race on uninitialized WebGPU device
+      }
+    }
     this.renderer.domElement.remove();
   }
 }

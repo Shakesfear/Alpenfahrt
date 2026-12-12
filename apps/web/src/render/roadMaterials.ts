@@ -1,19 +1,46 @@
 import * as THREE from 'three';
-import type { SurfaceType } from '@swiss-cycling/shared';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
-  applyAerialPerspectiveToMaterial,
-  injectAerialPerspective,
-} from './aerialPerspective.js';
+  abs,
+  cameraPosition,
+  clamp,
+  cross,
+  dFdx,
+  dFdy,
+  dot,
+  exp,
+  float,
+  floor,
+  Fn,
+  fract,
+  length,
+  max,
+  min,
+  mix,
+  normalize,
+  positionWorld,
+  select,
+  sin,
+  smoothstep,
+  step,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import type { SurfaceType } from '@swiss-cycling/shared';
+import { applyAerialPerspectiveToMaterial } from './aerialPerspective.js';
 
 export interface WetRoadUniforms {
-  uWetness: { value: number };
-  uRainIntensity: { value: number };
-  uTime: { value: number };
+  uWetness: ReturnType<typeof uniform<number>>;
+  uRainIntensity: ReturnType<typeof uniform<number>>;
+  uTime: ReturnType<typeof uniform<number>>;
 }
 
 export interface RoadMaterialSuite {
-  surfaces: Record<SurfaceType, THREE.MeshStandardMaterial>;
-  retainingWall: THREE.MeshStandardMaterial;
+  surfaces: Record<SurfaceType, MeshStandardNodeMaterial>;
+  retainingWall: MeshStandardNodeMaterial;
   tunnelLining: THREE.MeshStandardMaterial;
   bridgeConcrete: THREE.MeshStandardMaterial;
   guardrailSteel: THREE.MeshStandardMaterial;
@@ -105,177 +132,136 @@ function grayscaleToDataTexture(values: Float32Array, size: number): THREE.DataT
   return tex;
 }
 
+const roadHashTsl = Fn(([p]: [ReturnType<typeof vec2>]) =>
+  fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453)),
+);
+
+const roadNoiseTsl = Fn(([p]: [ReturnType<typeof vec2>]) => {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(float(3.0).sub(f.mul(2.0)));
+  return mix(
+    mix(roadHashTsl(i), roadHashTsl(i.add(vec2(1.0, 0.0))), u.x),
+    mix(roadHashTsl(i.add(vec2(0.0, 1.0))), roadHashTsl(i.add(vec2(1.0, 1.0))), u.x),
+    u.y,
+  );
+});
+
+const rainRippleTsl = Fn(([wp, t]: [ReturnType<typeof vec2>, ReturnType<typeof float>]) => {
+  const scaled = wp.mul(2.2);
+  const cell = floor(scaled);
+  const f = fract(scaled).sub(0.5);
+  const rnd = roadHashTsl(cell);
+  const phase = fract(t.mul(1.45).add(rnd));
+  const dist = length(f);
+  const ring = sin(dist.sub(phase.mul(0.45)).mul(42.0))
+    .mul(exp(dist.mul(-7.5)))
+    .mul(float(1.0).sub(phase));
+  return ring.mul(step(dist, 0.48));
+});
+
 /**
- * Injects 4-step Parallax Occlusion Mapping (POM) + mortar-crevice self-shadowing
- * using screen-space dFdx/dFdy cotangent frames (zero vertex tangents required).
- * Works on both Gotthard Tremola cobblestones and Swiss dry-stone retaining walls!
+ * Unrolled 4-step TSL Parallax Occlusion Mapping (POM) + mortar crevice AO using
+ * screen-space dFdx/dFdy cotangent frames (zero vertex tangents required, 100% WebGPU native!).
  */
-function injectPomRelief(
-  shader: THREE.WebGLProgramParametersWithUniforms,
-  heightMap: THREE.DataTexture,
-  pomScale: number,
-  worldPosVar: string,
-): void {
-  shader.uniforms['uPomHeightMap'] = { value: heightMap };
-  shader.fragmentShader = shader.fragmentShader
-    .replace(
-      '#include <common>',
-      `#include <common>
-      uniform sampler2D uPomHeightMap;
-      vec2 computePomUv(vec2 baseUv, vec3 worldPos, vec3 viewDirW, float scale, out float outHeight) {
-        vec3 dp1 = dFdx(worldPos);
-        vec3 dp2 = dFdy(worldPos);
-        vec2 duv1 = dFdx(baseUv);
-        vec2 duv2 = dFdy(baseUv);
-        float det = duv1.x * duv2.y - duv1.y * duv2.x;
-        if (abs(det) < 1e-6) {
-          outHeight = texture2D(uPomHeightMap, baseUv).r;
-          return baseUv;
-        }
-        float invDet = 1.0 / det;
-        vec3 T = normalize((dp1 * duv2.y - dp2 * duv1.y) * invDet + vec3(1e-5, 0.0, 0.0));
-        vec3 B = normalize((-dp1 * duv2.x + dp2 * duv1.x) * invDet + vec3(0.0, 0.0, 1e-5));
-        vec3 N = normalize(cross(dp1, dp2) + vec3(0.0, 1e-5, 0.0));
-        vec3 vTan = vec3(dot(viewDirW, T), dot(viewDirW, B), max(0.22, abs(dot(viewDirW, N))));
-        vec2 pDir = (vTan.xy / vTan.z) * scale;
-        // 4-step linear height-map raymarch with sub-step linear interpolation
-        const float numSteps = 4.0;
-        float stepDepth = 1.0 / numSteps;
-        vec2 dUv = pDir * stepDepth;
-        vec2 curUv = baseUv;
-        float curLayer = 0.0;
-        float curH = texture2D(uPomHeightMap, curUv).r;
-        float prevH = curH;
-        for (int i = 0; i < 4; i++) {
-          if (curLayer >= 1.0 - curH) break;
-          prevH = curH;
-          curUv -= dUv;
-          curLayer += stepDepth;
-          curH = texture2D(uPomHeightMap, curUv).r;
-        }
-        float afterD = (1.0 - curH) - curLayer;
-        float beforeD = (1.0 - prevH) - (curLayer - stepDepth);
-        float weight = clamp(afterD / max(afterD - beforeD, 1e-4), 0.0, 1.0);
-        vec2 finalUv = mix(curUv, curUv + dUv, weight);
-        outHeight = texture2D(uPomHeightMap, finalUv).r;
-        return finalUv;
-      }`,
-    )
-    .replace(
-      '#include <map_fragment>',
-      `float pomCreviceH = 1.0;
-      #ifdef USE_MAP
-        vec3 pomViewW = normalize(cameraPosition - ${worldPosVar} + vec3(0.0, 1e-5, 0.0));
-        float pomFade = 1.0 - smoothstep(14.0, 68.0, length(cameraPosition - ${worldPosVar}));
-        vec2 pomUv = pomFade > 0.01
-          ? computePomUv(vMapUv, ${worldPosVar}, pomViewW, ${pomScale.toFixed(4)} * pomFade, pomCreviceH)
-          : vMapUv;
-        vec4 sampledDiffuseColor = texture2D( map, pomUv );
-        diffuseColor *= sampledDiffuseColor;
-        // Subtle crevice ambient occlusion inside deep cobble/ashlar mortar joints
-        diffuseColor.rgb *= mix(1.0, 0.68 + 0.36 * pomCreviceH, pomFade);
-      #endif`,
-    );
+function buildPomUvAndCrevice(heightMap: THREE.DataTexture, pomScale: number) {
+  const baseUv = uv();
+  const toCam = cameraPosition.sub(positionWorld);
+  const camDist = length(toCam);
+  const viewDirW = toCam.div(max(camDist, float(0.0001)));
+  const pomFade = float(1.0).sub(smoothstep(14.0, 68.0, camDist));
+
+  const dp1 = dFdx(positionWorld);
+  const dp2 = dFdy(positionWorld);
+  const duv1 = dFdx(baseUv);
+  const duv2 = dFdy(baseUv);
+  const det = duv1.x.mul(duv2.y).sub(duv1.y.mul(duv2.x));
+  const safeDet = select(abs(det).greaterThan(0.000001), det, float(1.0));
+  const invDet = float(1.0).div(safeDet);
+
+  const T = normalize(dp1.mul(duv2.y).sub(dp2.mul(duv1.y)).mul(invDet).add(vec3(0.00001, 0.0, 0.0)));
+  const B = normalize(dp2.mul(duv1.x).sub(dp1.mul(duv2.x)).mul(invDet).add(vec3(0.0, 0.0, 0.00001)));
+  const N = normalize(cross(dp1, dp2).add(vec3(0.0, 0.00001, 0.0)));
+
+  const vTanZ = max(float(0.22), abs(dot(viewDirW, N)));
+  const pDir = vec2(dot(viewDirW, T), dot(viewDirW, B))
+    .div(vTanZ)
+    .mul(float(pomScale).mul(pomFade))
+    .mul(select(abs(det).greaterThan(0.000001), float(1.0), float(0.0)));
+
+  // Fast branch-free 4-step parallax height march
+  const dUv = pDir.mul(0.25);
+  const h0 = texture(heightMap, baseUv).r;
+  const uv1 = baseUv.sub(dUv.mul(float(1.0).sub(h0)));
+  const h1 = texture(heightMap, uv1).r;
+  const uv2 = uv1.sub(dUv.mul(max(float(0.0), float(0.75).sub(h1))));
+  const h2 = texture(heightMap, uv2).r;
+  const uv3 = uv2.sub(dUv.mul(max(float(0.0), float(0.50).sub(h2))));
+  const finalH = texture(heightMap, uv3).r;
+  const creviceAo = mix(float(1.0), float(0.68).add(finalH.mul(0.36)), pomFade);
+
+  return { pomUv: uv3, creviceAo };
 }
 
 /**
- * Injects world-space puddles, optical wet darkening, mirror roughness reduction,
- * animated concentric raindrop ripples, and optional 4-step POM into a road material.
+ * Native WebGPU / TSL road shader: optical wet darkening, mirror puddles, raindrop ripples,
+ * close-up dry mineral glint, and optional 4-step POM cobble/stone relief.
  */
-function applyWetRoadShader(
-  material: THREE.MeshStandardMaterial,
+function applyWetRoadTsl(
+  material: MeshStandardNodeMaterial,
+  albedoTex: THREE.Texture,
+  roughnessTex: THREE.Texture | null,
+  baseRoughness: number,
   uniforms: WetRoadUniforms,
   puddleBias = 1.0,
   pomHeightMap?: THREE.DataTexture,
   pomScale = 0.0,
 ): void {
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms['uWetness'] = uniforms.uWetness;
-    shader.uniforms['uRainIntensity'] = uniforms.uRainIntensity;
-    shader.uniforms['uTime'] = uniforms.uTime;
+  const sampleUv = pomHeightMap && pomScale > 0 ? buildPomUvAndCrevice(pomHeightMap, pomScale) : null;
+  const texUv = sampleUv ? sampleUv.pomUv : uv();
+  const baseCol = texture(albedoTex, texUv).rgb;
+  const creviceMult = sampleUv ? sampleUv.creviceAo : float(1.0);
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        varying vec3 vRoadWorldPos;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
-      );
+  const wetNoise = roadNoiseTsl(positionWorld.xz.mul(0.16))
+    .mul(0.65)
+    .add(roadNoiseTsl(positionWorld.xz.mul(0.55)).mul(0.35));
+  const puddleMask = smoothstep(
+    float(0.62).sub(uniforms.uWetness.mul(0.42)),
+    float(0.85).sub(uniforms.uWetness.mul(0.35)),
+    wetNoise,
+  )
+    .mul(uniforms.uWetness)
+    .mul(puddleBias);
+  const dampFactor = clamp(uniforms.uWetness.mul(0.85).add(puddleMask.mul(0.45)), 0.0, 1.0);
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uWetness;
-        uniform float uRainIntensity;
-        uniform float uTime;
-        varying vec3 vRoadWorldPos;
+  material.colorNode = baseCol.mul(creviceMult).mul(mix(float(1.0), float(0.48), dampFactor));
 
-        float roadHash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-        }
-        float roadNoise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(roadHash(i), roadHash(i + vec2(1.0, 0.0)), u.x),
-            mix(roadHash(i + vec2(0.0, 1.0)), roadHash(i + vec2(1.0, 1.0)), u.x),
-            u.y
-          );
-        }
-        float rainRipple(vec2 wp, float t) {
-          vec2 cell = floor(wp * 2.2);
-          vec2 f = fract(wp * 2.2) - 0.5;
-          float rnd = roadHash(cell);
-          float phase = fract(t * 1.45 + rnd);
-          float dist = length(f);
-          float ring = sin((dist - phase * 0.45) * 42.0) * exp(-dist * 7.5) * (1.0 - phase);
-          return ring * step(dist, 0.48);
-        }`,
-      )
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        float wetNoise = roadNoise(vRoadWorldPos.xz * 0.16) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.55) * 0.35;
-        float puddleMask = smoothstep(0.62 - uWetness * 0.42, 0.85 - uWetness * 0.35, wetNoise) * uWetness * ${puddleBias.toFixed(2)};
-        float dampFactor = clamp(uWetness * 0.85 + puddleMask * 0.45, 0.0, 1.0);
-        // Porous wet stone/asphalt absorbs light and darkens realistically
-        diffuseColor.rgb *= mix(1.0, 0.48, dampFactor);`,
-      )
-      .replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        float wNoiseR = roadNoise(vRoadWorldPos.xz * 0.16) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.55) * 0.35;
-        float pMaskR = smoothstep(0.62 - uWetness * 0.42, 0.85 - uWetness * 0.35, wNoiseR) * uWetness * ${puddleBias.toFixed(2)};
-        // Subtle close-up mineral aggregate glint on dry sun-warmed tarmac (faded cleanly past 20m)
-        float roadCamD = length(cameraPosition - vRoadWorldPos);
-        float glintFade = 1.0 - smoothstep(6.0, 22.0, roadCamD);
-        float glint = smoothstep(0.955, 1.0, roadHash(floor(vRoadWorldPos.xz * 22.0))) * (1.0 - uWetness) * glintFade;
-        float wetRough = mix(roughnessFactor - glint * 0.16, roughnessFactor * 0.40, uWetness);
-        roughnessFactor = mix(wetRough, 0.04, pMaskR);
-        if (uRainIntensity > 0.05 && pMaskR > 0.12) {
-          float rip = rainRipple(vRoadWorldPos.xz, uTime) + rainRipple(vRoadWorldPos.xz + vec2(3.7, 1.9), uTime * 1.13);
-          roughnessFactor = clamp(roughnessFactor + abs(rip) * 0.16 * min(1.0, uRainIntensity * 0.18), 0.04, 0.95);
-        }`,
-      );
-    if (pomHeightMap && pomScale > 0) {
-      injectPomRelief(shader, pomHeightMap, pomScale, 'vRoadWorldPos');
-    }
-    injectAerialPerspective(shader);
-  };
-  material.customProgramCacheKey = () =>
-    `swiss-wet-road-${puddleBias.toFixed(2)}-${pomScale.toFixed(3)}-p5`;
+  // Roughness: close-up dry tarmac aggregate glint + wet film + mirror puddles + raindrop ripples
+  const baseR = roughnessTex ? texture(roughnessTex, texUv).r.mul(baseRoughness) : float(baseRoughness);
+  const roadCamD = length(cameraPosition.sub(positionWorld));
+  const glintFade = float(1.0).sub(smoothstep(6.0, 22.0, roadCamD));
+  const glint = smoothstep(0.955, 1.0, roadHashTsl(floor(positionWorld.xz.mul(22.0))))
+    .mul(float(1.0).sub(uniforms.uWetness))
+    .mul(glintFade);
+  const wetRough = mix(baseR.sub(glint.mul(0.16)), baseR.mul(0.40), uniforms.uWetness);
+  let finalRough = mix(wetRough, float(0.04), puddleMask);
+
+  const rainActive = smoothstep(0.05, 0.25, uniforms.uRainIntensity).mul(smoothstep(0.12, 0.25, puddleMask));
+  const rip = rainRippleTsl(positionWorld.xz, uniforms.uTime).add(
+    rainRippleTsl(positionWorld.xz.add(vec2(3.7, 1.9)), uniforms.uTime.mul(1.13)),
+  );
+  finalRough = clamp(
+    finalRough.add(abs(rip).mul(0.16).mul(min(float(1.0), uniforms.uRainIntensity.mul(0.18))).mul(rainActive)),
+    0.04,
+    0.95,
+  );
+  material.roughnessNode = finalRough;
 }
 
 function buildAsphaltPbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): THREE.MeshStandardMaterial {
+): MeshStandardNodeMaterial {
   const size = 512;
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
@@ -365,18 +351,16 @@ function buildAsphaltPbr(
 
   disposables.push(albedo, normalMap, roughnessMap);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: albedo,
+  const mat = new MeshStandardNodeMaterial({
     normalMap,
     normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap,
     roughness: 1.0,
     metalness: 0.04,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  applyWetRoadShader(mat, uniforms, 1.0);
+  applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 1.0);
   disposables.push(mat);
   return mat;
 }
@@ -384,7 +368,7 @@ function buildAsphaltPbr(
 function buildCobblestonePbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): THREE.MeshStandardMaterial {
+): MeshStandardNodeMaterial {
   const size = 512;
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
@@ -479,19 +463,17 @@ function buildCobblestonePbr(
 
   disposables.push(albedo, normalMap, roughnessMap, heightMap);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: albedo,
+  const mat = new MeshStandardNodeMaterial({
     normalMap,
     normalScale: new THREE.Vector2(1.35, 1.35),
-    roughnessMap,
     roughness: 1.0,
     metalness: 0.05,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  // Phase P5: 4-step Parallax Occlusion Mapping on iconic Gotthard Tremola cobblestones!
-  applyWetRoadShader(mat, uniforms, 0.85, heightMap, 0.032);
+  // 4-step TSL Parallax Occlusion Mapping on iconic Gotthard Tremola cobblestones!
+  applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 0.85, heightMap, 0.032);
   disposables.push(mat);
   return mat;
 }
@@ -499,7 +481,7 @@ function buildCobblestonePbr(
 function buildGravelPbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): THREE.MeshStandardMaterial {
+): MeshStandardNodeMaterial {
   const size = 256;
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
@@ -538,15 +520,13 @@ function buildGravelPbr(
   const roughnessMap = grayscaleToDataTexture(rough, size);
   disposables.push(albedo, normalMap, roughnessMap);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: albedo,
+  const mat = new MeshStandardNodeMaterial({
     normalMap,
     normalScale: new THREE.Vector2(1.0, 1.0),
-    roughnessMap,
     roughness: 1.0,
     metalness: 0.0,
   });
-  applyWetRoadShader(mat, uniforms, 0.55);
+  applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 0.55);
   disposables.push(mat);
   return mat;
 }
@@ -555,7 +535,7 @@ function buildSimpleSurfacePbr(
   kind: 'concrete' | 'wood',
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): THREE.MeshStandardMaterial {
+): MeshStandardNodeMaterial {
   const size = 256;
   const height = new Float32Array(size * size);
   const canvas = document.createElement('canvas');
@@ -598,20 +578,20 @@ function buildSimpleSurfacePbr(
   const normalMap = heightfieldToNormalTexture(height, size, 1.5);
   disposables.push(albedo, normalMap);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: albedo,
+  const baseRough = kind === 'concrete' ? 0.82 : 0.86;
+  const mat = new MeshStandardNodeMaterial({
     normalMap,
-    roughness: kind === 'concrete' ? 0.82 : 0.86,
+    roughness: baseRough,
     metalness: 0.02,
   });
-  applyWetRoadShader(mat, uniforms, 0.75);
+  applyWetRoadTsl(mat, albedo, null, baseRough, uniforms, 0.75);
   disposables.push(mat);
   return mat;
 }
 
 function buildRetainingWallPbr(
   disposables: Array<{ dispose: () => void }>,
-): THREE.MeshStandardMaterial {
+): MeshStandardNodeMaterial {
   const size = 256;
   const height = new Float32Array(size * size);
   const canvas = document.createElement('canvas');
@@ -659,25 +639,14 @@ function buildRetainingWallPbr(
   const heightMap = grayscaleToDataTexture(height, size);
   disposables.push(albedo, normalMap, heightMap);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: albedo,
+  const mat = new MeshStandardNodeMaterial({
     normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
     roughness: 0.92,
     metalness: 0.0,
   });
-  mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWallWorldPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWallWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <common>',
-      '#include <common>\nvarying vec3 vWallWorldPos;',
-    );
-    injectPomRelief(shader, heightMap, 0.022, 'vWallWorldPos');
-    injectAerialPerspective(shader);
-  };
-  mat.customProgramCacheKey = () => 'swiss-retaining-wall-pom-p5';
+  const { pomUv, creviceAo } = buildPomUvAndCrevice(heightMap, 0.022);
+  mat.colorNode = texture(albedo, pomUv).rgb.mul(creviceAo);
   disposables.push(mat);
   return mat;
 }
@@ -685,9 +654,9 @@ function buildRetainingWallPbr(
 export function createRoadMaterialSuite(): RoadMaterialSuite {
   const disposables: Array<{ dispose: () => void }> = [];
   const uniforms: WetRoadUniforms = {
-    uWetness: { value: 0 },
-    uRainIntensity: { value: 0 },
-    uTime: { value: 0 },
+    uWetness: uniform(0.0),
+    uRainIntensity: uniform(0.0),
+    uTime: uniform(0.0),
   };
 
   const asphalt = buildAsphaltPbr(uniforms, disposables);
@@ -810,8 +779,8 @@ export function createKmMilestoneSignTexture(
 }
 
 export interface NetworkRoadMaterialSuite {
-  major: THREE.MeshStandardMaterial;
-  minor: THREE.MeshStandardMaterial;
+  major: MeshStandardNodeMaterial;
+  minor: MeshStandardNodeMaterial;
   uniforms: WetRoadUniforms;
   dispose: () => void;
 }
@@ -820,7 +789,7 @@ function buildNetworkAsphaltMaterial(
   isMajor: boolean,
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): THREE.MeshStandardMaterial {
+): MeshStandardNodeMaterial {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -882,15 +851,15 @@ function buildNetworkAsphaltMaterial(
   albedo.anisotropy = 8;
   disposables.push(albedo);
 
-  const mat = new THREE.MeshStandardMaterial({
-    map: albedo,
-    roughness: isMajor ? 0.82 : 0.88,
+  const netRough = isMajor ? 0.82 : 0.88;
+  const mat = new MeshStandardNodeMaterial({
+    roughness: netRough,
     metalness: 0.04,
     polygonOffset: true,
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1,
   });
-  applyWetRoadShader(mat, uniforms, isMajor ? 0.9 : 0.65);
+  applyWetRoadTsl(mat, albedo, null, netRough, uniforms, isMajor ? 0.9 : 0.65);
   disposables.push(mat);
   return mat;
 }
@@ -902,9 +871,9 @@ function buildNetworkAsphaltMaterial(
 export function createNetworkRoadMaterialSuite(): NetworkRoadMaterialSuite {
   const disposables: Array<{ dispose: () => void }> = [];
   const uniforms: WetRoadUniforms = {
-    uWetness: { value: 0 },
-    uRainIntensity: { value: 0 },
-    uTime: { value: 0 },
+    uWetness: uniform(0.0),
+    uRainIntensity: uniform(0.0),
+    uTime: uniform(0.0),
   };
   const major = buildNetworkAsphaltMaterial(true, uniforms, disposables);
   const minor = buildNetworkAsphaltMaterial(false, uniforms, disposables);

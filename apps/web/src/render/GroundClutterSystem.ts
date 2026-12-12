@@ -1,9 +1,24 @@
 import * as THREE from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  max,
+  normalize,
+  positionLocal,
+  positionWorld,
+  sin,
+  smoothstep,
+  uniform,
+  vec3,
+} from 'three/tsl';
 import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
-import { injectAerialPerspective, SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
+import { SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
 
 function cHash2(x: number, z: number): number {
   const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
@@ -13,7 +28,7 @@ function cHash2(x: number, z: number): number {
 /**
  * Genuine 3D multi-blade curved meadow grass & wildflower tuft (zero alpha cards -> zero GTAO boxes).
  */
-function createLushGrassClumpGeometry(): THREE.BufferGeometry {
+export function createLushGrassClumpGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
@@ -94,7 +109,7 @@ function createLushGrassClumpGeometry(): THREE.BufferGeometry {
  * Genuine 3D arching Swiss woodland fern rosette (7 tapered curved fronds radiating from root crown)
  * that carpets shaded spruce/beech forest floors (100% opaque 3D geometry -> zero GTAO boxes).
  */
-function createWoodlandFernGeometry(): THREE.BufferGeometry {
+export function createWoodlandFernGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
@@ -150,71 +165,47 @@ function createWoodlandFernGeometry(): THREE.BufferGeometry {
   return geom;
 }
 
-function applyClutterWindShader(
-  material: THREE.MeshStandardMaterial,
-  uniforms: { uTime: { value: number }; uWindStrength: { value: number }; uWindDir: { value: THREE.Vector2 } },
+function applyClutterWindTsl(
+  material: MeshStandardNodeMaterial,
+  uniforms: {
+    uTime: ReturnType<typeof uniform<number>>;
+    uWindStrength: ReturnType<typeof uniform<number>>;
+    uWindDir: ReturnType<typeof uniform<THREE.Vector2>>;
+  },
   swayAmt: number,
 ): void {
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms['uTime'] = uniforms.uTime;
-    shader.uniforms['uWindStrength'] = uniforms.uWindStrength;
-    shader.uniforms['uWindDir'] = uniforms.uWindDir;
-    shader.uniforms['uSssSunDir'] = SHARED_AERIAL_UNIFORMS.uAtmoSunDir;
-    shader.uniforms['uSssSunColor'] = SHARED_AERIAL_UNIFORMS.uAtmoSunColor;
-    shader.uniforms['uSssDaylight'] = SHARED_AERIAL_UNIFORMS.uAtmoDaylight;
+  const wave = sin(
+    uniforms.uTime
+      .mul(float(2.2).add(uniforms.uWindStrength.mul(0.25)))
+      .add(positionWorld.x.mul(0.35))
+      .add(positionWorld.z.mul(0.35)),
+  )
+    .mul(0.65)
+    .add(
+      sin(
+        uniforms.uTime
+          .mul(4.1)
+          .add(positionWorld.x.mul(0.72))
+          .sub(positionWorld.z.mul(0.64)),
+      ).mul(0.35),
+    );
+  const h = max(float(0.0), positionLocal.y.sub(0.04));
+  const sway = h.mul(h).mul(swayAmt).mul(float(0.35).add(uniforms.uWindStrength.mul(0.16)));
 
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uTime;
-        uniform float uWindStrength;
-        uniform vec2 uWindDir;
-        varying float vClutterY;
-        varying vec3 vClutterWPos;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        vClutterY = transformed.y;
-        #ifdef USE_INSTANCING
-          vec3 iPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-        #else
-          vec3 iPos = vec3(0.0);
-        #endif
-        float wave = sin(uTime * (2.2 + uWindStrength * 0.25) + iPos.x * 0.35 + iPos.z * 0.35) * 0.65
-                   + sin(uTime * 4.1 + iPos.x * 0.72 - iPos.z * 0.64) * 0.35;
-        float sway = max(0.0, transformed.y - 0.04) * max(0.0, transformed.y - 0.04) * ${swayAmt.toFixed(3)} * (0.35 + uWindStrength * 0.16);
-        transformed.x += uWindDir.x * wave * sway;
-        transformed.z += uWindDir.y * wave * sway;
-        #ifdef USE_INSTANCING
-          vClutterWPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
-        #else
-          vClutterWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        #endif`,
-      );
+  material.positionNode = vec3(
+    positionLocal.x.add(uniforms.uWindDir.x.mul(wave).mul(sway)),
+    positionLocal.y,
+    positionLocal.z.add(uniforms.uWindDir.y.mul(wave).mul(sway)),
+  );
 
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform vec3 uSssSunDir;
-        uniform vec3 uSssSunColor;
-        uniform float uSssDaylight;
-        varying float vClutterY;
-        varying vec3 vClutterWPos;`,
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        vec3 cView = normalize(vClutterWPos - cameraPosition + vec3(0.0, 1e-5, 0.0));
-        float back = clamp(dot(cView, normalize(uSssSunDir)), 0.0, 1.0);
-        float sss = back * back * back;
-        totalEmissiveRadiance += diffuseColor.rgb * uSssSunColor * vec3(1.1, 1.35, 0.55) * (sss * 0.52) * smoothstep(0.05, 0.35, vClutterY) * uSssDaylight;`,
-      );
-    injectAerialPerspective(shader);
-  };
-  material.customProgramCacheKey = () => `swiss-ground-clutter-${swayAmt.toFixed(3)}`;
+  const cView = normalize(positionWorld.sub(cameraPosition).add(vec3(0.0, 0.00001, 0.0)));
+  const back = clamp(dot(cView, normalize(SHARED_AERIAL_UNIFORMS.uAtmoSunDir)), 0.0, 1.0);
+  const sss = back.mul(back).mul(back);
+  material.emissiveNode = SHARED_AERIAL_UNIFORMS.uAtmoSunColor
+    .mul(vec3(0.24, 0.38, 0.12))
+    .mul(sss.mul(0.52))
+    .mul(smoothstep(0.05, 0.35, positionLocal.y))
+    .mul(SHARED_AERIAL_UNIFORMS.uAtmoDaylight);
 }
 
 /**
@@ -226,12 +217,14 @@ function applyClutterWindShader(
 export class GroundClutterSystem {
   public readonly group = new THREE.Group();
   private readonly windUniforms = {
-    uTime: { value: 0 },
-    uWindStrength: { value: 2.0 },
-    uWindDir: { value: new THREE.Vector2(1, 0) },
+    uTime: uniform(0.0),
+    uWindStrength: uniform(2.0),
+    uWindDir: uniform(new THREE.Vector2(1, 0)),
   };
 
-  private readonly maxGrass = 3200;
+  // Keep WebGL2 / fallback InstancedMesh capacity <= 1000 (1000 * 64B = 64,000B <= 65,536B WebGPU UBO cap!)
+  // On WebGPU, ComputeGrassSystem takes over with 24,000-40,000 StorageBuffer instances.
+  private readonly maxGrass = 1000;
   private readonly maxFerns = 850;
   private readonly grassInst: THREE.InstancedMesh;
   private readonly fernInst: THREE.InstancedMesh;
@@ -250,26 +243,26 @@ export class GroundClutterSystem {
     this.group.name = 'SwissGroundClutterGroup';
 
     const grassGeom = createLushGrassClumpGeometry();
-    const grassMat = new THREE.MeshStandardMaterial({
+    const grassMat = new MeshStandardNodeMaterial({
       vertexColors: true,
       side: THREE.DoubleSide,
       roughness: 0.85,
       metalness: 0.0,
     });
-    applyClutterWindShader(grassMat, this.windUniforms, 0.65);
+    applyClutterWindTsl(grassMat, this.windUniforms, 0.65);
     this.grassInst = new THREE.InstancedMesh(grassGeom, grassMat, this.maxGrass);
     this.grassInst.count = 0;
     this.grassInst.frustumCulled = false;
     this.grassInst.receiveShadow = true;
 
     const fernGeom = createWoodlandFernGeometry();
-    const fernMat = new THREE.MeshStandardMaterial({
+    const fernMat = new MeshStandardNodeMaterial({
       vertexColors: true,
       side: THREE.DoubleSide,
       roughness: 0.82,
       metalness: 0.0,
     });
-    applyClutterWindShader(fernMat, this.windUniforms, 0.32);
+    applyClutterWindTsl(fernMat, this.windUniforms, 0.32);
     this.fernInst = new THREE.InstancedMesh(fernGeom, fernMat, this.maxFerns);
     this.fernInst.count = 0;
     this.fernInst.frustumCulled = false;
@@ -278,6 +271,10 @@ export class GroundClutterSystem {
 
     this.disposables.push(grassGeom, grassMat, fernGeom, fernMat);
     this.group.add(this.grassInst, this.fernInst);
+  }
+
+  public getInstanceCounts(): { grass: number; ferns: number } {
+    return { grass: this.grassInst.count, ferns: this.fernInst.count };
   }
 
   public setRoute(route: RoutePackage | null): void {

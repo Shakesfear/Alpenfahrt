@@ -35,6 +35,7 @@ interface RideStoreState {
   telemetry: TelemetryFrame | null;
   fps: number;
   drawCalls: number;
+  rendererBackend: 'WebGPU' | 'WebGL2' | 'Init';
   terrain: TerrainStatus;
   buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' };
 
@@ -56,6 +57,7 @@ interface RideStoreState {
     drawCalls: number,
     terrain: TerrainStatus,
     buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' },
+    rendererBackend: 'WebGPU' | 'WebGL2' | 'Init',
   ) => void;
 }
 
@@ -74,6 +76,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   telemetry: null,
   fps: 60,
   drawCalls: 0,
+  rendererBackend: 'Init',
   terrain: { nearLoaded: 0, farLoaded: 0, pending: 0, error: null },
   buildings: { count: 0, source: 'none' },
 
@@ -93,6 +96,6 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   setPaused: (paused) => set({ paused }),
   setLoadingRoute: (loadingRoute) => set({ loadingRoute }),
   setImportError: (importError) => set({ importError }),
-  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain, buildings) =>
-    set({ telemetry, fps, drawCalls, terrain, buildings }),
+  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain, buildings, rendererBackend) =>
+    set({ telemetry, fps, drawCalls, terrain, buildings, rendererBackend }),
 }));

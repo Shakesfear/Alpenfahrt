@@ -149,6 +149,7 @@ export const App: React.FC = () => {
     telemetry,
     fps,
     drawCalls,
+    rendererBackend,
     terrain,
     buildings,
     setRoutes,
@@ -186,6 +187,7 @@ export const App: React.FC = () => {
         snap.drawCalls,
         snap.terrain,
         snap.buildings,
+        snap.rendererBackend,
       );
     });
     sceneRef.current = mgr;
@@ -607,7 +609,7 @@ export const App: React.FC = () => {
             </div>
           </div>
           <span className="perf-pill">
-            {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} ·{' '}
+            {rendererBackend} · {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} ·{' '}
             {buildings.source === 'swiss3d'
               ? `B3D:${buildings.count}`
               : `B:${buildings.count}`}

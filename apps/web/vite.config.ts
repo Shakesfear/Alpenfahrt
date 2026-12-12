@@ -13,7 +13,12 @@ export default defineConfig({
       },
     },
   },
+  optimizeDeps: {
+    esbuildOptions: {
+      target: 'esnext',
+    },
+  },
   build: {
-    target: 'es2023',
+    target: 'esnext',
   },
 });
