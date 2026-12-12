@@ -4,7 +4,7 @@ import type { RoutePackage } from '@swiss-cycling/shared';
 import type { WaterPolygonLV95 } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 import { resolveWaterBodyHeight } from './waterGeometry.js';
-import { injectAerialPerspective } from './aerialPerspective.js';
+import { injectAerialPerspective, SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
 
 interface WaterUniforms {
   uTime: { value: number };
@@ -316,6 +316,9 @@ export class WaterSystem {
       shader.uniforms['uTime'] = uniforms.uTime;
       shader.uniforms['uWindDir'] = uniforms.uWindDir;
       shader.uniforms['uWindSpeed'] = uniforms.uWindSpeed;
+      shader.uniforms['uWaterSunDir'] = SHARED_AERIAL_UNIFORMS.uAtmoSunDir;
+      shader.uniforms['uWaterSunColor'] = SHARED_AERIAL_UNIFORMS.uAtmoSunColor;
+      shader.uniforms['uWaterDaylight'] = SHARED_AERIAL_UNIFORMS.uAtmoDaylight;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -336,6 +339,9 @@ export class WaterSystem {
           uniform float uTime;
           uniform vec2 uWindDir;
           uniform float uWindSpeed;
+          uniform vec3 uWaterSunDir;
+          uniform vec3 uWaterSunColor;
+          uniform float uWaterDaylight;
           varying vec3 vWaterWorldPos;
 
           float wWave(vec2 p, float t) {
@@ -349,44 +355,63 @@ export class WaterSystem {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          vec3 waterToCam = cameraPosition - vWaterWorldPos;
+          float waterDist = length(waterToCam);
+          vec3 viewDirW = waterToCam / max(waterDist, 1e-4);
+          // Distance-attenuated ripples prevent moire aliasing across distant lakes like Klingnauer Stausee
+          float rippleDistFade = 1.0 - smoothstep(140.0, 900.0, waterDist);
+
           vec2 wDrift = uWindDir * uTime * (0.32 + uWindSpeed * 0.08);
-          vec2 wUv = vWaterWorldPos.xz * 0.42 + wDrift;
-          float rip = wWave(wUv, uTime);
-          float swell = sin(vWaterWorldPos.x * 0.035 + vWaterWorldPos.z * 0.028 + uTime * 0.4) * 0.5 + 0.5;
-          vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos + vec3(0.0, 1e-5, 0.0));
+          vec2 wUv = vWaterWorldPos.xz * 0.38 + wDrift;
+          float rip = wWave(wUv, uTime) * rippleDistFade;
+          float swell = sin(vWaterWorldPos.x * 0.025 + vWaterWorldPos.z * 0.022 + uTime * 0.35) * 0.5 + 0.5;
           float f0 = clamp(1.0 - max(dot(viewDirW, vec3(0.0, 1.0, 0.0)), 0.0), 0.0, 1.0);
           float fresnel = f0 * f0 * f0;
+
           vec3 deepAlpine = vec3(0.02, 0.13, 0.23);
-          vec3 shallowTeal = vec3(0.04, 0.25, 0.34);
+          vec3 shallowTeal = vec3(0.04, 0.25, 0.35);
           vec3 grazingBlue = vec3(0.16, 0.38, 0.58);
-          diffuseColor.rgb = mix(deepAlpine, shallowTeal, clamp(0.35 + 0.35 * swell + 0.25 * rip, 0.0, 1.0));
-          diffuseColor.rgb = mix(diffuseColor.rgb, grazingBlue, fresnel * 0.32);`,
+          diffuseColor.rgb = mix(deepAlpine, shallowTeal, clamp(0.32 + 0.36 * swell + 0.24 * rip, 0.0, 1.0));
+          diffuseColor.rgb = mix(diffuseColor.rgb, grazingBlue, fresnel * 0.36);`,
         )
         .replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
           {
             vec2 nDrift = uWindDir * uTime * (0.42 + uWindSpeed * 0.10);
-            vec2 nUv = vWaterWorldPos.xz * 0.72 + nDrift;
-            float eps = 0.14;
+            vec2 nUv = vWaterWorldPos.xz * 0.68 + nDrift;
+            float eps = 0.15;
             float hC = wWave(nUv, uTime);
             float hX = wWave(nUv + vec2(eps, 0.0), uTime);
             float hZ = wWave(nUv + vec2(0.0, eps), uTime);
-            float rippleAmp = clamp(0.09 + uWindSpeed * 0.018, 0.09, 0.26);
+            float rippleAmp = clamp(0.09 + uWindSpeed * 0.018, 0.09, 0.26) * (0.25 + 0.75 * rippleDistFade);
             vec3 worldPerturb = normalize(vec3((hC - hX) / eps * rippleAmp, 1.0, (hC - hZ) / eps * rippleAmp));
-            vec3 viewPerturb = normalize((viewMatrix * vec4(worldPerturb, 0.0)).xyz);
+            vec3 viewPerturb = normalize((viewMatrix * vec4(worldPerturb, 0.0)).xyz + vec3(0.0, 0.0, 1e-5));
             normal = normalize(mix(normal, viewPerturb, 0.9));
           }`,
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          float ripR = wWave(vWaterWorldPos.xz * 1.25 + uWindDir * uTime * 0.55, uTime * 1.15);
-          roughnessFactor = clamp(0.09 + abs(ripR) * 0.18 + uWindSpeed * 0.008, 0.07, 0.34);`,
+          float ripR = wWave(vWaterWorldPos.xz * 1.15 + uWindDir * uTime * 0.55, uTime * 1.15) * rippleDistFade;
+          roughnessFactor = clamp(0.08 + abs(ripR) * 0.16 + uWindSpeed * 0.007, 0.05, 0.30);`,
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          // Crisp sparkling alpine sun glitter path across rippled lake water
+          vec3 wSunHalf = normalize(normalize(uWaterSunDir) + viewDirW + vec3(0.0, 1e-5, 0.0));
+          float glintN = wWave(vWaterWorldPos.xz * 1.65 + uWindDir * uTime * 0.7, uTime * 1.35) * 0.16;
+          vec3 glintNorm = normalize(vec3(glintN, 1.0, -glintN * 0.8));
+          float nh = clamp(dot(glintNorm, wSunHalf), 0.0, 1.0);
+          float nh4 = nh * nh * nh * nh;
+          float nh16 = nh4 * nh4 * nh4 * nh4;
+          float sunSparkle = nh16 * nh16 * nh16 * (0.35 + 0.65 * rippleDistFade);
+          totalEmissiveRadiance += uWaterSunColor * sunSparkle * 1.45 * uWaterDaylight;`,
         );
       injectAerialPerspective(shader);
     };
-    mat.customProgramCacheKey = () => 'swiss-alpine-water-v3-p1';
+    mat.customProgramCacheKey = () => 'swiss-alpine-water-v4-p6';
     return mat;
   }
 

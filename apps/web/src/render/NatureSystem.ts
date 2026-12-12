@@ -3,7 +3,11 @@ import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
-import { injectAerialPerspective } from './aerialPerspective.js';
+import {
+  applyAerialPerspectiveToMaterial,
+  injectAerialPerspective,
+  SHARED_AERIAL_UNIFORMS,
+} from './aerialPerspective.js';
 
 interface TreePlacement {
   x: number;
@@ -11,6 +15,8 @@ interface TreePlacement {
   z: number;
   s: number;
   rot: number;
+  tiltX?: number;
+  tiltZ?: number;
   tint: THREE.Color;
 }
 
@@ -37,18 +43,25 @@ function hash(n: number): number {
 }
 
 /**
- * Injects smooth world-space vertex wind sway coupled to the real physics wind vector.
+ * Injects smooth world-space vertex wind sway coupled to the real physics wind vector,
+ * plus Phase P4 view-dependent sunlit Subsurface Scattering (SSS) leaf translucency
+ * and soft vertical crown ambient occlusion so trees look lush & volumetric.
  */
 function applyWindSwayShader(
   material: THREE.MeshStandardMaterial,
   uniforms: WindUniforms,
   swayScale: number,
   heightStart = 0.2,
+  sssStrength = 0.42,
+  crownAoHeight = 5.5,
 ): void {
   material.onBeforeCompile = (shader) => {
     shader.uniforms['uTime'] = uniforms.uTime;
     shader.uniforms['uWindStrength'] = uniforms.uWindStrength;
     shader.uniforms['uWindDir'] = uniforms.uWindDir;
+    shader.uniforms['uSssSunDir'] = SHARED_AERIAL_UNIFORMS.uAtmoSunDir;
+    shader.uniforms['uSssSunColor'] = SHARED_AERIAL_UNIFORMS.uAtmoSunColor;
+    shader.uniforms['uSssDaylight'] = SHARED_AERIAL_UNIFORMS.uAtmoDaylight;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -56,11 +69,14 @@ function applyWindSwayShader(
         `#include <common>
         uniform float uTime;
         uniform float uWindStrength;
-        uniform vec2 uWindDir;`,
+        uniform vec2 uWindDir;
+        varying float vFoliageLocalY;
+        varying vec3 vFoliageWorldPos;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+        vFoliageLocalY = transformed.y;
         float swayH = max(0.0, transformed.y - ${heightStart.toFixed(2)});
         #ifdef USE_INSTANCING
           vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
@@ -71,11 +87,46 @@ function applyWindSwayShader(
         float gust = sin(phase) * 0.65 + sin(phase * 2.3 + 1.4) * 0.35;
         float amp = swayH * swayH * ${swayScale.toFixed(4)} * (0.25 + uWindStrength * 0.14);
         transformed.x += uWindDir.x * gust * amp;
-        transformed.z += uWindDir.y * gust * amp;`,
+        transformed.z += uWindDir.y * gust * amp;
+        #ifdef USE_INSTANCING
+          vFoliageWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+        #else
+          vFoliageWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        #endif`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSssSunDir;
+        uniform vec3 uSssSunColor;
+        uniform float uSssDaylight;
+        varying float vFoliageLocalY;
+        varying vec3 vFoliageWorldPos;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Soft self-shadowing vertical canopy AO + organic dappled leaf-cluster variation
+        float crownAo = mix(0.56, 1.04, smoothstep(0.0, ${crownAoHeight.toFixed(2)}, vFoliageLocalY));
+        float leafDapple = 0.78 + 0.38 * fract(sin(dot(floor(vFoliageWorldPos.xz * 2.8 + vec2(vFoliageWorldPos.y * 2.2)), vec2(127.1, 311.7))) * 43758.5453);
+        diffuseColor.rgb *= crownAo * leafDapple;`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        // View-dependent sunlit foliage Subsurface Scattering (backlit emerald-gold needle/leaf translucency)
+        vec3 fViewDir = normalize(vFoliageWorldPos - cameraPosition + vec3(0.0, 1e-5, 0.0));
+        float backLit = clamp(dot(fViewDir, normalize(uSssSunDir)), 0.0, 1.0);
+        float sss = backLit * backLit * backLit;
+        float topExposure = smoothstep(0.0, ${(crownAoHeight * 0.85).toFixed(2)}, vFoliageLocalY);
+        totalEmissiveRadiance += diffuseColor.rgb * uSssSunColor * vec3(1.15, 1.35, 0.65) * (sss * ${sssStrength.toFixed(2)} + 0.05) * topExposure * uSssDaylight;`,
       );
     injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-wind-sway-${swayScale.toFixed(4)}-p1`;
+  material.customProgramCacheKey = () =>
+    `swiss-wind-sway-${swayScale.toFixed(4)}-${sssStrength.toFixed(2)}-p4`;
 }
 
 /**
@@ -145,53 +196,6 @@ function createSpruceBoughTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates an alpha-tested valley broadleaf foliage cluster texture (beech/birch/maple).
- */
-function createBroadleafTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-
-  const cx = size / 2;
-  const cy = size / 2;
-
-  // Inner dark twigs
-  ctx.strokeStyle = '#473626';
-  ctx.lineWidth = 4;
-  for (let b = 0; b < 6; b++) {
-    const ang = (b / 6) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy + 20);
-    ctx.lineTo(cx + Math.cos(ang) * 70, cy + Math.sin(ang) * 70);
-    ctx.stroke();
-  }
-
-  // Organic overlapping leaf cluster blobs
-  for (let i = 0; i < 240; i++) {
-    const r = Math.sqrt(hash(i * 11.7)) * (size * 0.42);
-    const theta = hash(i * 29.3) * Math.PI * 2;
-    const lx = cx + Math.cos(theta) * r;
-    const ly = cy + Math.sin(theta) * r;
-    const lSize = 8 + hash(i * 43.1) * 12;
-    const sunLift = Math.max(0, 1 - ly / size);
-    const v = hash(i * 71.9);
-
-    ctx.fillStyle = `rgb(${Math.round(52 + sunLift * 46 + v * 28)}, ${Math.round(92 + sunLift * 54 + v * 34)}, ${Math.round(38 + v * 24)})`;
-    ctx.beginPath();
-    ctx.ellipse(lx, ly, lSize, lSize * 0.62, theta, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/**
  * Generates an alpha-tested Swiss alpine meadow grass & wildflower tuft texture.
  */
 function createAlpineGrassTexture(): THREE.CanvasTexture {
@@ -238,6 +242,67 @@ function createAlpineGrassTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
+}
+
+/**
+ * Lightweight 3D opaque multi-tree hillside conifer cluster geometry (zero alpha-card
+ * transparent quad borders, so GTAO never casts dark rectangular boxes over distant mountains!).
+ */
+function createForestImpostorGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let cursor = 0;
+
+  // 3 staggered low-poly 5-sided spruce spires merged into 1 ultra-fast hillside forest cluster
+  const spires = [
+    { ox: 0.0, oz: 0.0, h: 15.5, r: 4.1 },
+    { ox: -3.6, oz: 2.1, h: 12.2, r: 3.3 },
+    { ox: 3.4, oz: -1.9, h: 13.0, r: 3.5 },
+  ];
+
+  const sides = 5;
+  for (let si = 0; si < spires.length; si++) {
+    const sp = spires[si]!;
+    // 2 stacked overlapping tiers per spire for an authentic jagged alpine silhouette
+    const tiers = [
+      { yBase: 0.5, yTop: sp.h * 0.68, rBase: sp.r },
+      { yBase: sp.h * 0.38, yTop: sp.h, rBase: sp.r * 0.68 },
+    ];
+    for (let ti = 0; ti < tiers.length; ti++) {
+      const t = tiers[ti]!;
+      const apexIdx = cursor;
+      positions.push(sp.ox, t.yTop, sp.oz);
+      normals.push(0, 1, 0);
+      uvs.push(0.5, 1);
+      cursor++;
+
+      const ringStart = cursor;
+      const rotOff = si * 1.1 + ti * 0.62;
+      for (let k = 0; k < sides; k++) {
+        const ang = rotOff + (k / sides) * Math.PI * 2;
+        const rJit = t.rBase * (0.86 + hash(si * 31 + ti * 13 + k * 7) * 0.28);
+        const cx = Math.cos(ang);
+        const cz = Math.sin(ang);
+        positions.push(sp.ox + cx * rJit, t.yBase, sp.oz + cz * rJit);
+        normals.push(cx * 0.55, 0.78, cz * 0.55);
+        uvs.push(k / sides, 0);
+        cursor++;
+      }
+      for (let k = 0; k < sides; k++) {
+        const next = (k + 1) % sides;
+        indices.push(apexIdx, ringStart + next, ringStart + k);
+      }
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  return geom;
 }
 
 /**
@@ -337,7 +402,8 @@ function createFeatheredSpruceCrownGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Builds an organic multi-card broadleaf tree canopy geometry.
+ * Builds an organic multi-lobe 3D broadleaf tree canopy (beech/oak/birch) composed of
+ * jittered overlapping crown lobes (zero flat transparent quads -> zero GTAO rectangle boxes!).
  */
 function createBroadleafCrownGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
@@ -346,35 +412,48 @@ function createBroadleafCrownGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
   let cursor = 0;
 
-  const cards = [
-    { cx: 0, cy: 5.8, cz: 0, r: 3.1, rotY: 0 },
-    { cx: 0, cy: 5.8, cz: 0, r: 3.1, rotY: Math.PI / 3 },
-    { cx: 0, cy: 5.8, cz: 0, r: 3.1, rotY: (2 * Math.PI) / 3 },
-    { cx: 1.4, cy: 5.1, cz: 0.9, r: 2.3, rotY: 0.4 },
-    { cx: -1.4, cy: 5.3, cz: -0.8, r: 2.4, rotY: 1.7 },
-    { cx: 0.5, cy: 7.0, cz: -0.9, r: 2.1, rotY: 2.4 },
+  const lobes = [
+    { cx: 0.0, cy: 5.9, cz: 0.0, rx: 2.75, ry: 2.35, rz: 2.75 },
+    { cx: 1.55, cy: 5.15, cz: 0.85, rx: 1.95, ry: 1.75, rz: 1.9 },
+    { cx: -1.5, cy: 5.25, cz: -0.75, rx: 2.05, ry: 1.8, rz: 1.95 },
+    { cx: 0.45, cy: 7.25, cz: -0.65, rx: 1.75, ry: 1.55, rz: 1.75 },
+    { cx: -0.75, cy: 6.55, cz: 1.35, rx: 1.7, ry: 1.5, rz: 1.65 },
   ];
 
-  for (const c of cards) {
-    const dx = Math.cos(c.rotY) * c.r;
-    const dz = Math.sin(c.rotY) * c.r;
-    positions.push(
-      c.cx - dx, c.cy - c.r * 0.85, c.cz - dz,
-      c.cx + dx, c.cy - c.r * 0.85, c.cz + dz,
-      c.cx - dx, c.cy + c.r * 0.85, c.cz - dz,
-      c.cx + dx, c.cy + c.r * 0.85, c.cz + dz,
-    );
-    // Volumetric crown normals
-    normals.push(
-      -0.3, 0.7, -0.3,
-      0.3, 0.7, 0.3,
-      -0.2, 0.95, -0.2,
-      0.2, 0.95, 0.2,
-    );
-    uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
-    indices.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
-    cursor += 4;
+  const baseSphere = new THREE.IcosahedronGeometry(1.0, 2);
+  const bPos = baseSphere.getAttribute('position') as THREE.BufferAttribute;
+  const bUv = baseSphere.getAttribute('uv') as THREE.BufferAttribute;
+  const bIdx = baseSphere.getIndex();
+
+  for (let li = 0; li < lobes.length; li++) {
+    const l = lobes[li]!;
+    for (let i = 0; i < bPos.count; i++) {
+      const vx = bPos.getX(i);
+      const vy = bPos.getY(i);
+      const vz = bPos.getZ(i);
+      // Organic leafy silhouette displacement
+      const bump = 0.82 + hash(vx * 17.3 + vy * 31.7 + vz * 43.1 + li * 7.9) * 0.34;
+      const px = l.cx + vx * l.rx * bump;
+      const py = l.cy + vy * l.ry * bump;
+      const pz = l.cz + vz * l.rz * bump;
+      positions.push(px, py, pz);
+
+      // Soft outward-upward spherical crown normal for lush volumetric lighting
+      const nx = px * 0.45;
+      const ny = (py - 4.4) * 0.65 + 0.55;
+      const nz = pz * 0.45;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normals.push(nx / len, ny / len, nz / len);
+      uvs.push(bUv ? bUv.getX(i) * 2.0 : 0, bUv ? bUv.getY(i) * 2.0 : 0);
+    }
+    if (bIdx) {
+      for (let k = 0; k < bIdx.count; k++) indices.push(cursor + bIdx.getX(k));
+    } else {
+      for (let k = 0; k < bPos.count; k++) indices.push(cursor + k);
+    }
+    cursor += bPos.count;
   }
+  baseSphere.dispose();
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -454,6 +533,7 @@ export class NatureSystem {
 
   private spruceList: TreePlacement[] = [];
   private broadleafList: TreePlacement[] = [];
+  private forestImpostorList: TreePlacement[] = [];
   private grassList: TreePlacement[] = [];
   private boulderList: BoulderPlacement[] = [];
 
@@ -461,6 +541,7 @@ export class NatureSystem {
   private spruceCrownInst: THREE.InstancedMesh | null = null;
   private broadleafTrunkInst: THREE.InstancedMesh | null = null;
   private broadleafCrownInst: THREE.InstancedMesh | null = null;
+  private forestImpostorInst: THREE.InstancedMesh | null = null;
   private grassInst: THREE.InstancedMesh | null = null;
   private boulderInst: THREE.InstancedMesh | null = null;
   private lastSnappedTerrainRevision = -1;
@@ -534,7 +615,7 @@ export class NatureSystem {
         const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
         if (groundY !== null) {
           dummy.position.set(item.x, groundY - gy - 0.38, item.z);
-          dummy.rotation.set(0, item.rot, 0);
+          dummy.rotation.set(item.tiltX ?? 0, item.rot, item.tiltZ ?? 0);
           dummy.scale.set(item.s, item.s, item.s);
         } else {
           dummy.position.set(item.x, item.y, item.z);
@@ -555,7 +636,7 @@ export class NatureSystem {
         const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
         if (groundY !== null) {
           dummy.position.set(item.x, groundY - gy - 0.35, item.z);
-          dummy.rotation.set(0, item.rot, 0);
+          dummy.rotation.set(item.tiltX ?? 0, item.rot, item.tiltZ ?? 0);
           dummy.scale.set(item.s, item.s, item.s);
         } else {
           dummy.position.set(item.x, item.y, item.z);
@@ -568,6 +649,25 @@ export class NatureSystem {
       }
       this.broadleafTrunkInst.instanceMatrix.needsUpdate = true;
       this.broadleafCrownInst.instanceMatrix.needsUpdate = true;
+    }
+
+    if (this.forestImpostorInst && this.forestImpostorList.length > 0) {
+      for (let i = 0; i < this.forestImpostorList.length; i++) {
+        const item = this.forestImpostorList[i]!;
+        const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
+        if (groundY !== null) {
+          dummy.position.set(item.x, groundY - gy - 1.4, item.z);
+          dummy.rotation.set(0, item.rot, 0);
+          dummy.scale.set(item.s, item.s, item.s);
+        } else {
+          dummy.position.set(item.x, item.y, item.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(0, 0, 0);
+        }
+        dummy.updateMatrix();
+        this.forestImpostorInst.setMatrixAt(i, dummy.matrix);
+      }
+      this.forestImpostorInst.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -622,6 +722,7 @@ export class NatureSystem {
     // Collect instanced transforms per flora/rock category
     const spruceList: TreePlacement[] = [];
     const broadleafList: TreePlacement[] = [];
+    const forestImpostorList: TreePlacement[] = [];
     const grassList: TreePlacement[] = [];
     const boulderList: BoulderPlacement[] = [];
 
@@ -633,20 +734,30 @@ export class NatureSystem {
       const hw = s.roadWidthM * 0.5;
       const ele = s.elevationM;
 
-      // 1. Low Sunlit Roadside Alpine Meadow Grass & Wildflowers (placed cleanly outside gravel shoulder)
-      if (s.structure !== 'bridge' && ele < 2380) {
-        const tuftsPerSide = ele < 2000 ? 3 : 2;
+      // Detect urban segments so meadow grass doesn't poke through village sidewalks
+      let urbanStation = false;
+      if (useMask) {
+        const bL = sampleMaskLocal(c.x - r.x * (hw + 9), c.y, c.z - r.z * (hw + 9));
+        const bR = sampleMaskLocal(c.x + r.x * (hw + 9), c.y, c.z + r.z * (hw + 9));
+        urbanStation =
+          (bL !== null && (bL & LANDCOVER_BITS.BUILDING) !== 0) ||
+          (bR !== null && (bR & LANDCOVER_BITS.BUILDING) !== 0);
+      }
+
+      // 1. Lush Sunlit Roadside Alpine Meadow Grass & Wildflowers (rural verges only!)
+      if (!urbanStation && s.structure !== 'bridge' && ele < 2380) {
+        const tuftsPerSide = ele < 2000 ? 5 : 3;
+        const fwd =
+          i < stations.length - 1
+            ? new THREE.Vector3().subVectors(centers[i + 1]!, c).normalize()
+            : new THREE.Vector3(0, 0, -1);
         for (const side of [-1, 1]) {
           for (let g = 0; g < tuftsPerSide; g++) {
             const h1 = hash(i * 41.3 + side * 17.7 + g * 97.1);
             const h2 = hash(i * 89.1 + side * 23.3 + g * 53.9);
             const along = (h1 - 0.5) * route.stationSpacingM;
-            const fwd =
-              i < stations.length - 1
-                ? new THREE.Vector3().subVectors(centers[i + 1]!, c).normalize()
-                : new THREE.Vector3(0, 0, -1);
 
-            const latOff = hw + 1.15 + Math.pow(h2, 1.65) * 5.2;
+            const latOff = hw + 1.15 + Math.pow(h2, 1.55) * 9.5;
             const gx = c.x + r.x * latOff * side + fwd.x * along;
             const gz = c.z + r.z * latOff * side + fwd.z * along;
             const gy = c.y - 0.28;
@@ -659,11 +770,11 @@ export class NatureSystem {
               continue;
             }
 
-            const scale = (0.58 + h1 * 0.48) * (ele > 2050 ? 0.65 : 1.0);
+            const scale = (0.62 + h1 * 0.56) * (ele > 2050 ? 0.65 : 1.0);
             const tint = new THREE.Color().setHSL(
-              0.23 + (h2 - 0.5) * 0.05,
-              0.36 + h1 * 0.14,
-              0.54 + (ele > 1900 ? -0.05 : 0.08) + h2 * 0.12,
+              0.23 + (h2 - 0.5) * 0.06,
+              0.38 + h1 * 0.16,
+              0.52 + (ele > 1900 ? -0.05 : 0.08) + h2 * 0.12,
             );
             grassList.push({ x: gx, y: gy, z: gz, s: scale, rot: h1 * Math.PI * 2, tint });
           }
@@ -708,24 +819,23 @@ export class NatureSystem {
         }
       }
 
-      // 3. Multi-Species Alpine Forests driven by REAL swisstopo MVT forest polygons!
-      if (i % 2 === 0 && ele < 2080 && s.structure !== 'bridge') {
-        const fallbackDensity = ele < 1650 ? 0.82 : ele < 1880 ? 0.52 : 0.22;
+      // 3. Dense Near-Field Hero Alpine Forests (7m - 95m, driven by REAL swisstopo MVT forest polygons!)
+      if (ele < 2080 && s.structure !== 'bridge') {
+        const fallbackDensity = ele < 1650 ? 0.78 : ele < 1880 ? 0.48 : 0.20;
         for (const side of [-1, 1]) {
-          const treesPerSide = useMask ? 3 : 2;
+          const treesPerSide = useMask ? 5 : 2;
           for (let t = 0; t < treesPerSide; t++) {
             const th = hash(i * 31.7 + side * 73.1 + t * 149.3);
             const th2 = hash(i * 107.3 + side * 41.9 + t * 29.7);
             const th3 = hash(i * 59.3 + side * 13.7 + t * 83.1);
 
-            const latOff = hw + 6.5 + th2 * 65;
+            const latOff = hw + 6.5 + Math.pow(th2, 1.15) * 92;
             const tx = c.x + r.x * latOff * side;
             const tz = c.z + r.z * latOff * side;
             const ty = c.y - 1.2 - th2 * 4.5;
 
             const mBits = sampleMaskLocal(tx, ty, tz);
             if (mBits !== null) {
-              // Never spawn inside lakes, buildings, or roads
               if (
                 (mBits &
                   (LANDCOVER_BITS.WATER | LANDCOVER_BITS.BUILDING | LANDCOVER_BITS.ROAD)) !==
@@ -734,27 +844,67 @@ export class NatureSystem {
                 continue;
               }
               const inRealForest = (mBits & LANDCOVER_BITS.FOREST) !== 0;
-              // Dense inside real Swiss forest polygons; realistic orchard/hedgerow trees along valleys
-              const openValleyTreeChance = ele < 1350 ? 0.15 : 0.05;
+              const openValleyTreeChance = ele < 1350 ? 0.09 : 0.03;
               if (!inRealForest && th > openValleyTreeChance) continue;
-              if (inRealForest && th > 0.92) continue;
-            } else if (th > fallbackDensity) {
+              if (inRealForest && th > 0.94) continue;
+            } else if (i % 2 !== 0 || th > fallbackDensity) {
               continue;
             }
 
+            const tiltX = (th - 0.5) * 0.08;
+            const tiltZ = (th3 - 0.5) * 0.08;
             const isBroadleaf = ele < 1380 && th3 < 0.38;
             if (isBroadleaf) {
-              const scale = 0.85 + th * 0.75;
-              const tint = new THREE.Color().setHSL(0.27 + (th2 - 0.5) * 0.08, 0.45, 0.46 + th3 * 0.16);
-              broadleafList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tint });
+              const scale = 0.8 + th * 0.85;
+              const tint = new THREE.Color().setHSL(0.27 + (th2 - 0.5) * 0.07, 0.44, 0.21 + th3 * 0.10);
+              broadleafList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             } else {
-              const isLarch = ele > 1480 && th3 > 0.76;
-              const scale = (0.8 + th * 1.05) * (ele > 1800 ? 0.68 : 1.0);
+              const isLarch = ele > 1420 && th3 > 0.72;
+              const scale = (0.72 + th * 1.18) * (ele > 1800 ? 0.68 : 1.0);
               const tint = isLarch
-                ? new THREE.Color().setHSL(0.2 + th2 * 0.05, 0.48, 0.52 + th3 * 0.12)
-                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.06, 0.36, 0.42 + th3 * 0.18);
-              spruceList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tint });
+                ? new THREE.Color().setHSL(0.21 + th2 * 0.05, 0.48, 0.50 + th3 * 0.12)
+                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.06, 0.36, 0.41 + th3 * 0.18);
+              spruceList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             }
+          }
+        }
+      }
+
+      // 4. Phase P4: Hillside Forest Canopy Impostors (88m - 640m) blanketing real MVT forest slopes!
+      if (useMask && i % 2 === 0 && ele < 2040 && forestImpostorList.length < 8500) {
+        for (const side of [-1, 1]) {
+          for (let f = 0; f < 6; f++) {
+            const fh1 = hash(i * 19.3 + side * 53.7 + f * 131.9);
+            const fh2 = hash(i * 67.1 + side * 29.3 + f * 89.7);
+            const fh3 = hash(i * 43.9 + side * 97.1 + f * 17.3);
+
+            const latOff = 88 + Math.pow(fh1, 1.1) * 560;
+            const alongOff = (fh2 - 0.5) * route.stationSpacingM * 2.2;
+            const ix = c.x + r.x * latOff * side + (r.z * alongOff);
+            const iz = c.z + r.z * latOff * side - (r.x * alongOff);
+            const iy = c.y;
+
+            const mBits = sampleMaskLocal(ix, iy, iz);
+            if (
+              mBits === null ||
+              (mBits & LANDCOVER_BITS.FOREST) === 0 ||
+              (mBits &
+                (LANDCOVER_BITS.WATER |
+                  LANDCOVER_BITS.BUILDING |
+                  LANDCOVER_BITS.ROAD |
+                  LANDCOVER_BITS.ROCK_SCREE)) !==
+                0
+            ) {
+              continue;
+            }
+
+            const scale = 0.85 + fh3 * 0.95;
+            const tint = new THREE.Color().setHSL(
+              0.34 + (fh2 - 0.5) * 0.06,
+              0.34 + fh3 * 0.10,
+              0.15 + fh1 * 0.09,
+            );
+            forestImpostorList.push({ x: ix, y: iy, z: iz, s: scale, rot: fh2 * Math.PI, tint });
           }
         }
       }
@@ -762,6 +912,7 @@ export class NatureSystem {
 
     this.spruceList = spruceList;
     this.broadleafList = broadleafList;
+    this.forestImpostorList = forestImpostorList;
     this.grassList = grassList;
     this.boulderList = boulderList;
 
@@ -775,6 +926,7 @@ export class NatureSystem {
       const trunkGeom = new THREE.CylinderGeometry(0.14, 0.34, 8.5, 6);
       trunkGeom.translate(0, 4.0, 0);
       const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3626, roughness: 0.95 });
+      applyAerialPerspectiveToMaterial(trunkMat, 'spruce-trunk');
 
       const crownGeom = createFeatheredSpruceCrownGeometry();
       const boughTex = createSpruceBoughTexture();
@@ -785,7 +937,7 @@ export class NatureSystem {
         roughness: 0.86,
         metalness: 0.0,
       });
-      applyWindSwayShader(crownMat, this.windUniforms, 0.0022, 1.5);
+      applyWindSwayShader(crownMat, this.windUniforms, 0.0022, 1.5, 0.44, 6.5);
 
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, spruceList.length);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, spruceList.length);
@@ -815,16 +967,15 @@ export class NatureSystem {
       const trunkGeom = new THREE.CylinderGeometry(0.18, 0.36, 4.6, 6);
       trunkGeom.translate(0, 2.2, 0);
       const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4c3e, roughness: 0.94 });
+      applyAerialPerspectiveToMaterial(trunkMat, 'broadleaf-trunk');
 
       const crownGeom = createBroadleafCrownGeometry();
-      const leafTex = createBroadleafTexture();
       const crownMat = new THREE.MeshStandardMaterial({
-        map: leafTex,
-        alphaTest: 0.4,
-        side: THREE.DoubleSide,
-        roughness: 0.82,
+        color: 0xffffff,
+        roughness: 0.86,
+        metalness: 0.0,
       });
-      applyWindSwayShader(crownMat, this.windUniforms, 0.0028, 2.0);
+      applyWindSwayShader(crownMat, this.windUniforms, 0.0028, 2.0, 0.52, 5.2);
 
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, broadleafList.length);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, broadleafList.length);
@@ -845,7 +996,7 @@ export class NatureSystem {
 
       this.broadleafTrunkInst = trunkInst;
       this.broadleafCrownInst = crownInst;
-      this.disposables.push(trunkGeom, trunkMat, crownGeom, leafTex, crownMat);
+      this.disposables.push(trunkGeom, trunkMat, crownGeom, crownMat);
       this.group.add(trunkInst, crownInst);
     }
 
@@ -859,7 +1010,7 @@ export class NatureSystem {
         side: THREE.DoubleSide,
         roughness: 0.88,
       });
-      applyWindSwayShader(grassMat, this.windUniforms, 0.14, 0.08);
+      applyWindSwayShader(grassMat, this.windUniforms, 0.14, 0.08, 0.62, 0.28);
 
       const grassInst = new THREE.InstancedMesh(grassGeom, grassMat, grassList.length);
       grassInst.frustumCulled = false;
@@ -877,6 +1028,33 @@ export class NatureSystem {
       this.group.add(grassInst);
     }
 
+    // Emit Distant Hillside Forest Canopy Impostors (1 single opaque 3D InstancedMesh draw call!)
+    if (forestImpostorList.length > 0) {
+      const impGeom = createForestImpostorGeometry();
+      const impMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.92,
+        metalness: 0.0,
+      });
+      applyWindSwayShader(impMat, this.windUniforms, 0.0008, 2.0, 0.24, 9.0);
+
+      const impInst = new THREE.InstancedMesh(impGeom, impMat, forestImpostorList.length);
+      impInst.frustumCulled = false;
+      for (let i = 0; i < forestImpostorList.length; i++) {
+        const item = forestImpostorList[i]!;
+        impInst.setMatrixAt(i, dummy.matrix);
+        impInst.setColorAt(i, item.tint);
+      }
+      impInst.instanceMatrix.needsUpdate = true;
+      if (impInst.instanceColor) impInst.instanceColor.needsUpdate = true;
+      impInst.receiveShadow = true;
+      impInst.castShadow = false;
+
+      this.forestImpostorInst = impInst;
+      this.disposables.push(impGeom, impMat);
+      this.group.add(impInst);
+    }
+
     // Emit Faceted Alpine Granite Boulders (1 draw call!)
     if (boulderList.length > 0) {
       const rockGeom = createAlpineBoulderGeometry();
@@ -885,6 +1063,7 @@ export class NatureSystem {
         roughness: 0.92,
         metalness: 0.04,
       });
+      applyAerialPerspectiveToMaterial(rockMat, 'alpine-boulder');
       const rockInst = new THREE.InstancedMesh(rockGeom, rockMat, boulderList.length);
       rockInst.frustumCulled = false;
       for (let i = 0; i < boulderList.length; i++) {
@@ -916,12 +1095,14 @@ export class NatureSystem {
     this.disposables.length = 0;
     this.spruceList = [];
     this.broadleafList = [];
+    this.forestImpostorList = [];
     this.grassList = [];
     this.boulderList = [];
     this.spruceTrunkInst = null;
     this.spruceCrownInst = null;
     this.broadleafTrunkInst = null;
     this.broadleafCrownInst = null;
+    this.forestImpostorInst = null;
     this.grassInst = null;
     this.boulderInst = null;
     this.lastSnappedTerrainRevision = -1;

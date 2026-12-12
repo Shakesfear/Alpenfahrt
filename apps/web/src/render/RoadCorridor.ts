@@ -556,14 +556,18 @@ export class RoadCorridor {
     const pos: number[] = [];
     const idx: number[] = [];
     let cursor = 0;
+    const pierMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
 
     for (const run of runs) {
+      let lastPierDist = -100;
       for (let i = run.startIndex; i < Math.min(run.endIndex + 1, stations.length - 1); i++) {
+        const s0 = stations[i]!;
         const c0 = centers[i]!;
         const c1 = centers[i + 1]!;
         const r0 = rights[i]!;
         const r1 = rights[i + 1]!;
-        const hw0 = stations[i]!.roadWidthM * 0.5 + 0.35;
+        const hw0 = s0.roadWidthM * 0.5 + 0.35;
         const hw1 = stations[i + 1]!.roadWidthM * 0.5 + 0.35;
 
         // Concrete bridge deck side curb/parapet walls (0.95m high, 1.4m deep girder fascia)
@@ -582,6 +586,30 @@ export class RoadCorridor {
           );
           cursor += 4;
         }
+
+        // Solid concrete bridge deck underside soffit
+        pos.push(
+          c0.x - r0.x * hw0, c0.y - 1.38, c0.z - r0.z * hw0,
+          c0.x + r0.x * hw0, c0.y - 1.38, c0.z + r0.z * hw0,
+          c1.x - r1.x * hw1, c1.y - 1.38, c1.z - r1.z * hw1,
+          c1.x + r1.x * hw1, c1.y - 1.38, c1.z + r1.z * hw1,
+        );
+        idx.push(cursor, cursor + 2, cursor + 1, cursor + 1, cursor + 2, cursor + 3);
+        cursor += 4;
+
+        // Tapered reinforced-concrete valley support piers every 18m extending 24m down into gorges
+        if (s0.distanceM - lastPierDist >= 18) {
+          lastPierDist = s0.distanceM;
+          const yaw = Math.atan2(c1.x - c0.x, c1.z - c0.z);
+          for (const side of [-1, 1]) {
+            const pOff = hw0 * 0.52 * side;
+            dummy.position.set(c0.x + r0.x * pOff, c0.y - 13.2, c0.z + r0.z * pOff);
+            dummy.rotation.set(0, yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            pierMatrices.push(dummy.matrix.clone());
+          }
+        }
       }
     }
 
@@ -595,6 +623,19 @@ export class RoadCorridor {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.group.add(mesh);
+
+    if (pierMatrices.length > 0) {
+      const pierGeom = new THREE.BoxGeometry(1.15, 24.0, 1.45);
+      const pierInst = new THREE.InstancedMesh(pierGeom, concreteMat, pierMatrices.length);
+      for (let i = 0; i < pierMatrices.length; i++) {
+        pierInst.setMatrixAt(i, pierMatrices[i]!);
+      }
+      pierInst.instanceMatrix.needsUpdate = true;
+      pierInst.castShadow = true;
+      pierInst.receiveShadow = true;
+      this.disposables.push(pierGeom);
+      this.group.add(pierInst);
+    }
   }
 
   private buildTunnelsAndGalleries(
@@ -1095,10 +1136,14 @@ export class RoadCorridor {
     const snowTipMatrices: THREE.Matrix4[] = [];
     const fencePostMatrices: THREE.Matrix4[] = [];
     const fenceRailMatrices: THREE.Matrix4[] = [];
+    const wanderPoleMatrices: THREE.Matrix4[] = [];
+    const wanderBladeMatrices: THREE.Matrix4[] = [];
+    const wanderTipMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
     const hasMask = Boolean(landcoverMask && landcoverMask.getLoadedTileCount() > 0);
 
     let lastPoleDist = -100;
+    let lastWanderDist = 240;
     for (let i = 0; i < stations.length - 1; i++) {
       const s = stations[i]!;
       if (s.sharedRoad || stations[i + 1]!.sharedRoad) continue;
@@ -1110,6 +1155,40 @@ export class RoadCorridor {
       const r = rights[i]!;
       const f = forwards[i]!;
       const yaw = Math.atan2(f.x, f.z);
+
+      // Iconic yellow Swiss Wanderweg hiking trail signposts along rural trailheads & alpine passes
+      if (isUrban[i] === 0 && s.distanceM - lastWanderDist >= 680) {
+        lastWanderDist = s.distanceM;
+        const side: -1 | 1 = (Math.floor(s.distanceM / 680) % 2 === 0 ? 1 : -1);
+        const wOff = s.roadWidthM * 0.5 + 1.45;
+        const wx = c.x + r.x * wOff * side;
+        const wz = c.z + r.z * wOff * side;
+        const wy = c.y - 0.12;
+
+        dummy.position.set(wx, wy + 1.25, wz);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        wanderPoleMatrices.push(dummy.matrix.clone());
+
+        // Twin angled yellow Wanderweg directional blades + alpine red-white tip
+        for (let b = 0; b < 2; b++) {
+          const bYaw = yaw + (b === 0 ? 0.45 : -1.05) * side;
+          const bY = wy + 2.28 - b * 0.24;
+          const bx = wx + Math.sin(bYaw) * 0.34;
+          const bz = wz + Math.cos(bYaw) * 0.34;
+          dummy.position.set(bx, bY, bz);
+          dummy.rotation.set(0, bYaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          wanderBladeMatrices.push(dummy.matrix.clone());
+
+          dummy.position.set(wx + Math.sin(bYaw) * 0.64, bY, wz + Math.cos(bYaw) * 0.64);
+          dummy.rotation.set(0, bYaw, 0);
+          dummy.updateMatrix();
+          wanderTipMatrices.push(dummy.matrix.clone());
+        }
+      }
 
       // Iconic tall 3.2m orange-and-black snow poles on Swiss passes above 1750 m
       if (s.elevationM >= 1750 && s.distanceM - lastPoleDist >= 48) {
@@ -1227,6 +1306,31 @@ export class RoadCorridor {
       postInst.castShadow = true;
       this.disposables.push(woodMat, postGeom, railGeom);
       this.group.add(postInst, railInst);
+    }
+
+    if (wanderPoleMatrices.length > 0) {
+      const wPoleGeom = new THREE.CylinderGeometry(0.032, 0.036, 2.6, 8);
+      const wPoleMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.42, metalness: 0.65 });
+      const wPoleInst = new THREE.InstancedMesh(wPoleGeom, wPoleMat, wanderPoleMatrices.length);
+
+      const wBladeGeom = new THREE.BoxGeometry(0.03, 0.14, 0.62);
+      const wBladeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.38, metalness: 0.08 });
+      const wBladeInst = new THREE.InstancedMesh(wBladeGeom, wBladeMat, wanderBladeMatrices.length);
+
+      const wTipGeom = new THREE.BoxGeometry(0.034, 0.14, 0.12);
+      const wTipMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.42, metalness: 0.05 });
+      const wTipInst = new THREE.InstancedMesh(wTipGeom, wTipMat, wanderTipMatrices.length);
+
+      for (let i = 0; i < wanderPoleMatrices.length; i++) wPoleInst.setMatrixAt(i, wanderPoleMatrices[i]!);
+      for (let i = 0; i < wanderBladeMatrices.length; i++) wBladeInst.setMatrixAt(i, wanderBladeMatrices[i]!);
+      for (let i = 0; i < wanderTipMatrices.length; i++) wTipInst.setMatrixAt(i, wanderTipMatrices[i]!);
+      wPoleInst.instanceMatrix.needsUpdate = true;
+      wBladeInst.instanceMatrix.needsUpdate = true;
+      wTipInst.instanceMatrix.needsUpdate = true;
+      wPoleInst.castShadow = true;
+      wBladeInst.castShadow = true;
+      this.disposables.push(wPoleGeom, wPoleMat, wBladeGeom, wBladeMat, wTipGeom, wTipMat);
+      this.group.add(wPoleInst, wBladeInst, wTipInst);
     }
   }
 

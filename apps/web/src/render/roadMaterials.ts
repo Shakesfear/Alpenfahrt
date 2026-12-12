@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { SurfaceType } from '@swiss-cycling/shared';
-import { injectAerialPerspective } from './aerialPerspective.js';
+import {
+  applyAerialPerspectiveToMaterial,
+  injectAerialPerspective,
+} from './aerialPerspective.js';
 
 export interface WetRoadUniforms {
   uWetness: { value: number };
@@ -103,13 +106,88 @@ function grayscaleToDataTexture(values: Float32Array, size: number): THREE.DataT
 }
 
 /**
+ * Injects 4-step Parallax Occlusion Mapping (POM) + mortar-crevice self-shadowing
+ * using screen-space dFdx/dFdy cotangent frames (zero vertex tangents required).
+ * Works on both Gotthard Tremola cobblestones and Swiss dry-stone retaining walls!
+ */
+function injectPomRelief(
+  shader: THREE.WebGLProgramParametersWithUniforms,
+  heightMap: THREE.DataTexture,
+  pomScale: number,
+  worldPosVar: string,
+): void {
+  shader.uniforms['uPomHeightMap'] = { value: heightMap };
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      uniform sampler2D uPomHeightMap;
+      vec2 computePomUv(vec2 baseUv, vec3 worldPos, vec3 viewDirW, float scale, out float outHeight) {
+        vec3 dp1 = dFdx(worldPos);
+        vec3 dp2 = dFdy(worldPos);
+        vec2 duv1 = dFdx(baseUv);
+        vec2 duv2 = dFdy(baseUv);
+        float det = duv1.x * duv2.y - duv1.y * duv2.x;
+        if (abs(det) < 1e-6) {
+          outHeight = texture2D(uPomHeightMap, baseUv).r;
+          return baseUv;
+        }
+        float invDet = 1.0 / det;
+        vec3 T = normalize((dp1 * duv2.y - dp2 * duv1.y) * invDet + vec3(1e-5, 0.0, 0.0));
+        vec3 B = normalize((-dp1 * duv2.x + dp2 * duv1.x) * invDet + vec3(0.0, 0.0, 1e-5));
+        vec3 N = normalize(cross(dp1, dp2) + vec3(0.0, 1e-5, 0.0));
+        vec3 vTan = vec3(dot(viewDirW, T), dot(viewDirW, B), max(0.22, abs(dot(viewDirW, N))));
+        vec2 pDir = (vTan.xy / vTan.z) * scale;
+        // 4-step linear height-map raymarch with sub-step linear interpolation
+        const float numSteps = 4.0;
+        float stepDepth = 1.0 / numSteps;
+        vec2 dUv = pDir * stepDepth;
+        vec2 curUv = baseUv;
+        float curLayer = 0.0;
+        float curH = texture2D(uPomHeightMap, curUv).r;
+        float prevH = curH;
+        for (int i = 0; i < 4; i++) {
+          if (curLayer >= 1.0 - curH) break;
+          prevH = curH;
+          curUv -= dUv;
+          curLayer += stepDepth;
+          curH = texture2D(uPomHeightMap, curUv).r;
+        }
+        float afterD = (1.0 - curH) - curLayer;
+        float beforeD = (1.0 - prevH) - (curLayer - stepDepth);
+        float weight = clamp(afterD / max(afterD - beforeD, 1e-4), 0.0, 1.0);
+        vec2 finalUv = mix(curUv, curUv + dUv, weight);
+        outHeight = texture2D(uPomHeightMap, finalUv).r;
+        return finalUv;
+      }`,
+    )
+    .replace(
+      '#include <map_fragment>',
+      `float pomCreviceH = 1.0;
+      #ifdef USE_MAP
+        vec3 pomViewW = normalize(cameraPosition - ${worldPosVar} + vec3(0.0, 1e-5, 0.0));
+        float pomFade = 1.0 - smoothstep(14.0, 68.0, length(cameraPosition - ${worldPosVar}));
+        vec2 pomUv = pomFade > 0.01
+          ? computePomUv(vMapUv, ${worldPosVar}, pomViewW, ${pomScale.toFixed(4)} * pomFade, pomCreviceH)
+          : vMapUv;
+        vec4 sampledDiffuseColor = texture2D( map, pomUv );
+        diffuseColor *= sampledDiffuseColor;
+        // Subtle crevice ambient occlusion inside deep cobble/ashlar mortar joints
+        diffuseColor.rgb *= mix(1.0, 0.68 + 0.36 * pomCreviceH, pomFade);
+      #endif`,
+    );
+}
+
+/**
  * Injects world-space puddles, optical wet darkening, mirror roughness reduction,
- * and animated concentric raindrop ripples into a Three.js MeshStandardMaterial.
+ * animated concentric raindrop ripples, and optional 4-step POM into a road material.
  */
 function applyWetRoadShader(
   material: THREE.MeshStandardMaterial,
   uniforms: WetRoadUniforms,
   puddleBias = 1.0,
+  pomHeightMap?: THREE.DataTexture,
+  pomScale = 0.0,
 ): void {
   material.onBeforeCompile = (shader) => {
     shader.uniforms['uWetness'] = uniforms.uWetness;
@@ -174,16 +252,24 @@ function applyWetRoadShader(
         `#include <roughnessmap_fragment>
         float wNoiseR = roadNoise(vRoadWorldPos.xz * 0.16) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.55) * 0.35;
         float pMaskR = smoothstep(0.62 - uWetness * 0.42, 0.85 - uWetness * 0.35, wNoiseR) * uWetness * ${puddleBias.toFixed(2)};
-        float wetRough = mix(roughnessFactor, roughnessFactor * 0.42, uWetness);
-        roughnessFactor = mix(wetRough, 0.05, pMaskR);
+        // Subtle close-up mineral aggregate glint on dry sun-warmed tarmac (faded cleanly past 20m)
+        float roadCamD = length(cameraPosition - vRoadWorldPos);
+        float glintFade = 1.0 - smoothstep(6.0, 22.0, roadCamD);
+        float glint = smoothstep(0.955, 1.0, roadHash(floor(vRoadWorldPos.xz * 22.0))) * (1.0 - uWetness) * glintFade;
+        float wetRough = mix(roughnessFactor - glint * 0.16, roughnessFactor * 0.40, uWetness);
+        roughnessFactor = mix(wetRough, 0.04, pMaskR);
         if (uRainIntensity > 0.05 && pMaskR > 0.12) {
           float rip = rainRipple(vRoadWorldPos.xz, uTime) + rainRipple(vRoadWorldPos.xz + vec2(3.7, 1.9), uTime * 1.13);
           roughnessFactor = clamp(roughnessFactor + abs(rip) * 0.16 * min(1.0, uRainIntensity * 0.18), 0.04, 0.95);
         }`,
       );
+    if (pomHeightMap && pomScale > 0) {
+      injectPomRelief(shader, pomHeightMap, pomScale, 'vRoadWorldPos');
+    }
     injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-wet-road-${puddleBias.toFixed(2)}-p1`;
+  material.customProgramCacheKey = () =>
+    `swiss-wet-road-${puddleBias.toFixed(2)}-${pomScale.toFixed(3)}-p5`;
 }
 
 function buildAsphaltPbr(
@@ -238,19 +324,32 @@ function buildAsphaltPbr(
   }
   ctx.putImageData(img, 0, 0);
 
-  // Authentic Swiss white road edge lines (Randlinie) & dashed center line (Leitlinie)
-  ctx.fillStyle = 'rgba(241, 244, 247, 0.92)';
-  ctx.fillRect(22, 0, 10, size);
-  ctx.fillRect(size - 32, 0, 10, size);
+  // Authentic Swiss road markings with subtle aggregate wear/chipping (looks painted onto real rough tarmac!)
+  const paintWeatheredRect = (rx: number, ry: number, rw: number, rh: number, r: number, g: number, b: number, maxAlpha: number) => {
+    const imgCur = ctx.getImageData(rx, ry, rw, rh);
+    const pd = imgCur.data;
+    for (let py = 0; py < rh; py++) {
+      for (let px = 0; px < rw; px++) {
+        const wx = rx + px;
+        const wy = ry + py;
+        const edgeFade = Math.min(1, Math.min(px + 0.5, rw - px - 0.5) / 1.5);
+        const chip = valueNoise2D(wx * 0.18, wy * 0.18) * 0.55 + hash2(wx, wy) * 0.45;
+        const a = Math.max(0, Math.min(1, maxAlpha * edgeFade * (0.68 + chip * 0.42)));
+        const i = (py * rw + px) * 4;
+        pd[i] = Math.round(pd[i]! * (1 - a) + r * a);
+        pd[i + 1] = Math.round(pd[i + 1]! * (1 - a) + g * a);
+        pd[i + 2] = Math.round(pd[i + 2]! * (1 - a) + b * a);
+      }
+    }
+    ctx.putImageData(imgCur, rx, ry);
+  };
 
-  ctx.fillStyle = 'rgba(238, 241, 244, 0.84)';
-  ctx.fillRect(size / 2 - 4, 32, 8, 176);
-  ctx.fillRect(size / 2 - 4, 288, 8, 176);
-
-  // Subtle yellow Swiss cycling shoulder accent dots/dashes along far right edge
-  ctx.fillStyle = 'rgba(245, 197, 24, 0.72)';
+  paintWeatheredRect(22, 0, 10, size, 240, 243, 246, 0.90);
+  paintWeatheredRect(size - 32, 0, 10, size, 240, 243, 246, 0.90);
+  paintWeatheredRect(size / 2 - 4, 32, 8, 176, 236, 239, 243, 0.84);
+  paintWeatheredRect(size / 2 - 4, 288, 8, 176, 236, 239, 243, 0.84);
   for (let y = 16; y < size; y += 64) {
-    ctx.fillRect(size - 44, y, 4, 28);
+    paintWeatheredRect(size - 44, y, 4, 28, 245, 196, 24, 0.74);
   }
 
   const albedo = new THREE.CanvasTexture(canvas);
@@ -375,18 +474,24 @@ function buildCobblestonePbr(
   normalMap.wrapS = THREE.ClampToEdgeWrapping;
   const roughnessMap = grayscaleToDataTexture(rough, size);
   roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+  const heightMap = grayscaleToDataTexture(height, size);
+  heightMap.wrapS = THREE.ClampToEdgeWrapping;
 
-  disposables.push(albedo, normalMap, roughnessMap);
+  disposables.push(albedo, normalMap, roughnessMap, heightMap);
 
   const mat = new THREE.MeshStandardMaterial({
     map: albedo,
     normalMap,
-    normalScale: new THREE.Vector2(1.25, 1.25),
+    normalScale: new THREE.Vector2(1.35, 1.35),
     roughnessMap,
     roughness: 1.0,
     metalness: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -4,
   });
-  applyWetRoadShader(mat, uniforms, 0.85);
+  // Phase P5: 4-step Parallax Occlusion Mapping on iconic Gotthard Tremola cobblestones!
+  applyWetRoadShader(mat, uniforms, 0.85, heightMap, 0.032);
   disposables.push(mat);
   return mat;
 }
@@ -550,16 +655,29 @@ function buildRetainingWallPbr(
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.anisotropy = 4;
 
-  const normalMap = heightfieldToNormalTexture(height, size, 1.15);
-  disposables.push(albedo, normalMap);
+  const normalMap = heightfieldToNormalTexture(height, size, 1.45);
+  const heightMap = grayscaleToDataTexture(height, size);
+  disposables.push(albedo, normalMap, heightMap);
 
   const mat = new THREE.MeshStandardMaterial({
     map: albedo,
     normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughness: 0.94,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.92,
     metalness: 0.0,
   });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWallWorldPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWallWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      '#include <common>\nvarying vec3 vWallWorldPos;',
+    );
+    injectPomRelief(shader, heightMap, 0.022, 'vWallWorldPos');
+    injectAerialPerspective(shader);
+  };
+  mat.customProgramCacheKey = () => 'swiss-retaining-wall-pom-p5';
   disposables.push(mat);
   return mat;
 }
@@ -592,10 +710,13 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
   });
   const guardrailSteel = new THREE.MeshStandardMaterial({
     color: 0x788088,
-    roughness: 0.48,
-    metalness: 0.55,
+    roughness: 0.44,
+    metalness: 0.62,
     side: THREE.DoubleSide,
   });
+  applyAerialPerspectiveToMaterial(tunnelLining, 'tunnel');
+  applyAerialPerspectiveToMaterial(bridgeConcrete, 'bridge');
+  applyAerialPerspectiveToMaterial(guardrailSteel, 'guardrail');
   disposables.push(tunnelLining, bridgeConcrete, guardrailSteel);
 
   return {
