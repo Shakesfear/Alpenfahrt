@@ -20,6 +20,7 @@ import { AudioEngine } from '../audio/AudioEngine.js';
 import { createAlpineAerialFogNode } from './aerialPerspective.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
+import { ComputeGrassSystem } from './ComputeGrassSystem.js';
 import { GroundClutterSystem } from './GroundClutterSystem.js';
 import { NatureSystem } from './NatureSystem.js';
 import {
@@ -35,6 +36,17 @@ import { SwissLandcoverMask } from './SwissLandcoverMask.js';
 import { TerrainSystem, type TerrainStatus } from './TerrainSystem.js';
 import { WaterSystem } from './WaterSystem.js';
 
+export interface GpuDiagnostics {
+  frameTimeMs: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  computeCalls: number;
+  grassInstances: number;
+  computeGrassActive: boolean;
+  buildingMeshes: number;
+}
+
 export interface SimulationSnapshot {
   telemetry: TelemetryFrame;
   fps: number;
@@ -42,6 +54,7 @@ export interface SimulationSnapshot {
   rendererBackend: 'WebGPU' | 'WebGL2' | 'Init';
   terrain: TerrainStatus;
   buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' };
+  gpu: GpuDiagnostics;
 }
 
 /**
@@ -72,6 +85,7 @@ export class SceneManager {
   private readonly water: WaterSystem;
   private readonly nature: NatureSystem;
   private readonly groundClutter: GroundClutterSystem;
+  private readonly computeGrass: ComputeGrassSystem;
   private readonly audio: AudioEngine;
   private readonly physics: CyclingPhysicsEngine;
   private readonly ble: BleDeviceManager;
@@ -147,6 +161,8 @@ export class SceneManager {
     this.water = new WaterSystem();
     this.nature = new NatureSystem();
     this.groundClutter = new GroundClutterSystem();
+    this.computeGrass = new ComputeGrassSystem();
+    this.computeGrass.group.visible = false;
     this.audio = new AudioEngine();
     this.scene.add(
       this.terrain.group,
@@ -157,6 +173,7 @@ export class SceneManager {
       this.water.group,
       this.nature.group,
       this.groundClutter.group,
+      this.computeGrass.group,
     );
 
     this.physics = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
@@ -181,6 +198,7 @@ export class SceneManager {
     this.water.clear();
     this.nature.buildForRoute(route, this.origin);
     this.groundClutter.setRoute(route);
+    this.computeGrass.setRoute(route);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
@@ -251,6 +269,7 @@ export class SceneManager {
   public setGraphicsQuality(quality: GraphicsQuality): void {
     const spec = GRAPHICS_QUALITY_PRESETS[quality];
     this.postProcessing.setQuality(quality);
+    this.computeGrass.setQuality(quality);
     this.sky.setShadowQuality(
       spec.shadowMapSize,
       spec.shadowFrustumHalf,
@@ -297,6 +316,9 @@ export class SceneManager {
           | { isWebGPUBackend?: boolean; device?: { addEventListener?: (t: string, cb: (ev: { error?: { message?: string } }) => void) => void } }
           | undefined;
         this.rendererBackend = backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
+        const useGpuCompute = this.rendererBackend === 'WebGPU';
+        this.computeGrass.group.visible = useGpuCompute;
+        this.groundClutter.group.visible = !useGpuCompute;
         backend?.device?.addEventListener?.('uncapturederror', (ev) => {
           console.error('[AlpenRide WebGPU uncapturederror]', ev?.error?.message ?? ev);
         });
@@ -380,6 +402,7 @@ export class SceneManager {
         this.water.shiftOrigin(shift);
         this.nature.shiftOrigin(shift);
         this.groundClutter.shiftOrigin();
+        this.computeGrass.shiftOrigin();
         this.cameraRig.resetSmoothing();
       }
 
@@ -414,14 +437,25 @@ export class SceneManager {
         0,
         Math.min(this.route.stations.length - 1, Math.floor(dist / Math.max(1, this.route.stationSpacingM))),
       );
-      this.groundClutter.updateAroundRider(
-        st.east,
-        st.north,
-        riderStIdx,
-        this.origin,
-        this.terrain,
-        this.landcoverMask,
-      );
+      if (this.rendererBackend === 'WebGPU') {
+        this.computeGrass.updateFieldAroundRider(
+          st.east,
+          st.north,
+          riderStIdx,
+          this.origin,
+          this.terrain,
+          this.landcoverMask,
+        );
+      } else {
+        this.groundClutter.updateAroundRider(
+          st.east,
+          st.north,
+          riderStIdx,
+          this.origin,
+          this.terrain,
+          this.landcoverMask,
+        );
+      }
       const cu = this.sky.cloudShadowUniforms;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,
@@ -479,7 +513,18 @@ export class SceneManager {
       );
       this.water.update(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
-      this.groundClutter.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
+      if (this.rendererBackend === 'WebGPU') {
+        this.computeGrass.computeFrame(
+          this.renderer,
+          this.riderVec,
+          this.cameraRig.camera,
+          elapsedSec,
+          this.weather.windSpeedMs,
+          this.weather.windFromDeg,
+        );
+      } else {
+        this.groundClutter.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
+      }
       this.audio.update({
         speedMs: this.paused ? 0 : tel.speedMs,
         headwindMs: tel.headwindMs,
@@ -503,13 +548,32 @@ export class SceneManager {
       const buildingStats: SimulationSnapshot['buildings'] = this.route.isSwiss
         ? { count: b3d.loadedTiles, source: 'swiss3d' }
         : this.buildings.getStats();
+      const useGpuCompute = this.rendererBackend === 'WebGPU';
+      const clutterCounts = useGpuCompute
+        ? this.computeGrass.getInstanceCounts()
+        : this.groundClutter.getInstanceCounts();
+      const info = this.renderer.info as {
+        render: { drawCalls?: number; calls?: number; triangles?: number };
+        compute?: { frameCalls?: number };
+        memory?: { geometries?: number; textures?: number };
+      };
       this.onSnapshot({
         telemetry: lastTel,
         fps: Math.round(this.fpsSmoothed),
-        drawCalls: this.renderer.info.render.drawCalls ?? this.renderer.info.render.calls ?? 0,
+        drawCalls: info.render.drawCalls ?? info.render.calls ?? 0,
         rendererBackend: this.rendererBackend,
         terrain: this.terrain.getStatus(),
         buildings: buildingStats,
+        gpu: {
+          frameTimeMs: this.fpsSmoothed > 0.1 ? 1000 / this.fpsSmoothed : 16.6,
+          triangles: info.render.triangles ?? 0,
+          geometries: info.memory?.geometries ?? 0,
+          textures: info.memory?.textures ?? 0,
+          computeCalls: info.compute?.frameCalls ?? 0,
+          grassInstances: clutterCounts.grass + clutterCounts.ferns,
+          computeGrassActive: useGpuCompute,
+          buildingMeshes: b3d.visibleMeshes,
+        },
       });
     }
   }
@@ -530,6 +594,7 @@ export class SceneManager {
     this.water.dispose();
     this.nature.dispose();
     this.groundClutter.dispose();
+    this.computeGrass.dispose();
     this.audio.dispose();
     this.sky.dispose();
     if (this.rendererReady) {

@@ -8,6 +8,7 @@ import {
 } from '@swiss-cycling/shared';
 import type { CameraMode } from '../render/CameraRig.js';
 import type { GraphicsQuality } from '../render/PostProcessingPipeline.js';
+import type { GpuDiagnostics } from '../render/SceneManager.js';
 import type { TerrainStatus } from '../render/TerrainSystem.js';
 
 export interface RouteSummaryItem {
@@ -38,6 +39,7 @@ interface RideStoreState {
   rendererBackend: 'WebGPU' | 'WebGL2' | 'Init';
   terrain: TerrainStatus;
   buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' };
+  gpu: GpuDiagnostics;
 
   setRoutes: (routes: RouteSummaryItem[]) => void;
   setActiveRoute: (route: RoutePackage) => void;
@@ -58,6 +60,7 @@ interface RideStoreState {
     terrain: TerrainStatus,
     buildings: { count: number; source: 'swiss3d' | 'osm' | 'procedural' | 'none' },
     rendererBackend: 'WebGPU' | 'WebGL2' | 'Init',
+    gpu: GpuDiagnostics,
   ) => void;
 }
 
@@ -79,6 +82,16 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   rendererBackend: 'Init',
   terrain: { nearLoaded: 0, farLoaded: 0, pending: 0, error: null },
   buildings: { count: 0, source: 'none' },
+  gpu: {
+    frameTimeMs: 16.6,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    computeCalls: 0,
+    grassInstances: 0,
+    computeGrassActive: false,
+    buildingMeshes: 0,
+  },
 
   setRoutes: (routes) => set({ routes }),
   setActiveRoute: (activeRoute) => set({ activeRoute, importError: null }),
@@ -96,6 +109,6 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   setPaused: (paused) => set({ paused }),
   setLoadingRoute: (loadingRoute) => set({ loadingRoute }),
   setImportError: (importError) => set({ importError }),
-  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain, buildings, rendererBackend) =>
-    set({ telemetry, fps, drawCalls, terrain, buildings, rendererBackend }),
+  updateSimulationSnapshot: (telemetry, fps, drawCalls, terrain, buildings, rendererBackend, gpu) =>
+    set({ telemetry, fps, drawCalls, terrain, buildings, rendererBackend, gpu }),
 }));

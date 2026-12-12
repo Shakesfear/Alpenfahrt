@@ -111,6 +111,7 @@ export const App: React.FC = () => {
   const bleManager = useMemo(() => new BleDeviceManager(), []);
 
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [showProfiler, setShowProfiler] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<BleStatusEvent>(() => bleManager.getStatus());
@@ -152,6 +153,7 @@ export const App: React.FC = () => {
     rendererBackend,
     terrain,
     buildings,
+    gpu,
     setRoutes,
     setActiveRoute,
     setWeatherPresets,
@@ -188,6 +190,7 @@ export const App: React.FC = () => {
         snap.terrain,
         snap.buildings,
         snap.rendererBackend,
+        snap.gpu,
       );
     });
     sceneRef.current = mgr;
@@ -467,6 +470,9 @@ export const App: React.FC = () => {
         const curr = useRideStore.getState().cameraMode;
         const next = order[(order.indexOf(curr) + 1) % order.length]!;
         setCameraMode(next);
+      } else if ((e.key === 'p' || e.key === 'P' || e.code === 'KeyP') && e.shiftKey) {
+        e.preventDefault();
+        setShowProfiler((prev) => !prev);
       } else if (e.key === 'p' || e.key === 'P') {
         setPaused(!useRideStore.getState().paused);
       }
@@ -608,13 +614,57 @@ export const App: React.FC = () => {
                 : 'swisstopo 3D · 60 Hz Physics'}
             </div>
           </div>
-          <span className="perf-pill">
+          <button
+            type="button"
+            className="perf-pill perf-pill-btn"
+            onClick={() => setShowProfiler((prev) => !prev)}
+            title="Click or press Shift+P to toggle WebGPU Performance Profiler"
+          >
             {rendererBackend} · {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} ·{' '}
             {buildings.source === 'swiss3d'
               ? `B3D:${buildings.count}`
               : `B:${buildings.count}`}
-          </span>
+          </button>
         </div>
+
+        {showProfiler && (
+          <div className="gpu-profiler-panel">
+            <div className="gpu-profiler-header">
+              <span>GPU DIAGNOSTICS ({rendererBackend})</span>
+              <span>{graphicsQuality.toUpperCase()} · Shift+P</span>
+            </div>
+            <div className="gpu-profiler-grid">
+              <div className="gpu-stat">
+                <span>Frame</span>
+                <strong>{gpu.frameTimeMs.toFixed(1)} ms ({fps} FPS)</strong>
+              </div>
+              <div className="gpu-stat">
+                <span>Draw / Tris</span>
+                <strong>{drawCalls} DC · {(gpu.triangles / 1000).toFixed(0)}k</strong>
+              </div>
+              <div className="gpu-stat">
+                <span>Compute</span>
+                <strong>
+                  {gpu.computeGrassActive
+                    ? `${gpu.computeCalls} pass · ${gpu.grassInstances.toLocaleString()} grass`
+                    : `CPU fallback · ${gpu.grassInstances.toLocaleString()}`}
+                </strong>
+              </div>
+              <div className="gpu-stat">
+                <span>Memory</span>
+                <strong>{gpu.geometries} geom · {gpu.textures} tex</strong>
+              </div>
+              <div className="gpu-stat">
+                <span>Terrain</span>
+                <strong>{terrain.nearLoaded} near · {terrain.farLoaded} far</strong>
+              </div>
+              <div className="gpu-stat">
+                <span>3D Bldgs</span>
+                <strong>{buildings.count} tiles · {gpu.buildingMeshes} meshes</strong>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="metrics-grid metrics-grid-5">
           <div className="metric-card accent">
