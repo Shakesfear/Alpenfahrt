@@ -429,4 +429,170 @@ public static class GpxAndRouteBuilder
 
         return merged;
     }
+
+    /// <summary>
+    /// Repairs bare-earth DTM (`swissALTI3D`) anomalies on Swiss roads:
+    /// 1. Detects river/railway bridge & viaduct dropouts (steep plunge &lt; -13% followed within 350 m
+    ///    by a steep recovery &gt; +13% back to approach height), interpolates a clean bridge deck,
+    ///    and marks spanned stations with `Structure = "bridge"`.
+    /// 2. Clamps remaining unphysical cliff-edge elevation spikes (|grade| &gt; 16%) via iterative
+    ///    slope relaxation while keeping genuine Swiss climbs intact.
+    /// Returns true if any station elevation or structure was repaired.
+    /// </summary>
+    public static bool SanitizeRouteElevations(RoutePackage route, double maxRoadGrade = 0.16)
+    {
+        var stations = route.Stations;
+        int n = stations.Count;
+        if (n < 5) return false;
+
+        var origEles = new double[n];
+        var eles = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            origEles[i] = stations[i].ElevationM;
+            eles[i] = stations[i].ElevationM;
+        }
+
+        bool changed = false;
+
+        double SegGrade(int i)
+        {
+            double dd = Math.Max(1.0, stations[i + 1].DistanceM - stations[i].DistanceM);
+            return (eles[i + 1] - eles[i]) / dd;
+        }
+
+        // Pass 1: Detect & bridge bare-earth DTM dropouts (rivers, railway cuts, viaducts)
+        int idx = 0;
+        while (idx < n - 3)
+        {
+            if (SegGrade(idx) < -0.13)
+            {
+                // Walk back up to 4 stations to the clean bridge approach lip
+                int start = idx;
+                while (start > 0 && idx - start < 4 && SegGrade(start - 1) < -0.05)
+                    start--;
+
+                double startEle = eles[start];
+                double startDist = stations[start].DistanceM;
+                double minEle = startEle;
+                double minGrade = 0;
+                double maxRecoveryGrade = 0;
+                int bestEnd = -1;
+
+                // Scan ahead up to 350m for the far bridge abutment recovery
+                for (int j = start + 2; j < n && stations[j].DistanceM - startDist <= 360.0; j++)
+                {
+                    double g = SegGrade(j - 1);
+                    if (g < minGrade) minGrade = g;
+                    if (eles[j] < minEle) minEle = eles[j];
+                    if (g > maxRecoveryGrade && eles[j] > minEle + 0.5) maxRecoveryGrade = g;
+
+                    double dropDepth = startEle - minEle;
+                    if (dropDepth >= 3.0 && maxRecoveryGrade > 0.12 && eles[j] >= startEle - 4.5)
+                    {
+                        // Walk forward up to 4 stations while still climbing steeply to reach the true far abutment
+                        int end = j;
+                        while (end + 1 < n && end - j < 5 && stations[end + 1].DistanceM - startDist <= 380.0 && SegGrade(end) > 0.05)
+                            end++;
+
+                        // Verify if another immediate span follows (double-span viaduct / river + rail)
+                        bool hasNextDrop = end + 3 < n && (SegGrade(end) < -0.13 || SegGrade(end + 1) < -0.13);
+                        bestEnd = end;
+                        if (!hasNextDrop) break;
+                    }
+                }
+
+                if (bestEnd > start + 1)
+                {
+                    double endEle = eles[bestEnd];
+                    double spanDist = Math.Max(1.0, stations[bestEnd].DistanceM - startDist);
+                    for (int k = start + 1; k < bestEnd; k++)
+                    {
+                        double t = (stations[k].DistanceM - startDist) / spanDist;
+                        double deckEle = startEle + (endEle - startEle) * t;
+                        if (deckEle - origEles[k] > 1.8)
+                        {
+                            stations[k].Structure = "bridge";
+                        }
+                        if (deckEle > eles[k] + 0.15)
+                        {
+                            eles[k] = deckEle;
+                            changed = true;
+                        }
+                    }
+                    idx = bestEnd;
+                    continue;
+                }
+            }
+            idx++;
+        }
+
+        // Pass 2: Iterative grade-rate relaxation to eliminate any remaining ±20–30% cliff-edge DTM spikes
+        var touched = new bool[n];
+        for (int iter = 0; iter < 48; iter++)
+        {
+            bool anyClamped = false;
+            for (int i = 0; i < n - 1; i++)
+            {
+                double dd = stations[i + 1].DistanceM - stations[i].DistanceM;
+                if (dd < 0.5) continue;
+                double diff = eles[i + 1] - eles[i];
+                double maxDiff = maxRoadGrade * dd;
+                if (Math.Abs(diff) > maxDiff)
+                {
+                    double excess = (Math.Abs(diff) - maxDiff) * Math.Sign(diff);
+                    eles[i] += excess * 0.5;
+                    eles[i + 1] -= excess * 0.5;
+                    touched[i] = true;
+                    touched[i + 1] = true;
+                    anyClamped = true;
+                    changed = true;
+                }
+            }
+            if (!anyClamped) break;
+        }
+
+        // Light binomial smoothing around repaired segments so vertical transitions are silky smooth
+        if (changed)
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var next = (double[])eles.Clone();
+                for (int i = 1; i < n - 1; i++)
+                {
+                    if (touched[i] || stations[i].Structure == "bridge" ||
+                        touched[Math.Max(0, i - 1)] || touched[Math.Min(n - 1, i + 1)])
+                    {
+                        next[i] = 0.25 * eles[i - 1] + 0.5 * eles[i] + 0.25 * eles[i + 1];
+                    }
+                }
+                eles = next;
+            }
+
+            double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;
+            for (int i = 0; i < n; i++)
+            {
+                stations[i].ElevationM = eles[i];
+                if (eles[i] < minE) minE = eles[i];
+                if (eles[i] > maxE) maxE = eles[i];
+                if (i > 0)
+                {
+                    double d = eles[i] - eles[i - 1];
+                    if (d > 0) asc += d; else desc += -d;
+                }
+                int p = Math.Max(0, i - 1);
+                int nx = Math.Min(n - 1, i + 1);
+                double dd = stations[nx].DistanceM - stations[p].DistanceM;
+                stations[i].Grade = dd > 1e-4 ? Math.Clamp((eles[nx] - eles[p]) / dd, -0.30, 0.30) : 0;
+            }
+            route.MinElevationM = minE;
+            route.MaxElevationM = maxE;
+            route.TotalAscentM = asc;
+            route.TotalDescentM = desc;
+            route.OriginLV95.Elevation = stations[0].ElevationM;
+            DeduplicateSharedRoadStations(stations);
+        }
+
+        return changed;
+    }
 }

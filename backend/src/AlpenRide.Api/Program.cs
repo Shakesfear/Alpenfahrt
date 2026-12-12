@@ -51,6 +51,16 @@ app.UseCors();
 var db = app.Services.GetRequiredService<AppDatabase>();
 BundledRoutesSeeder.SeedIfMissing(db);
 
+// Repair any stored routes that contain bare-earth DTM bridge dropouts or cliff-edge elevation spikes
+foreach (var summary in db.ListRoutes())
+{
+    var stored = db.GetRoute(summary.Id);
+    if (stored != null && stored.IsSwiss && GpxAndRouteBuilder.SanitizeRouteElevations(stored))
+    {
+        db.SaveRoute(stored, isBundled: stored.Id.StartsWith("swiss-", StringComparison.Ordinal));
+    }
+}
+
 var hydratedRoutes = new ConcurrentDictionary<string, byte>();
 
 app.MapGet("/api/health", (AppDatabase database) => Results.Json(new
@@ -150,6 +160,7 @@ app.MapGet("/api/routes/{id}", async (
                 route.OriginLV95.Elevation = route.Stations[0].ElevationM;
             }
 
+            GpxAndRouteBuilder.SanitizeRouteElevations(route);
             GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
             database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
             terrainSvc.InvalidateRoute(route.Id);
@@ -334,6 +345,7 @@ app.MapPost("/api/routes/import", async (
         route.TotalAscentM = asc;
         route.TotalDescentM = desc;
         route.OriginLV95.Elevation = route.Stations[0].ElevationM;
+        GpxAndRouteBuilder.SanitizeRouteElevations(route);
         GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
     }
 

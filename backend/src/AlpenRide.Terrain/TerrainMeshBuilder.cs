@@ -84,7 +84,7 @@ public static class TerrainMeshBuilder
         uint[] surfaceIndices = decoded.Indices;
         if (isNear && carver != null)
         {
-            int subdivPasses = tier == "core" ? 4 : 2;
+            int subdivPasses = tier == "core" ? 5 : 3;
             surfaceIndices = carver.RefineAndCarveMesh(easts, norths, elevations, uvs, decoded.Indices, subdivPasses, borderMasks);
         }
 

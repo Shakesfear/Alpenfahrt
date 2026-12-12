@@ -596,8 +596,8 @@ export class SwissBuildings3DSystem {
           obj.receiveShadow = true;
           this.visibleMeshesCount++;
 
-          // Anchor downhill hillside corners with a 4.8m textured Swiss cellar foundation plinth (Sockelgeschoss)
-          const skirtGeom = buildFoundationSkirtGeometry(obj.geometry, upLocal, 4.8);
+          // Anchor downhill hillside corners with a deep 14m textured Swiss cellar foundation plinth (Sockelgeschoss)
+          const skirtGeom = buildFoundationSkirtGeometry(obj.geometry, upLocal, 14.0);
           if (skirtGeom && this.foundationMaterial) {
             const skirtMesh = new THREE.Mesh(skirtGeom, this.foundationMaterial);
             skirtMesh.name = 'swiss_foundation_plinth';

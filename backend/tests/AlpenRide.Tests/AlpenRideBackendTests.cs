@@ -399,4 +399,92 @@ public sealed class AlpenRideBackendTests
         Assert.Contains("<gpxtpx:cad>90</gpxtpx:cad>", gpx);
         Assert.Contains("<power>280</power>", gpx);
     }
+
+    [Fact]
+    public void SanitizeRouteElevations_BridgesRiverDtmDropoutAndClampsCliffSpikes()
+    {
+        // Simulate Evening_Ride Limmat viaduct dropout: flat 363m approach -> drops 17m into 346m riverbed -> climbs back to 365m
+        double[] profile = [363, 363, 363, 356, 349, 346, 347, 352, 359, 364, 365, 365];
+        var stations = new List<RouteStation>();
+        for (int i = 0; i < profile.Length; i++)
+        {
+            stations.Add(new RouteStation
+            {
+                DistanceM = i * 10.0,
+                East = 2_660_000 + i * 10.0,
+                North = 1_260_000,
+                ElevationM = profile[i],
+                RoadWidthM = 6.0,
+                Structure = "normal",
+            });
+        }
+        var route = new RoutePackage
+        {
+            Id = "bridge-test",
+            IsSwiss = true,
+            OriginLV95 = new LV95Coordinate(2_660_000, 1_260_000, 363),
+            Stations = stations,
+        };
+
+        bool repaired = GpxAndRouteBuilder.SanitizeRouteElevations(route);
+        Assert.True(repaired);
+        // Center of river bridge must now sit cleanly on the ~363–364m bridge deck and be tagged "bridge"
+        Assert.InRange(route.Stations[5].ElevationM, 362.0, 365.5);
+        Assert.Equal("bridge", route.Stations[5].Structure);
+        // No unphysical >17% cliff grades remain anywhere
+        Assert.All(route.Stations, s => Assert.InRange(Math.Abs(s.Grade), 0.0, 0.17));
+    }
+
+    [Fact]
+    public void RouteCorridorCarver_SplitsGiantTriangleStraddlingRoadAndNeverPokesAboveAsphalt()
+    {
+        // One giant 240m x 240m hillside triangle whose vertices are all > 60m away from the road
+        // (and high up at 420m) while a road passes right across its interior at 400m (off-center!)
+        var easts = new List<double> { 2_660_000, 2_660_240, 2_660_000 };
+        var norths = new List<double> { 1_260_000, 1_260_000, 1_260_240 };
+        var elevations = new List<double> { 420.0, 420.0, 420.0 };
+        var uvs = new List<float> { 0, 0, 1, 0, 0, 1 };
+        uint[] indices = [0, 1, 2];
+
+        var stations = new List<RouteStation>();
+        for (int i = 0; i <= 20; i++)
+        {
+            stations.Add(new RouteStation
+            {
+                DistanceM = i * 10.0,
+                East = 2_660_010 + i * 10.0,
+                North = 1_260_055,
+                ElevationM = 400.0,
+                RoadWidthM = 6.0,
+                Structure = "normal",
+            });
+        }
+        var route = new RoutePackage
+        {
+            Id = "giant-tri-test",
+            IsSwiss = true,
+            OriginLV95 = new LV95Coordinate(2_660_010, 1_260_055, 400.0),
+            Stations = stations,
+        };
+
+        var carver = new RouteCorridorCarver(route);
+        var refined = carver.RefineAndCarveMesh(easts, norths, elevations, uvs, indices, maxSubdivPasses: 5);
+
+        // Must have subdivided the giant triangle along the road corridor
+        Assert.True(easts.Count > 40);
+
+        // Verify EVERY refined triangle crossing the roadbed lies strictly below the 400.0m asphalt!
+        for (int t = 0; t + 2 < refined.Length; t += 3)
+        {
+            int ia = (int)refined[t], ib = (int)refined[t + 1], ic = (int)refined[t + 2];
+            double ce = (easts[ia] + easts[ib] + easts[ic]) / 3.0;
+            double cn = (norths[ia] + norths[ib] + norths[ic]) / 3.0;
+            var q = carver.QueryNearest(ce, cn);
+            if (q.HasValue && q.Value.Dist <= q.Value.HalfWidthM)
+            {
+                double triEle = (elevations[ia] + elevations[ib] + elevations[ic]) / 3.0;
+                Assert.True(triEle <= q.Value.RoadEleM - 0.15, $"Terrain triangle poked up to {triEle:F2}m over {q.Value.RoadEleM:F2}m road!");
+            }
+        }
+    }
 }
