@@ -178,6 +178,7 @@ export class SceneManager {
       const activeOrigin = this.origin;
       void this.landcoverMask.loadForRoute(route).then((tilesLoaded) => {
         if (tilesLoaded > 0 && this.routeLoadVersion === version && this.route && this.origin) {
+          this.road.build(this.route, this.origin, this.landcoverMask);
           this.nature.buildForRoute(this.route, activeOrigin, this.landcoverMask, this.terrain);
           this.water.buildFromPolygons(
             this.landcoverMask.getWaterPolygons(),

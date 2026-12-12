@@ -97,6 +97,179 @@ export function attachBuildingIdAttribute(
 }
 
 /**
+ * Attaches a per-vertex `aWallBounds` (`vec4`: `uLeftM, uRightM, vAboveGroundM, distToRoofM`)
+ * attribute to a non-indexed `swissBUILDINGS3D` BufferGeometry so the procedural architectural
+ * shader can center integer window bays cleanly on every planar wall face with zero sliced
+ * corners, zero roof-gable clipping, and true ground-floor vs. upper-story transitions.
+ *
+ * Returns the (possibly converted non-indexed) geometry with `aWallBounds` attached.
+ */
+export function attachWallBoundsAttribute(
+  source: THREE.BufferGeometry,
+  upLocal: THREE.Vector3,
+): THREE.BufferGeometry {
+  const geom = source.getIndex() ? source.toNonIndexed() : source;
+  const posAttr = geom.getAttribute('position');
+  if (!posAttr || posAttr.count < 3) return geom;
+
+  const count = posAttr.count;
+  const triCount = Math.floor(count / 3);
+  const bldgAttr = geom.getAttribute('aBldgId');
+
+  const ux = upLocal.x;
+  const uy = upLocal.y;
+  const uz = upLocal.z;
+
+  // Orthonormal horizontal basis for quantizing planar wall directions
+  const ref = Math.abs(uy) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const basisU = new THREE.Vector3().crossVectors(ref, upLocal).normalize();
+  const basisV = new THREE.Vector3().crossVectors(upLocal, basisU).normalize();
+
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  const p2 = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const faceN = new THREE.Vector3();
+  const wallRight = new THREE.Vector3();
+
+  // Pass 1: Identify every vertex position that touches a roof face & find each building's lowest wall base
+  const roofPosKeys = new Set<string>();
+  const bldgMinH = new Map<number, number>();
+  const bldgMaxH = new Map<number, number>();
+
+  interface WallPanelBounds {
+    minU: number;
+    maxU: number;
+    minH: number;
+    maxH: number;
+    rx: number;
+    ry: number;
+    rz: number;
+  }
+  const panels = new Map<string, WallPanelBounds>();
+  const triPanelKey: Array<string | null> = new Array(triCount).fill(null);
+
+  const quantKey = (v: THREE.Vector3) =>
+    `${Math.round(v.x * 5)}:${Math.round(v.y * 5)}:${Math.round(v.z * 5)}`;
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    const i1 = i0 + 1;
+    const i2 = i0 + 2;
+    p0.fromBufferAttribute(posAttr, i0);
+    p1.fromBufferAttribute(posAttr, i1);
+    p2.fromBufferAttribute(posAttr, i2);
+
+    e1.subVectors(p1, p0);
+    e2.subVectors(p2, p0);
+    faceN.crossVectors(e1, e2);
+    const area2 = faceN.length();
+    if (area2 < 1e-4) continue;
+    faceN.divideScalar(area2);
+
+    const bId = bldgAttr ? Math.round(bldgAttr.getX(i0)) : 0;
+    const h0 = p0.x * ux + p0.y * uy + p0.z * uz;
+    const h1 = p1.x * ux + p1.y * uy + p1.z * uz;
+    const h2 = p2.x * ux + p2.y * uy + p2.z * uz;
+    const triMinH = Math.min(h0, h1, h2);
+    const triMaxH = Math.max(h0, h1, h2);
+
+    const prevMin = bldgMinH.get(bId);
+    if (prevMin === undefined || triMinH < prevMin) bldgMinH.set(bId, triMinH);
+    const prevMax = bldgMaxH.get(bId);
+    if (prevMax === undefined || triMaxH > prevMax) bldgMaxH.set(bId, triMaxH);
+
+    const faceUpDot = faceN.x * ux + faceN.y * uy + faceN.z * uz;
+    if (Math.abs(faceUpDot) > 0.28) {
+      // Only upward-facing roof faces mark roof vertices (ignore downward-facing ground floor caps!)
+      if (faceUpDot > 0.28) {
+        roofPosKeys.add(quantKey(p0));
+        roofPosKeys.add(quantKey(p1));
+        roofPosKeys.add(quantKey(p2));
+      }
+      continue;
+    }
+
+    // Vertical wall face: group coplanar faces of the same building into a wall panel
+    const nu = faceN.x * basisU.x + faceN.y * basisU.y + faceN.z * basisU.z;
+    const nv = faceN.x * basisV.x + faceN.y * basisV.y + faceN.z * basisV.z;
+    const angleBin = Math.round((Math.atan2(nv, nu) / Math.PI) * 18); // ~10-degree bins
+    const planeDist = p0.x * faceN.x + p0.y * faceN.y + p0.z * faceN.z;
+    const planeBin = Math.round(planeDist * 1.5); // ~0.67m coplanar tolerance
+    const pKey = `${bId}:${angleBin}:${planeBin}`;
+    triPanelKey[t] = pKey;
+
+    let panel = panels.get(pKey);
+    if (!panel) {
+      wallRight.crossVectors(upLocal, faceN);
+      if (wallRight.lengthSq() < 1e-6) wallRight.copy(basisU);
+      else wallRight.normalize();
+      panel = {
+        minU: Infinity,
+        maxU: -Infinity,
+        minH: Infinity,
+        maxH: -Infinity,
+        rx: wallRight.x,
+        ry: wallRight.y,
+        rz: wallRight.z,
+      };
+      panels.set(pKey, panel);
+    }
+
+    for (const pt of [p0, p1, p2]) {
+      const u = pt.x * panel.rx + pt.y * panel.ry + pt.z * panel.rz;
+      const h = pt.x * ux + pt.y * uy + pt.z * uz;
+      if (u < panel.minU) panel.minU = u;
+      if (u > panel.maxU) panel.maxU = u;
+      if (h < panel.minH) panel.minH = h;
+      if (h > panel.maxH) panel.maxH = h;
+    }
+  }
+
+  // Pass 2: Populate `aWallBounds` = [uLeftM, uRightM, vAboveGroundM, distToRoofM] per vertex
+  const bounds = new Float32Array(count * 4);
+  for (let t = 0; t < triCount; t++) {
+    const pKey = triPanelKey[t];
+    const panel = pKey ? panels.get(pKey) : undefined;
+    const i0 = t * 3;
+    const bId = bldgAttr ? Math.round(bldgAttr.getX(i0)) : 0;
+    const minH = bldgMinH.get(bId) ?? 0;
+
+    for (let k = 0; k < 3; k++) {
+      const vi = i0 + k;
+      p0.fromBufferAttribute(posAttr, vi);
+      const h = p0.x * ux + p0.y * uy + p0.z * uz;
+      const vAbove = Math.max(0, h - minH);
+
+      if (!panel) {
+        // Roof / non-wall vertex
+        bounds[vi * 4] = 0;
+        bounds[vi * 4 + 1] = 0;
+        bounds[vi * 4 + 2] = vAbove;
+        bounds[vi * 4 + 3] = 0;
+        continue;
+      }
+
+      const u = p0.x * panel.rx + p0.y * panel.ry + p0.z * panel.rz;
+      const uLeft = Math.max(0, u - panel.minU);
+      const uRight = Math.max(0, panel.maxU - u);
+      const touchesRoof = roofPosKeys.has(quantKey(p0));
+      const distToRoof = touchesRoof ? 0 : Math.max(0, panel.maxH - h);
+
+      bounds[vi * 4] = uLeft;
+      bounds[vi * 4 + 1] = uRight;
+      bounds[vi * 4 + 2] = vAbove;
+      bounds[vi * 4 + 3] = distToRoof;
+    }
+  }
+
+  geom.setAttribute('aWallBounds', new THREE.BufferAttribute(bounds, 4));
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
  * Generates a lightweight Swiss cellar/foundation plinth (`Sockelgeschoss`) geometry
  * extending downward by `dropM` meters along `-upLocal` beneath ONLY ground-level
  * exterior vertical wall bottom edges.

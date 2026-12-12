@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { FloatingOrigin } from '@swiss-cycling/geo';
 import type { RoutePackage, SurfaceType } from '@swiss-cycling/shared';
 import {
+  buildContinuousGuardrailRuns,
   computeBarrierPlacements,
   computeClimbMilestones,
   findStructureRuns,
 } from './roadLayout.js';
+import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import {
   createKmMilestoneSignTexture,
   createRoadMaterialSuite,
@@ -115,7 +117,11 @@ export class RoadCorridor {
     }
   }
 
-  public build(route: RoutePackage, origin: FloatingOrigin): void {
+  public build(
+    route: RoutePackage,
+    origin: FloatingOrigin,
+    landcoverMask?: SwissLandcoverMask,
+  ): void {
     this.clear();
     this.group.position.set(0, 0, 0);
 
@@ -155,6 +161,8 @@ export class RoadCorridor {
           stations.push({
             ...s1,
             distanceM: s1.distanceM + (s2.distanceM - s1.distanceM) * t,
+            lat: s1.lat + (s2.lat - s1.lat) * t,
+            lon: s1.lon + (s2.lon - s1.lon) * t,
             east: cr(s0.east, s1.east, s2.east, s3.east, t),
             north: cr(s0.north, s1.north, s2.north, s3.north, t),
             elevationM: cr(s0.elevationM, s1.elevationM, s2.elevationM, s3.elevationM, t),
@@ -191,6 +199,51 @@ export class RoadCorridor {
       rights[i] = new THREE.Vector3().crossVectors(fwd, up).normalize();
     }
 
+    // Classify urban/village segments & per-side building proximity from swisstopo MVT landcover
+    const isUrban = new Uint8Array(stations.length);
+    const buildingNearSide: Record<-1 | 1, Set<number>> = {
+      [-1]: new Set<number>(),
+      [1]: new Set<number>(),
+    };
+    const hasMask = Boolean(landcoverMask && landcoverMask.getLoadedTileCount() > 0);
+    if (hasMask && landcoverMask) {
+      const rawUrban = new Uint8Array(stations.length);
+      for (let i = 0; i < stations.length; i++) {
+        const s = stations[i]!;
+        const r = rights[i]!;
+        const cosLat = Math.max(0.2, Math.cos((s.lat * Math.PI) / 180));
+        const hw = s.roadWidthM * 0.5;
+        let urbanHit = false;
+
+        for (const side of [-1, 1] as const) {
+          // Right vector in ENU: (+X = East, -Z = North), so north offset = -r.z
+          const re = r.x * side;
+          const rn = -r.z * side;
+          for (const off of [hw + 3.5, hw + 9.0, hw + 17.0]) {
+            const sampleLat = s.lat + (rn * off) / 111320;
+            const sampleLon = s.lon + (re * off) / (111320 * cosLat);
+            const bits = landcoverMask.sampleAtLatLon(sampleLat, sampleLon);
+            if (bits !== null && (bits & LANDCOVER_BITS.BUILDING) !== 0) {
+              urbanHit = true;
+              if (off <= hw + 9.5) {
+                buildingNearSide[side].add(i);
+              }
+            }
+          }
+        }
+        if (urbanHit) rawUrban[i] = 1;
+      }
+
+      // Dilate urban classification by ±5 densified stations (~12m) so town curbs stay continuous
+      const dilate = 5;
+      for (let i = 0; i < stations.length; i++) {
+        if (rawUrban[i] === 0) continue;
+        const lo = Math.max(0, i - dilate);
+        const hi = Math.min(stations.length - 1, i + dilate);
+        for (let k = lo; k <= hi; k++) isUrban[k] = 1;
+      }
+    }
+
     // 1. Crowned multi-surface road deck (asphalt, cobblestone, gravel, concrete, wood)
     for (const surf of ALL_SURFACES) {
       this.buildCrownedSurfaceMesh(
@@ -202,12 +255,14 @@ export class RoadCorridor {
       );
     }
 
-    // 2. Natural sloped gravel shoulder verges + subtle sub-grade dry-stone anchor skirt
+    // 2. Urban granite curbs (in towns) / gravel shoulders (rural) + 18m grounded retaining walls
     this.buildRoadShouldersAndSkirts(
       stations,
       centers,
       rights,
+      isUrban,
       this.materials.surfaces.gravel,
+      this.materials.bridgeConcrete,
       this.materials.retainingWall,
     );
 
@@ -224,17 +279,32 @@ export class RoadCorridor {
       this.materials.bridgeConcrete,
     );
 
-    // 5. Instanced Steel Guardrails (Leitplanken) & Tremola Granite Parapets (Wehrsteine)
-    this.buildBarriers(stations, centers, rights, forwards, this.materials.guardrailSteel);
+    // 5. Continuous Curved W-Beam Steel Guardrails (with tapered ends) & Tremola Granite Parapets
+    const guardrailBySide = this.buildBarriers(
+      stations,
+      centers,
+      rights,
+      forwards,
+      buildingNearSide,
+      this.materials.guardrailSteel,
+    );
 
-    // 6. Authentic Multi-Part Swiss Leitpfosten (white post + black top band + reflector)
-    this.buildSwissLeitpfosten(stations, centers, rights, forwards);
+    // 6. Authentic Multi-Part Swiss Leitpfosten (rural roads only — suppressed in dense towns)
+    this.buildSwissLeitpfosten(stations, centers, rights, forwards, isUrban);
 
     // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards (mapped to densified stations)
     this.buildClimbSigns(route, centers, rights, forwards, subdivPerSeg);
 
-    // 8. Swiss High-Alpine Snow Poles (Schneestangen >1750m) & Meadow Pasture Fences (Holzzaun)
-    this.buildAlpineSnowPolesAndFences(stations, centers, rights, forwards);
+    // 8. Swiss High-Alpine Snow Poles (>1750m) & Open-Meadow Pasture Fences (never in towns!)
+    this.buildAlpineSnowPolesAndFences(
+      stations,
+      centers,
+      rights,
+      forwards,
+      isUrban,
+      guardrailBySide,
+      landcoverMask,
+    );
   }
 
   private buildCrownedSurfaceMesh(
@@ -306,7 +376,9 @@ export class RoadCorridor {
     stations: RoutePackage['stations'],
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
+    isUrban: Uint8Array,
     gravelMat: THREE.Material,
+    curbMat: THREE.Material,
     wallMat: THREE.Material,
   ): void {
     const shPos: number[] = [];
@@ -314,15 +386,26 @@ export class RoadCorridor {
     const shIdx: number[] = [];
     let shCursor = 0;
 
+    const curbPos: number[] = [];
+    const curbUvs: number[] = [];
+    const curbIdx: number[] = [];
+    let curbCursor = 0;
+
     const skPos: number[] = [];
     const skUvs: number[] = [];
     const skIdx: number[] = [];
     let skCursor = 0;
 
-    const shoulderWidthM = 0.95;
-    const shoulderDropM = 0.22;
-    const skirtDropM = 4.2;
-    const skirtOutM = 0.65;
+    const ruralShoulderW = 0.85;
+    const ruralShoulderDrop = 0.24;
+    const urbanCurbW = 0.45;
+    const urbanCurbLip = 0.08;
+    const urbanCurbDrop = 0.16;
+    // Deep 18m battered dry-stone retaining skirt anchors cleanly into steep hillsides & viaducts
+    // (completely eliminates floating retaining walls with hollow sky/valley gaps underneath!)
+    const skirtDropM = 18.0;
+    const skirtOutM = 1.5;
+    const skirtVRepeat = skirtDropM / 2.8;
 
     for (let i = 0; i < stations.length - 1; i++) {
       const s0 = stations[i]!;
@@ -335,48 +418,86 @@ export class RoadCorridor {
       const r0 = rights[i]!;
       const r1 = rights[i + 1]!;
       const hw0 = s0.roadWidthM * 0.5;
-      const hw1 = stations[i + 1]!.roadWidthM * 0.5;
+      const hw1 = s1.roadWidthM * 0.5;
       const u0 = s0.distanceM * 0.16;
-      const u1 = stations[i + 1]!.distanceM * 0.16;
+      const u1 = s1.distanceM * 0.16;
+      const urban = isUrban[i] === 1;
 
       for (const side of [-1, 1]) {
-        // Gentle sloped gravel/earth shoulder blending asphalt smoothly into carved terrain
+        const edgeW = urban ? urbanCurbW : ruralShoulderW;
+        const edgeDrop = urban ? urbanCurbDrop : ruralShoulderDrop;
+
         const shIn0x = c0.x + r0.x * hw0 * side;
         const shIn0y = c0.y - 0.01;
         const shIn0z = c0.z + r0.z * hw0 * side;
-        const shOut0x = c0.x + r0.x * (hw0 + shoulderWidthM) * side;
-        const shOut0y = c0.y - shoulderDropM;
-        const shOut0z = c0.z + r0.z * (hw0 + shoulderWidthM) * side;
+        const shOut0x = c0.x + r0.x * (hw0 + edgeW) * side;
+        const shOut0y = c0.y - edgeDrop;
+        const shOut0z = c0.z + r0.z * (hw0 + edgeW) * side;
 
         const shIn1x = c1.x + r1.x * hw1 * side;
         const shIn1y = c1.y - 0.01;
         const shIn1z = c1.z + r1.z * hw1 * side;
-        const shOut1x = c1.x + r1.x * (hw1 + shoulderWidthM) * side;
-        const shOut1y = c1.y - shoulderDropM;
-        const shOut1z = c1.z + r1.z * (hw1 + shoulderWidthM) * side;
+        const shOut1x = c1.x + r1.x * (hw1 + edgeW) * side;
+        const shOut1y = c1.y - edgeDrop;
+        const shOut1z = c1.z + r1.z * (hw1 + edgeW) * side;
 
-        shPos.push(
-          shIn0x, shIn0y, shIn0z,
-          shOut0x, shOut0y, shOut0z,
-          shIn1x, shIn1y, shIn1z,
-          shOut1x, shOut1y, shOut1z,
-        );
-        shUvs.push(0, u0, 1, u0, 0, u1, 1, u1);
-        if (side > 0) {
-          shIdx.push(shCursor, shCursor + 1, shCursor + 2, shCursor + 1, shCursor + 3, shCursor + 2);
+        if (urban) {
+          // Crisp Swiss urban granite curb (slight raised curb face + flat top + outer drop)
+          const lip0x = c0.x + r0.x * (hw0 + 0.08) * side;
+          const lip0y = c0.y + urbanCurbLip;
+          const lip0z = c0.z + r0.z * (hw0 + 0.08) * side;
+          const lip1x = c1.x + r1.x * (hw1 + 0.08) * side;
+          const lip1y = c1.y + urbanCurbLip;
+          const lip1z = c1.z + r1.z * (hw1 + 0.08) * side;
+
+          const top0x = c0.x + r0.x * (hw0 + edgeW) * side;
+          const top0y = c0.y + urbanCurbLip - 0.02;
+          const top0z = c0.z + r0.z * (hw0 + edgeW) * side;
+          const top1x = c1.x + r1.x * (hw1 + edgeW) * side;
+          const top1y = c1.y + urbanCurbLip - 0.02;
+          const top1z = c1.z + r1.z * (hw1 + edgeW) * side;
+
+          // Inner curb riser + curb top + outer lip down to retaining skirt
+          const pts = [
+            [shIn0x, shIn0y, shIn0z, lip0x, lip0y, lip0z, shIn1x, shIn1y, shIn1z, lip1x, lip1y, lip1z],
+            [lip0x, lip0y, lip0z, top0x, top0y, top0z, lip1x, lip1y, lip1z, top1x, top1y, top1z],
+            [top0x, top0y, top0z, shOut0x, shOut0y, shOut0z, top1x, top1y, top1z, shOut1x, shOut1y, shOut1z],
+          ] as const;
+          for (const q of pts) {
+            curbPos.push(...q);
+            curbUvs.push(0, u0, 1, u0, 0, u1, 1, u1);
+            if (side > 0) {
+              curbIdx.push(curbCursor, curbCursor + 1, curbCursor + 2, curbCursor + 1, curbCursor + 3, curbCursor + 2);
+            } else {
+              curbIdx.push(curbCursor, curbCursor + 2, curbCursor + 1, curbCursor + 1, curbCursor + 2, curbCursor + 3);
+            }
+            curbCursor += 4;
+          }
         } else {
-          shIdx.push(shCursor, shCursor + 2, shCursor + 1, shCursor + 1, shCursor + 2, shCursor + 3);
+          // Gentle sloped rural gravel/earth shoulder blending asphalt smoothly into carved terrain
+          shPos.push(
+            shIn0x, shIn0y, shIn0z,
+            shOut0x, shOut0y, shOut0z,
+            shIn1x, shIn1y, shIn1z,
+            shOut1x, shOut1y, shOut1z,
+          );
+          shUvs.push(0, u0, 1, u0, 0, u1, 1, u1);
+          if (side > 0) {
+            shIdx.push(shCursor, shCursor + 1, shCursor + 2, shCursor + 1, shCursor + 3, shCursor + 2);
+          } else {
+            shIdx.push(shCursor, shCursor + 2, shCursor + 1, shCursor + 1, shCursor + 2, shCursor + 3);
+          }
+          shCursor += 4;
         }
-        shCursor += 4;
 
-        // Subtle dry-stone sub-grade retaining skirt (buried on flat meadows, visible on steep alpine drop-offs)
+        // Grounded 18m battered dry-stone retaining skirt (buried on flat meadows, solid on steep drop-offs)
         skPos.push(
           shOut0x, shOut0y, shOut0z,
-          c0.x + r0.x * (hw0 + shoulderWidthM + skirtOutM) * side, c0.y - skirtDropM, c0.z + r0.z * (hw0 + shoulderWidthM + skirtOutM) * side,
+          c0.x + r0.x * (hw0 + edgeW + skirtOutM) * side, c0.y - skirtDropM, c0.z + r0.z * (hw0 + edgeW + skirtOutM) * side,
           shOut1x, shOut1y, shOut1z,
-          c1.x + r1.x * (hw1 + shoulderWidthM + skirtOutM) * side, c1.y - skirtDropM, c1.z + r1.z * (hw1 + shoulderWidthM + skirtOutM) * side,
+          c1.x + r1.x * (hw1 + edgeW + skirtOutM) * side, c1.y - skirtDropM, c1.z + r1.z * (hw1 + edgeW + skirtOutM) * side,
         );
-        skUvs.push(u0, 0, u0, 1.4, u1, 0, u1, 1.4);
+        skUvs.push(u0, 0, u0, skirtVRepeat, u1, 0, u1, skirtVRepeat);
         if (side > 0) {
           skIdx.push(skCursor, skCursor + 1, skCursor + 2, skCursor + 1, skCursor + 3, skCursor + 2);
         } else {
@@ -394,6 +515,18 @@ export class RoadCorridor {
       g.computeVertexNormals();
       this.disposables.push(g);
       const m = new THREE.Mesh(g, gravelMat);
+      m.receiveShadow = true;
+      this.group.add(m);
+    }
+
+    if (curbCursor > 0) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(curbPos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(curbUvs, 2));
+      g.setIndex(curbIdx);
+      g.computeVertexNormals();
+      this.disposables.push(g);
+      const m = new THREE.Mesh(g, curbMat);
       m.receiveShadow = true;
       this.group.add(m);
     }
@@ -596,13 +729,18 @@ export class RoadCorridor {
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
+    buildingNearSide: Record<-1 | 1, Set<number>>,
     steelMat: THREE.Material,
-  ): void {
+  ): Map<-1 | 1, Set<number>> {
     const placements = computeBarrierPlacements(stations);
-    if (placements.length === 0) return;
+    const activeGuardrails = new Map<-1 | 1, Set<number>>([
+      [-1, new Set()],
+      [1, new Set()],
+    ]);
+    if (placements.length === 0) return activeGuardrails;
 
-    // Group guardrail stations into continuous side-keyed sets so we extrude ONE seamless curved W-beam!
-    const guardrailBySide = new Map<number, Set<number>>([
+    // Group raw guardrail stations per side (also catch moderate curves |curvature| > 0.0024 on outer edge)
+    const rawBySide = new Map<-1 | 1, Set<number>>([
       [-1, new Set()],
       [1, new Set()],
     ]);
@@ -615,7 +753,7 @@ export class RoadCorridor {
       const sCheck = stations[p.stationIndex]!;
       if (sCheck.sharedRoad) continue;
       if (p.kind === 'guardrail') {
-        guardrailBySide.get(p.side)!.add(p.stationIndex);
+        rawBySide.get(p.side)!.add(p.stationIndex);
       } else {
         const s = stations[p.stationIndex]!;
         if (s.distanceM - lastGraniteDist < 4.5) continue;
@@ -633,7 +771,16 @@ export class RoadCorridor {
       }
     }
 
-    // Extrude continuous smooth W-beam steel guardrail ribbon (zero gaps on curves!)
+    for (let i = 0; i < stations.length; i++) {
+      const s = stations[i]!;
+      if (s.sharedRoad || s.structure === 'tunnel' || s.surface === 'cobblestone') continue;
+      if (Math.abs(s.curvature) > 0.0024) {
+        const outerSide: -1 | 1 = s.curvature > 0 ? -1 : 1;
+        rawBySide.get(outerSide)!.add(i);
+      }
+    }
+
+    // Extrude continuous smooth W-beam steel guardrail runs with tapered sloped-down end terminals
     const railPos: number[] = [];
     const railIdx: number[] = [];
     let rCursor = 0;
@@ -645,55 +792,96 @@ export class RoadCorridor {
       [0.76, 0.0],
     ];
 
+    const emitProfileSeg = (
+      c0: THREE.Vector3,
+      r0: THREE.Vector3,
+      off0: number,
+      drop0: number,
+      c1: THREE.Vector3,
+      r1: THREE.Vector3,
+      off1: number,
+      drop1: number,
+      side: -1 | 1,
+    ) => {
+      for (let b = 0; b < profile.length - 1; b++) {
+        const [yA, depthA] = profile[b]!;
+        const [yB, depthB] = profile[b + 1]!;
+        const d0A = off0 + depthA;
+        const d0B = off0 + depthB;
+        const d1A = off1 + depthA;
+        const d1B = off1 + depthB;
+
+        railPos.push(
+          c0.x + r0.x * d0A * side, c0.y + yA - drop0, c0.z + r0.z * d0A * side,
+          c0.x + r0.x * d0B * side, c0.y + yB - drop0, c0.z + r0.z * d0B * side,
+          c1.x + r1.x * d1A * side, c1.y + yA - drop1, c1.z + r1.z * d1A * side,
+          c1.x + r1.x * d1B * side, c1.y + yB - drop1, c1.z + r1.z * d1B * side,
+        );
+        railIdx.push(rCursor, rCursor + 1, rCursor + 2, rCursor + 1, rCursor + 3, rCursor + 2);
+        rCursor += 4;
+      }
+    };
+
+    const addPost = (c: THREE.Vector3, r: THREE.Vector3, f: THREE.Vector3, off: number, side: -1 | 1) => {
+      dummy.position.set(c.x + r.x * (off + 0.06) * side, c.y + 0.34, c.z + r.z * (off + 0.06) * side);
+      dummy.rotation.set(0, Math.atan2(f.x, f.z), 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      railPostMatrices.push(dummy.matrix.clone());
+    };
+
     for (const side of [-1, 1] as const) {
-      const idxSet = guardrailBySide.get(side)!;
-      let lastPostDist = -100;
+      const runs = buildContinuousGuardrailRuns(
+        stations,
+        rawBySide.get(side)!,
+        buildingNearSide[side],
+        24,
+        12,
+      );
+      const activeSet = activeGuardrails.get(side)!;
 
-      for (let i = 0; i < stations.length - 1; i++) {
-        if (!idxSet.has(i) || !idxSet.has(i + 1)) continue;
+      for (const run of runs) {
+        for (let k = run.startIndex; k <= run.endIndex; k++) activeSet.add(k);
 
-        const s0 = stations[i]!;
-        const s1 = stations[i + 1]!;
-        const c0 = centers[i]!;
-        const c1 = centers[i + 1]!;
-        const r0 = rights[i]!;
-        const r1 = rights[i + 1]!;
-        const f0 = forwards[i]!;
-        const off0 = s0.roadWidthM * 0.5 + 0.34;
-        const off1 = s1.roadWidthM * 0.5 + 0.34;
+        // Tapered sloped-down start terminal (2.4m lead-in ramp into the road shoulder)
+        const sStart = stations[run.startIndex]!;
+        const cStart = centers[run.startIndex]!;
+        const rStart = rights[run.startIndex]!;
+        const fStart = forwards[run.startIndex]!;
+        const offStart = sStart.roadWidthM * 0.5 + 0.34;
+        const rampStartC = cStart.clone().addScaledVector(fStart, -2.4);
+        emitProfileSeg(rampStartC, rStart, offStart + 0.14, 0.44, cStart, rStart, offStart, 0, side);
+        addPost(cStart, rStart, fStart, offStart, side);
 
-        // Place vertical steel I-beam support post every 3.5m
-        if (s0.distanceM - lastPostDist >= 3.5) {
-          lastPostDist = s0.distanceM;
-          dummy.position.set(
-            c0.x + r0.x * (off0 + 0.06) * side,
-            c0.y + 0.34,
-            c0.z + r0.z * (off0 + 0.06) * side,
-          );
-          dummy.rotation.set(0, Math.atan2(f0.x, f0.z), 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          railPostMatrices.push(dummy.matrix.clone());
+        let lastPostDist = sStart.distanceM;
+        for (let i = run.startIndex; i < run.endIndex; i++) {
+          const s0 = stations[i]!;
+          const s1 = stations[i + 1]!;
+          const c0 = centers[i]!;
+          const c1 = centers[i + 1]!;
+          const r0 = rights[i]!;
+          const r1 = rights[i + 1]!;
+          const f0 = forwards[i]!;
+          const off0 = s0.roadWidthM * 0.5 + 0.34;
+          const off1 = s1.roadWidthM * 0.5 + 0.34;
+
+          if (s0.distanceM - lastPostDist >= 3.5) {
+            lastPostDist = s0.distanceM;
+            addPost(c0, r0, f0, off0, side);
+          }
+
+          emitProfileSeg(c0, r0, off0, 0, c1, r1, off1, 0, side);
         }
 
-        // Extrude 2-band contoured W-beam across [i -> i+1]
-        for (let b = 0; b < profile.length - 1; b++) {
-          const [yA, depthA] = profile[b]!;
-          const [yB, depthB] = profile[b + 1]!;
-          const d0A = off0 + depthA;
-          const d0B = off0 + depthB;
-          const d1A = off1 + depthA;
-          const d1B = off1 + depthB;
-
-          railPos.push(
-            c0.x + r0.x * d0A * side, c0.y + yA, c0.z + r0.z * d0A * side,
-            c0.x + r0.x * d0B * side, c0.y + yB, c0.z + r0.z * d0B * side,
-            c1.x + r1.x * d1A * side, c1.y + yA, c1.z + r1.z * d1A * side,
-            c1.x + r1.x * d1B * side, c1.y + yB, c1.z + r1.z * d1B * side,
-          );
-          railIdx.push(rCursor, rCursor + 1, rCursor + 2, rCursor + 1, rCursor + 3, rCursor + 2);
-          rCursor += 4;
-        }
+        // Tapered sloped-down end terminal (2.4m tail ramp into the road shoulder)
+        const sEnd = stations[run.endIndex]!;
+        const cEnd = centers[run.endIndex]!;
+        const rEnd = rights[run.endIndex]!;
+        const fEnd = forwards[run.endIndex]!;
+        const offEnd = sEnd.roadWidthM * 0.5 + 0.34;
+        addPost(cEnd, rEnd, fEnd, offEnd, side);
+        const rampEndC = cEnd.clone().addScaledVector(fEnd, 2.4);
+        emitProfileSeg(cEnd, rEnd, offEnd, 0, rampEndC, rEnd, offEnd + 0.14, 0.44, side);
       }
     }
 
@@ -738,6 +926,8 @@ export class RoadCorridor {
       this.disposables.push(stoneGeom, stoneMat);
       this.group.add(stoneInst);
     }
+
+    return activeGuardrails;
   }
 
   private buildSwissLeitpfosten(
@@ -745,6 +935,7 @@ export class RoadCorridor {
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
+    isUrban: Uint8Array,
   ): void {
     const bodyMatrices: THREE.Matrix4[] = [];
     const capMatrices: THREE.Matrix4[] = [];
@@ -754,7 +945,7 @@ export class RoadCorridor {
 
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
-      if (s.sharedRoad) continue;
+      if (s.sharedRoad || isUrban[i] === 1) continue;
       if (s.distanceM - lastDist < 38) continue;
       if (s.structure === 'tunnel' || s.surface === 'cobblestone') continue;
       lastDist = s.distanceM;
@@ -896,12 +1087,16 @@ export class RoadCorridor {
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
+    isUrban: Uint8Array,
+    guardrailBySide: Map<-1 | 1, Set<number>>,
+    landcoverMask?: SwissLandcoverMask,
   ): void {
     const snowPoleMatrices: THREE.Matrix4[] = [];
     const snowTipMatrices: THREE.Matrix4[] = [];
     const fencePostMatrices: THREE.Matrix4[] = [];
     const fenceRailMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
+    const hasMask = Boolean(landcoverMask && landcoverMask.getLoadedTileCount() > 0);
 
     let lastPoleDist = -100;
     for (let i = 0; i < stations.length - 1; i++) {
@@ -936,13 +1131,37 @@ export class RoadCorridor {
         }
       }
 
-      // Weathered Swiss timber pasture fence along select lower meadow stretches (<1720 m)
-      if (s.elevationM < 1720 && s.surface === 'asphalt' && Math.floor(s.distanceM / 180) % 3 === 1) {
+      // Weathered Swiss timber pasture fence ONLY along open rural meadows (<1720 m):
+      // Never inside villages/towns, never on sharp retaining-wall curves, never behind guardrails,
+      // and never inside buildings, roads, or lakes!
+      if (
+        isUrban[i] === 0 &&
+        s.elevationM < 1720 &&
+        s.surface === 'asphalt' &&
+        Math.abs(s.curvature) < 0.0024 &&
+        Math.floor(s.distanceM / 180) % 3 === 1
+      ) {
+        const side: -1 | 1 = Math.floor(s.distanceM / 180) % 2 === 0 ? 1 : -1;
+        if (guardrailBySide.get(side)?.has(i) || guardrailBySide.get(side)?.has(i + 1)) {
+          continue;
+        }
+        const fOff = s.roadWidthM * 0.5 + 3.2;
+        if (hasMask && landcoverMask) {
+          const cosLat = Math.max(0.2, Math.cos((s.lat * Math.PI) / 180));
+          const fLat = s.lat + (-r.z * side * fOff) / 111320;
+          const fLon = s.lon + (r.x * side * fOff) / (111320 * cosLat);
+          const bits = landcoverMask.sampleAtLatLon(fLat, fLon);
+          if (
+            bits !== null &&
+            (bits & (LANDCOVER_BITS.BUILDING | LANDCOVER_BITS.WATER | LANDCOVER_BITS.ROAD)) !== 0
+          ) {
+            continue;
+          }
+        }
+
         const nextC = centers[i + 1]!;
         const segLen = Math.max(1, c.distanceTo(nextC));
         const pitch = -Math.asin(THREE.MathUtils.clamp(f.y, -0.35, 0.35));
-        const side = Math.floor(s.distanceM / 180) % 2 === 0 ? 1 : -1;
-        const fOff = s.roadWidthM * 0.5 + 3.2;
         const fx = c.x + r.x * fOff * side;
         const fz = c.z + r.z * fOff * side;
         const fy = c.y - 0.32;

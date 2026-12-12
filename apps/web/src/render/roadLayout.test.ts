@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RoutePackage, RouteStation } from '@swiss-cycling/shared';
 import {
+  buildContinuousGuardrailRuns,
   computeBarrierPlacements,
   computeClimbMilestones,
   findStructureRuns,
@@ -101,5 +102,24 @@ describe('Week 4 Road Corridor Layout Heuristics', () => {
     for (const sign of kmSigns) {
       expect(sign.avgGradePct).toBeCloseTo(8.0, 1);
     }
+  });
+
+  it('merges short guardrail gaps, drops tiny isolated stubs, and respects building-blocked stations', () => {
+    const stations: RouteStation[] = [];
+    for (let i = 0; i < 40; i++) {
+      stations.push(makeStation({ distanceM: i * 3 }));
+    }
+    // Two runs separated by a 12m gap (indices 2..8 and 12..18) + tiny 6m stub (30..32)
+    const active = new Set<number>([2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 30, 31, 32]);
+    const runs = buildContinuousGuardrailRuns(stations, active, undefined, 24, 12);
+    expect(runs).toEqual([{ startIndex: 2, endIndex: 18 }]);
+
+    // If a building sits at station 10 inside the gap, the two runs must stay separate rather than spanning across the house
+    const blocked = new Set<number>([10]);
+    const splitRuns = buildContinuousGuardrailRuns(stations, active, blocked, 24, 12);
+    expect(splitRuns).toEqual([
+      { startIndex: 2, endIndex: 8 },
+      { startIndex: 12, endIndex: 18 },
+    ]);
   });
 });

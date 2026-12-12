@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { attachBuildingIdAttribute, buildFoundationSkirtGeometry } from './buildingFoundation.js';
+import {
+  attachBuildingIdAttribute,
+  attachWallBoundsAttribute,
+  buildFoundationSkirtGeometry,
+} from './buildingFoundation.js';
 
 describe('buildFoundationSkirtGeometry & attachBuildingIdAttribute', () => {
   it('assigns one uniform building ID per connected house and distinct IDs for separate houses', () => {
@@ -56,5 +60,40 @@ describe('buildFoundationSkirtGeometry & attachBuildingIdAttribute', () => {
     expect(bbox.min.y).toBeCloseTo(-4.5, 3);
     // Only the 4 ground-floor walls -> 4 quads = 16 vertices (0 upper-floor plinths!)
     expect(pos.count).toBe(16);
+  });
+
+  it('attaches accurate per-panel wall corner margins, ground height, and roof clearance', () => {
+    const box = new THREE.BoxGeometry(10, 6, 8);
+    box.translate(0, 3, 0);
+    attachBuildingIdAttribute(box, 1);
+    const bounded = attachWallBoundsAttribute(box, new THREE.Vector3(0, 1, 0));
+
+    const bounds = bounded.getAttribute('aWallBounds') as THREE.BufferAttribute;
+    const pos = bounded.getAttribute('position') as THREE.BufferAttribute;
+    const norm = bounded.getAttribute('normal') as THREE.BufferAttribute;
+    expect(bounds).toBeDefined();
+    expect(bounds.itemSize).toBe(4);
+
+    let checkedWallVerts = 0;
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.abs(norm.getY(i)) > 0.5) continue; // Skip top/bottom roof/floor
+      checkedWallVerts++;
+      const uLeft = bounds.getX(i);
+      const uRight = bounds.getY(i);
+      const vAbove = bounds.getZ(i);
+      const distRoof = bounds.getW(i);
+      // Every wall panel is either 10m or 8m wide
+      const panelW = uLeft + uRight;
+      expect(panelW === 10 || panelW === 8 || Math.abs(panelW - 10) < 0.01 || Math.abs(panelW - 8) < 0.01).toBe(true);
+      // Ground vertices have vAbove ~ 0 and distRoof ~ 6; roof-edge vertices have vAbove ~ 6 and distRoof ~ 0
+      if (pos.getY(i) < 1) {
+        expect(vAbove).toBeCloseTo(0, 2);
+        expect(distRoof).toBeCloseTo(6, 2);
+      } else {
+        expect(vAbove).toBeCloseTo(6, 2);
+        expect(distRoof).toBeCloseTo(0, 2);
+      }
+    }
+    expect(checkedWallVerts).toBeGreaterThanOrEqual(24);
   });
 });

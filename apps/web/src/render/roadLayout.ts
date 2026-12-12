@@ -85,6 +85,109 @@ export function computeBarrierPlacements(
   return placements;
 }
 
+export interface GuardrailRun {
+  startIndex: number;
+  endIndex: number;
+}
+
+/**
+ * Cleans up per-station guardrail flags on one side of the road into realistic
+ * continuous Swiss highway guardrail runs:
+ * - Bridges short gaps (< `maxBridgeGapM`) along uninterrupted curves
+ * - Drops tiny isolated fragments (< `minRunLengthM`) unless on a bridge
+ * - Respects optional `blocked` stations (e.g., buildings directly abutting the road edge)
+ */
+export function buildContinuousGuardrailRuns(
+  stations: readonly RouteStation[],
+  active: ReadonlySet<number>,
+  blocked?: ReadonlySet<number>,
+  maxBridgeGapM = 24,
+  minRunLengthM = 12,
+): GuardrailRun[] {
+  const n = stations.length;
+  if (n < 2 || active.size === 0) return [];
+
+  const flags = new Uint8Array(n);
+  for (const idx of active) {
+    if (idx < 0 || idx >= n) continue;
+    const s = stations[idx]!;
+    if (s.sharedRoad || s.structure === 'tunnel') continue;
+    if (blocked?.has(idx) && s.structure !== 'bridge') continue;
+    flags[idx] = 1;
+  }
+
+  // 1. Bridge small gaps (< maxBridgeGapM) when no station inside the gap is blocked or in a tunnel
+  let i = 0;
+  while (i < n) {
+    if (flags[i] === 0) {
+      i++;
+      continue;
+    }
+    let runEnd = i;
+    while (runEnd + 1 < n && flags[runEnd + 1] === 1) runEnd++;
+
+    let nextStart = runEnd + 1;
+    while (nextStart < n && flags[nextStart] === 0) nextStart++;
+    if (nextStart < n) {
+      const gapM = stations[nextStart]!.distanceM - stations[runEnd]!.distanceM;
+      if (gapM > 0 && gapM <= maxBridgeGapM) {
+        let canBridge = true;
+        for (let k = runEnd + 1; k < nextStart; k++) {
+          const sk = stations[k]!;
+          if (sk.sharedRoad || sk.structure === 'tunnel' || sk.surface === 'cobblestone' || blocked?.has(k)) {
+            canBridge = false;
+            break;
+          }
+        }
+        if (canBridge) {
+          for (let k = runEnd + 1; k < nextStart; k++) flags[k] = 1;
+          continue; // Re-evaluate from the same `i` so chained short gaps merge too
+        }
+      }
+    }
+    i = nextStart;
+  }
+
+  // 2. Collect contiguous runs and filter tiny micro-stubs (< minRunLengthM) unless they include a bridge
+  const runs: GuardrailRun[] = [];
+  let start = -1;
+  for (let k = 0; k < n; k++) {
+    if (flags[k] === 1) {
+      if (start === -1) start = k;
+    } else if (start !== -1) {
+      const end = k - 1;
+      const lenM = stations[end]!.distanceM - stations[start]!.distanceM;
+      let hasBridge = false;
+      for (let m = start; m <= end; m++) {
+        if (stations[m]!.structure === 'bridge') {
+          hasBridge = true;
+          break;
+        }
+      }
+      if ((end > start && lenM >= minRunLengthM) || (hasBridge && end > start)) {
+        runs.push({ startIndex: start, endIndex: end });
+      }
+      start = -1;
+    }
+  }
+  if (start !== -1) {
+    const end = n - 1;
+    const lenM = stations[end]!.distanceM - stations[start]!.distanceM;
+    let hasBridge = false;
+    for (let m = start; m <= end; m++) {
+      if (stations[m]!.structure === 'bridge') {
+        hasBridge = true;
+        break;
+      }
+    }
+    if ((end > start && lenM >= minRunLengthM) || (hasBridge && end > start)) {
+      runs.push({ startIndex: start, endIndex: end });
+    }
+  }
+
+  return runs;
+}
+
 /**
  * Computes pass-summit sign & km-to-summit roadside milestone boards for a climb route.
  */
