@@ -506,11 +506,13 @@ public static class GpxAndRouteBuilder
                 {
                     double endEle = eles[bestEnd];
                     double spanDist = Math.Max(1.0, stations[bestEnd].DistanceM - startDist);
+                    double maxDrop = startEle - minEle;
+                    bool isGenuineDeepBridge = maxDrop >= 5.5 && spanDist >= 70.0;
                     for (int k = start + 1; k < bestEnd; k++)
                     {
                         double t = (stations[k].DistanceM - startDist) / spanDist;
                         double deckEle = startEle + (endEle - startEle) * t;
-                        if (deckEle - origEles[k] > 1.8)
+                        if (isGenuineDeepBridge && deckEle - origEles[k] >= 4.2)
                         {
                             stations[k].Structure = "bridge";
                         }

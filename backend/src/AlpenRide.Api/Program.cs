@@ -51,13 +51,34 @@ app.UseCors();
 var db = app.Services.GetRequiredService<AppDatabase>();
 BundledRoutesSeeder.SeedIfMissing(db);
 
-// Repair any stored routes that contain bare-earth DTM bridge dropouts or cliff-edge elevation spikes
+// Repair any stored routes that contain bare-earth DTM bridge dropouts or cliff-edge elevation spikes,
+// and clear false-positive short (<95m) village bridge tags on imported GPX routes.
 foreach (var summary in db.ListRoutes())
 {
     var stored = db.GetRoute(summary.Id);
-    if (stored != null && stored.IsSwiss && GpxAndRouteBuilder.SanitizeRouteElevations(stored))
+    if (stored == null || !stored.IsSwiss) continue;
+    bool updated = GpxAndRouteBuilder.SanitizeRouteElevations(stored);
+    bool isBundled = stored.Id.StartsWith("swiss-", StringComparison.Ordinal);
+    if (!isBundled)
     {
-        db.SaveRoute(stored, isBundled: stored.Id.StartsWith("swiss-", StringComparison.Ordinal));
+        int i = 0;
+        while (i < stored.Stations.Count)
+        {
+            if (stored.Stations[i].Structure != "bridge") { i++; continue; }
+            int j = i;
+            while (j < stored.Stations.Count && stored.Stations[j].Structure == "bridge") j++;
+            double runLen = stored.Stations[j - 1].DistanceM - stored.Stations[i].DistanceM;
+            if (runLen < 95.0)
+            {
+                for (int k = i; k < j; k++) stored.Stations[k].Structure = "normal";
+                updated = true;
+            }
+            i = j;
+        }
+    }
+    if (updated)
+    {
+        db.SaveRoute(stored, isBundled: isBundled);
     }
 }
 

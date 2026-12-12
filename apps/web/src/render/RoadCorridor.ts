@@ -266,8 +266,16 @@ export class RoadCorridor {
       this.materials.retainingWall,
     );
 
-    // 3. Concrete Bridge decks, side parapets & piers
-    this.buildBridges(stations, centers, rights, this.materials.bridgeConcrete);
+    // 3. Concrete Bridge decks, 3D matte curb parapets, open Swiss steel railings & valley piers
+    this.buildBridges(
+      stations,
+      centers,
+      rights,
+      forwards,
+      buildingNearSide,
+      this.materials.bridgeConcrete,
+      this.materials.guardrailSteel,
+    );
 
     // 4. Tunnels (portals + arch lining + luminaires) & Pillared Avalanche Galleries
     this.buildTunnelsAndGalleries(
@@ -548,54 +556,200 @@ export class RoadCorridor {
     stations: RoutePackage['stations'],
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
+    forwards: THREE.Vector3[],
+    buildingNearSide: Record<number, Set<number>>,
     concreteMat: THREE.Material,
+    steelMat: THREE.Material,
   ): void {
     const runs = findStructureRuns(stations, 'bridge');
     if (runs.length === 0) return;
 
     const pos: number[] = [];
+    const uvs: number[] = [];
     const idx: number[] = [];
     let cursor = 0;
+
+    const railPos: number[] = [];
+    const railIdx: number[] = [];
+    let railCursor = 0;
+
     const pierMatrices: THREE.Matrix4[] = [];
+    const postMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
+
+    // Helper that emits ONE clean outward-facing quad (never double-sided on shared vertices!)
+    const pushQuad = (
+      p0: [number, number, number],
+      p1: [number, number, number],
+      p2: [number, number, number],
+      p3: [number, number, number],
+      u0: number,
+      u1: number,
+      v0: number,
+      v1: number,
+    ) => {
+      pos.push(...p0, ...p1, ...p2, ...p3);
+      uvs.push(u0, v0, u1, v0, u0, v1, u1, v1);
+      idx.push(cursor, cursor + 1, cursor + 2, cursor + 1, cursor + 3, cursor + 2);
+      cursor += 4;
+    };
+
+    const pushSteelQuad = (
+      p0: [number, number, number],
+      p1: [number, number, number],
+      p2: [number, number, number],
+      p3: [number, number, number],
+    ) => {
+      railPos.push(...p0, ...p1, ...p2, ...p3);
+      railIdx.push(railCursor, railCursor + 1, railCursor + 2, railCursor + 1, railCursor + 3, railCursor + 2);
+      railCursor += 4;
+    };
+
+    const curbH = 0.36; // Authentic low Swiss bridge edge curb (open view above!)
+    const curbW = 0.34;
+    const girderDepth = 1.38;
 
     for (const run of runs) {
       let lastPierDist = -100;
+      let lastPostDist = -100;
       for (let i = run.startIndex; i < Math.min(run.endIndex + 1, stations.length - 1); i++) {
         const s0 = stations[i]!;
+        const s1 = stations[i + 1]!;
+        if (s0.sharedRoad && s1.sharedRoad) continue;
+
         const c0 = centers[i]!;
         const c1 = centers[i + 1]!;
         const r0 = rights[i]!;
         const r1 = rights[i + 1]!;
-        const hw0 = s0.roadWidthM * 0.5 + 0.35;
-        const hw1 = stations[i + 1]!.roadWidthM * 0.5 + 0.35;
+        const f0 = forwards[i]!;
+        const hw0 = s0.roadWidthM * 0.5 + 0.14;
+        const hw1 = s1.roadWidthM * 0.5 + 0.14;
+        const v0 = s0.distanceM * 0.25;
+        const v1 = s1.distanceM * 0.25;
 
-        // Concrete bridge deck side curb/parapet walls (0.95m high, 1.4m deep girder fascia)
-        for (const side of [-1, 1]) {
-          pos.push(
-            c0.x + r0.x * hw0 * side, c0.y + 0.95, c0.z + r0.z * hw0 * side,
-            c0.x + r0.x * hw0 * side, c0.y - 1.4, c0.z + r0.z * hw0 * side,
-            c1.x + r1.x * hw1 * side, c1.y + 0.95, c1.z + r1.z * hw1 * side,
-            c1.x + r1.x * hw1 * side, c1.y - 1.4, c1.z + r1.z * hw1 * side,
-          );
-          idx.push(
-            cursor, cursor + 1, cursor + 2,
-            cursor + 1, cursor + 3, cursor + 2,
-            cursor, cursor + 2, cursor + 1,
-            cursor + 1, cursor + 2, cursor + 3,
-          );
-          cursor += 4;
+        const emitPost = s0.distanceM - lastPostDist >= 2.6;
+        if (emitPost) lastPostDist = s0.distanceM;
+        const postYaw = Math.atan2(f0.x, f0.z);
+
+        // Boxed 3D matte-concrete bridge curb + girder fascia + open Swiss steel railing
+        for (const side of [-1, 1] as const) {
+          const in0x = c0.x + r0.x * hw0 * side;
+          const in0z = c0.z + r0.z * hw0 * side;
+          const in1x = c1.x + r1.x * hw1 * side;
+          const in1z = c1.z + r1.z * hw1 * side;
+
+          const out0x = c0.x + r0.x * (hw0 + curbW) * side;
+          const out0z = c0.z + r0.z * (hw0 + curbW) * side;
+          const out1x = c1.x + r1.x * (hw1 + curbW) * side;
+          const out1z = c1.z + r1.z * (hw1 + curbW) * side;
+
+          if (side > 0) {
+            // Right side: inner face faces -right (inward toward road)
+            pushQuad(
+              [in0x, c0.y + curbH, in0z], [in0x, c0.y - 0.04, in0z],
+              [in1x, c1.y + curbH, in1z], [in1x, c1.y - 0.04, in1z],
+              0, 0.4, v0, v1,
+            );
+            // Top flat cap faces +Y
+            pushQuad(
+              [in0x, c0.y + curbH, in0z], [out0x, c0.y + curbH, out0z],
+              [in1x, c1.y + curbH, in1z], [out1x, c1.y + curbH, out1z],
+              0, 0.35, v0, v1,
+            );
+            // Outer fascia faces +right (outward over valley)
+            pushQuad(
+              [out0x, c0.y - girderDepth, out0z], [out0x, c0.y + curbH, out0z],
+              [out1x, c1.y - girderDepth, out1z], [out1x, c1.y + curbH, out1z],
+              0, 1.5, v0, v1,
+            );
+          } else {
+            // Left side: inner face faces +right (inward toward road)
+            pushQuad(
+              [in0x, c0.y - 0.04, in0z], [in0x, c0.y + curbH, in0z],
+              [in1x, c1.y - 0.04, in1z], [in1x, c1.y + curbH, in1z],
+              0, 0.4, v0, v1,
+            );
+            // Top flat cap faces +Y
+            pushQuad(
+              [out0x, c0.y + curbH, out0z], [in0x, c0.y + curbH, in0z],
+              [out1x, c1.y + curbH, out1z], [in1x, c1.y + curbH, in1z],
+              0, 0.35, v0, v1,
+            );
+            // Outer fascia faces -right (outward over valley)
+            pushQuad(
+              [out0x, c0.y + curbH, out0z], [out0x, c0.y - girderDepth, out0z],
+              [out1x, c1.y + curbH, out1z], [out1x, c1.y - girderDepth, out1z],
+              0, 1.5, v0, v1,
+            );
+          }
+
+          // Open Swiss galvanized-steel tubular bridge railing (suppressed where buildings abut road)
+          if (!buildingNearSide[side]?.has(i)) {
+            const railOff0 = hw0 + curbW * 0.55;
+            const railOff1 = hw1 + curbW * 0.55;
+            const r0x = c0.x + r0.x * railOff0 * side;
+            const r0z = c0.z + r0.z * railOff0 * side;
+            const r1x = c1.x + r1.x * railOff1 * side;
+            const r1z = c1.z + r1.z * railOff1 * side;
+            const rThick = 0.04;
+
+            for (const railY of [0.72, 1.04]) {
+              const rx0In = r0x - r0.x * rThick * side;
+              const rz0In = r0z - r0.z * rThick * side;
+              const rx0Out = r0x + r0.x * rThick * side;
+              const rz0Out = r0z + r0.z * rThick * side;
+              const rx1In = r1x - r1.x * rThick * side;
+              const rz1In = r1z - r1.z * rThick * side;
+              const rx1Out = r1x + r1.x * rThick * side;
+              const rz1Out = r1z + r1.z * rThick * side;
+
+              if (side > 0) {
+                pushSteelQuad(
+                  [rx0In, c0.y + railY + rThick, rz0In], [rx0In, c0.y + railY - rThick, rz0In],
+                  [rx1In, c1.y + railY + rThick, rz1In], [rx1In, c1.y + railY - rThick, rz1In],
+                );
+                pushSteelQuad(
+                  [rx0In, c0.y + railY + rThick, rz0In], [rx0Out, c0.y + railY + rThick, rz0Out],
+                  [rx1In, c1.y + railY + rThick, rz1In], [rx1Out, c1.y + railY + rThick, rz1Out],
+                );
+                pushSteelQuad(
+                  [rx0Out, c0.y + railY - rThick, rz0Out], [rx0Out, c0.y + railY + rThick, rz0Out],
+                  [rx1Out, c1.y + railY - rThick, rz1Out], [rx1Out, c1.y + railY + rThick, rz1Out],
+                );
+              } else {
+                pushSteelQuad(
+                  [rx0In, c0.y + railY - rThick, rz0In], [rx0In, c0.y + railY + rThick, rz0In],
+                  [rx1In, c1.y + railY - rThick, rz1In], [rx1In, c1.y + railY + rThick, rz1In],
+                );
+                pushSteelQuad(
+                  [rx0Out, c0.y + railY + rThick, rz0Out], [rx0In, c0.y + railY + rThick, rz0In],
+                  [rx1Out, c1.y + railY + rThick, rz1Out], [rx1In, c1.y + railY + rThick, rz1In],
+                );
+                pushSteelQuad(
+                  [rx0Out, c0.y + railY + rThick, rz0Out], [rx0Out, c0.y + railY - rThick, rz0Out],
+                  [rx1Out, c1.y + railY + rThick, rz1Out], [rx1Out, c1.y + railY - rThick, rz1Out],
+                );
+              }
+            }
+
+            if (emitPost) {
+              dummy.position.set(r0x, c0.y + curbH + 0.35, r0z);
+              dummy.rotation.set(0, postYaw, 0);
+              dummy.scale.set(1, 1, 1);
+              dummy.updateMatrix();
+              postMatrices.push(dummy.matrix.clone());
+            }
+          }
         }
 
-        // Solid concrete bridge deck underside soffit
-        pos.push(
-          c0.x - r0.x * hw0, c0.y - 1.38, c0.z - r0.z * hw0,
-          c0.x + r0.x * hw0, c0.y - 1.38, c0.z + r0.z * hw0,
-          c1.x - r1.x * hw1, c1.y - 1.38, c1.z - r1.z * hw1,
-          c1.x + r1.x * hw1, c1.y - 1.38, c1.z + r1.z * hw1,
+        // Solid concrete bridge deck underside soffit (downward-facing)
+        pushQuad(
+          [c0.x - r0.x * (hw0 + curbW), c0.y - girderDepth, c0.z - r0.z * (hw0 + curbW)],
+          [c1.x - r1.x * (hw1 + curbW), c1.y - girderDepth, c1.z - r1.z * (hw1 + curbW)],
+          [c0.x + r0.x * (hw0 + curbW), c0.y - girderDepth, c0.z + r0.z * (hw0 + curbW)],
+          [c1.x + r1.x * (hw1 + curbW), c1.y - girderDepth, c1.z + r1.z * (hw1 + curbW)],
+          0, 1, v0, v1,
         );
-        idx.push(cursor, cursor + 2, cursor + 1, cursor + 1, cursor + 2, cursor + 3);
-        cursor += 4;
 
         // Tapered reinforced-concrete valley support piers every 18m extending 24m down into gorges
         if (s0.distanceM - lastPierDist >= 18) {
@@ -613,16 +767,43 @@ export class RoadCorridor {
       }
     }
 
-    if (cursor === 0) return;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geom.setIndex(idx);
-    geom.computeVertexNormals();
-    this.disposables.push(geom);
-    const mesh = new THREE.Mesh(geom, concreteMat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    this.group.add(mesh);
+    if (cursor > 0) {
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geom.setIndex(idx);
+      geom.computeVertexNormals();
+      this.disposables.push(geom);
+
+      const deckMesh = new THREE.Mesh(geom, concreteMat);
+      deckMesh.castShadow = true;
+      deckMesh.receiveShadow = true;
+      this.group.add(deckMesh);
+    }
+
+    if (railCursor > 0) {
+      const rGeom = new THREE.BufferGeometry();
+      rGeom.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
+      rGeom.setIndex(railIdx);
+      rGeom.computeVertexNormals();
+      this.disposables.push(rGeom);
+
+      const railMesh = new THREE.Mesh(rGeom, steelMat);
+      railMesh.castShadow = true;
+      railMesh.receiveShadow = true;
+      this.group.add(railMesh);
+    }
+
+    if (postMatrices.length > 0) {
+      const postGeom = new THREE.BoxGeometry(0.07, 0.72, 0.07);
+      this.disposables.push(postGeom);
+      const posts = new THREE.InstancedMesh(postGeom, steelMat, postMatrices.length);
+      for (let i = 0; i < postMatrices.length; i++) posts.setMatrixAt(i, postMatrices[i]!);
+      posts.instanceMatrix.needsUpdate = true;
+      posts.castShadow = true;
+      posts.receiveShadow = true;
+      this.group.add(posts);
+    }
 
     if (pierMatrices.length > 0) {
       const pierGeom = new THREE.BoxGeometry(1.15, 24.0, 1.45);
