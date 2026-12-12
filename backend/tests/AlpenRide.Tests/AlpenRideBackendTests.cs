@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using AlpenRide.Core;
 using AlpenRide.Geo;
 using AlpenRide.Terrain;
+using AlpenRide.Vector;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
@@ -216,5 +218,185 @@ public sealed class AlpenRideBackendTests
         var presets = await client.GetFromJsonAsync<JsonElement>("/api/weather/presets");
         Assert.True(presets.GetProperty("presets").TryGetProperty("alpine_morning", out _));
         Assert.True(presets.GetProperty("presets").TryGetProperty("thunderstorm", out _));
+
+        // Phase B4: Ride persistence + binary .FIT & .GPX export endpoints
+        var rideReq = new RideSession
+        {
+            RouteId = "swiss-gotthard-tremola",
+            RouteName = "Gotthard Test Ride",
+            StartedAtUnixMs = 1_750_000_000_000,
+            Samples =
+            [
+                new RideSample { ElapsedSec = 0, Lat = 46.530, Lon = 8.560, ElevationM = 1180, DistanceM = 0, SpeedMs = 5.5, PowerW = 240, CadenceRpm = 84, HeartRateBpm = 148, Grade = 0.06 },
+                new RideSample { ElapsedSec = 5, Lat = 46.5303, Lon = 8.5602, ElevationM = 1182, DistanceM = 27.5, SpeedMs = 5.5, PowerW = 260, CadenceRpm = 86, HeartRateBpm = 152, Grade = 0.07 },
+            ],
+        };
+        var saveRes = await client.PostAsJsonAsync("/api/rides", rideReq);
+        Assert.Equal(System.Net.HttpStatusCode.Created, saveRes.StatusCode);
+        var savedJson = await saveRes.Content.ReadFromJsonAsync<JsonElement>();
+        var savedId = savedJson.GetProperty("ride").GetProperty("id").GetString();
+        Assert.False(string.IsNullOrEmpty(savedId));
+
+        var ridesList = await client.GetFromJsonAsync<JsonElement>("/api/rides");
+        Assert.True(ridesList.GetProperty("rides").GetArrayLength() >= 1);
+
+        var fitBytes = await client.GetByteArrayAsync($"/api/rides/{savedId}/export.fit");
+        Assert.True(fitBytes.Length > 40);
+        Assert.Equal(".FIT", Encoding.ASCII.GetString(fitBytes, 8, 4));
+
+        var gpxXml = await client.GetStringAsync($"/api/rides/{savedId}/export.gpx");
+        Assert.Contains("<gpx", gpxXml);
+        Assert.Contains("<gpxtpx:hr>152</gpxtpx:hr>", gpxXml);
+        Assert.Contains("<power>260</power>", gpxXml);
+
+        var delRes = await client.DeleteAsync($"/api/rides/{savedId}");
+        Assert.Equal(System.Net.HttpStatusCode.OK, delRes.StatusCode);
+    }
+
+    [Fact]
+    public void MvtDecoderAndVectorProcessor_DecodesSyntheticTileAndPacksArv1Bundle()
+    {
+        static void WriteVarint(List<byte> buf, ulong v)
+        {
+            while (v >= 0x80) { buf.Add((byte)((v & 0x7F) | 0x80)); v >>= 7; }
+            buf.Add((byte)v);
+        }
+        static uint ZigZag(int v) => (uint)((v << 1) ^ (v >> 31));
+        static void WriteFieldBytes(List<byte> buf, int field, ReadOnlySpan<byte> data)
+        {
+            WriteVarint(buf, (ulong)((field << 3) | 2));
+            WriteVarint(buf, (ulong)data.Length);
+            buf.AddRange(data.ToArray());
+        }
+        static void WriteFieldVarint(List<byte> buf, int field, ulong v)
+        {
+            WriteVarint(buf, (ulong)((field << 3) | 0));
+            WriteVarint(buf, v);
+        }
+        static byte[] BuildValueString(string s)
+        {
+            var b = new List<byte>();
+            WriteFieldBytes(b, 1, Encoding.UTF8.GetBytes(s));
+            return b.ToArray();
+        }
+        static byte[] BuildPackedUints(params uint[] vals)
+        {
+            var b = new List<byte>();
+            foreach (var v in vals) WriteVarint(b, v);
+            return b.ToArray();
+        }
+        static byte[] BuildLayer(string name, int geomType, string propKey, string propVal, uint[] geomCmds)
+        {
+            var feat = new List<byte>();
+            WriteFieldBytes(feat, 2, BuildPackedUints(0, 0)); // tags: key[0] = val[0]
+            WriteFieldVarint(feat, 3, (ulong)geomType);
+            WriteFieldBytes(feat, 4, BuildPackedUints(geomCmds));
+
+            var layer = new List<byte>();
+            WriteFieldBytes(layer, 1, Encoding.UTF8.GetBytes(name));
+            WriteFieldBytes(layer, 2, feat.ToArray());
+            WriteFieldBytes(layer, 3, Encoding.UTF8.GetBytes(propKey));
+            WriteFieldBytes(layer, 4, BuildValueString(propVal));
+            WriteFieldVarint(layer, 5, 4096); // extent
+            return layer.ToArray();
+        }
+
+        // MVT command encoding: MoveTo(1, count=1) = (1<<3)|1 = 9; LineTo(2, count=3) = (3<<3)|2 = 26; ClosePath(7, 1) = (1<<3)|7 = 15
+        // Water square CW in tile coords (signed area < 0): (500,500) -> (2500,500) -> (2500,2500) -> (500,2500)
+        // Wait: in MVT screen-Y-down coords: RingSignedArea2 = sum (bx-ax)*(by+ay).
+        // CW in screen-Y-down: (500,500)->(2500,500)->(2500,2500)->(500,2500):
+        //   (2000)*(1000) + 0 + (-2000)*(5000) + 0 = 2e6 - 10e6 = -8e6 (< 0 => outer ring!)
+        // Island hole CCW in screen-Y-down: (1000,1000)->(1000,1500)->(1500,1500)->(1500,1000) -> signed area > 0!
+        uint[] waterGeom =
+        [
+            9, ZigZag(500), ZigZag(500),
+            26, ZigZag(2000), ZigZag(0), ZigZag(0), ZigZag(2000), ZigZag(-2000), ZigZag(0),
+            15,
+            // Hole starting from last cursor (500,2500) -> (1000,1000) delta=(500,-1500)
+            9, ZigZag(500), ZigZag(-1500),
+            26, ZigZag(0), ZigZag(500), ZigZag(500), ZigZag(0), ZigZag(0), ZigZag(-500),
+            15,
+        ];
+        // Forest square in bottom-right: (3000,3000)->(3800,3000)->(3800,3800)->(3000,3800)
+        uint[] forestGeom =
+        [
+            9, ZigZag(3000), ZigZag(3000),
+            26, ZigZag(800), ZigZag(0), ZigZag(0), ZigZag(800), ZigZag(-800), ZigZag(0),
+            15,
+        ];
+        // Primary road LineString: (100,200) -> (3900,200)
+        uint[] roadGeom =
+        [
+            9, ZigZag(100), ZigZag(200),
+            (1u << 3) | 2u, ZigZag(3800), ZigZag(0),
+        ];
+
+        var tileBytes = new List<byte>();
+        WriteFieldBytes(tileBytes, 3, BuildLayer("water", 3, "class", "lake", waterGeom));
+        WriteFieldBytes(tileBytes, 3, BuildLayer("landcover", 3, "class", "wood", forestGeom));
+        WriteFieldBytes(tileBytes, 3, BuildLayer("transportation", 2, "class", "primary", roadGeom));
+
+        var processed = SwissVectorTileProcessor.ProcessTile(tileBytes.ToArray(), 8568, 5742);
+        Assert.Equal(256 * 256, processed.Mask256.Length);
+        Assert.Single(processed.WaterPolygons);
+        Assert.Equal("lake", processed.WaterPolygons[0].WaterClass);
+        Assert.Single(processed.WaterPolygons[0].HolesLV95);
+        Assert.Single(processed.RoadPolylines);
+        Assert.Equal(2, processed.RoadPolylines[0].ClassCode); // primary = 2
+
+        // Check rasterized water bit inside lake (e.g. tile pixel 700,700 -> mask pixel ~43,43)
+        Assert.True((processed.Mask256[43 * 256 + 43] & LandcoverBits.Water) != 0);
+        // Inside island hole (1250,1250 -> mask pixel 78,78) even-odd scanline leaves water bit cleared!
+        Assert.True((processed.Mask256[78 * 256 + 78] & LandcoverBits.Water) == 0);
+        // Inside forest (3400,3400 -> mask pixel 212,212)
+        Assert.True((processed.Mask256[212 * 256 + 212] & LandcoverBits.Forest) != 0);
+
+        var bundle = SwissVectorTileProcessor.PackRouteVectorBundle([processed]);
+        Assert.Equal(SwissVectorTileProcessor.MagicArv1, BinaryPrimitives.ReadUInt32LittleEndian(bundle.AsSpan(0, 4)));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(bundle.AsSpan(4, 4)));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(bundle.AsSpan(8, 4)));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(bundle.AsSpan(12, 4)));
+    }
+
+    [Fact]
+    public void ActivityExporter_GeneratesValidBinaryFitWithCrcAndGpxWithExtensions()
+    {
+        var session = new RideSession
+        {
+            Id = "ride-unit-1",
+            RouteId = "swiss-gotthard-tremola",
+            RouteName = "St. Gotthard Pass",
+            StartedAtUnixMs = 1_750_000_000_000,
+            DurationSec = 10,
+            TotalDistanceM = 85.0,
+            TotalAscentM = 6.0,
+            AvgPowerW = 250,
+            MaxPowerW = 280,
+            AvgSpeedKmh = 30.6,
+            AvgCadenceRpm = 88,
+            AvgHeartRateBpm = 154,
+            Samples =
+            [
+                new RideSample { ElapsedSec = 0, Lat = 46.5564, Lon = 8.5665, ElevationM = 2085, DistanceM = 0, SpeedMs = 8.0, PowerW = 220, CadenceRpm = 86, HeartRateBpm = 150, Grade = 0.07 },
+                new RideSample { ElapsedSec = 10, Lat = 46.5570, Lon = 8.5670, ElevationM = 2091, DistanceM = 85, SpeedMs = 8.5, PowerW = 280, CadenceRpm = 90, HeartRateBpm = 158, Grade = 0.07 },
+            ],
+        };
+
+        var fit = ActivityExporter.ExportFit(session);
+        Assert.Equal(14, fit[0]); // 14-byte FIT header
+        Assert.Equal(".FIT", Encoding.ASCII.GetString(fit, 8, 4));
+        uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(fit.AsSpan(4, 4));
+        Assert.Equal(14 + (int)dataSize + 2, fit.Length);
+        ushort headerCrc = BinaryPrimitives.ReadUInt16LittleEndian(fit.AsSpan(12, 2));
+        Assert.Equal(ActivityExporter.ComputeFitCrc16(fit.AsSpan(0, 12)), headerCrc);
+        ushort fileCrc = BinaryPrimitives.ReadUInt16LittleEndian(fit.AsSpan(fit.Length - 2, 2));
+        Assert.Equal(ActivityExporter.ComputeFitCrc16(fit.AsSpan(0, fit.Length - 2)), fileCrc);
+
+        var gpx = ActivityExporter.ExportGpx(session);
+        Assert.Contains("xmlns:gpxtpx=", gpx);
+        Assert.Contains("<name>St. Gotthard Pass</name>", gpx);
+        Assert.Contains("<gpxtpx:hr>158</gpxtpx:hr>", gpx);
+        Assert.Contains("<gpxtpx:cad>90</gpxtpx:cad>", gpx);
+        Assert.Contains("<power>280</power>", gpx);
     }
 }

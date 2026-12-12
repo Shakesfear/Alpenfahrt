@@ -43,6 +43,7 @@ builder.Services.AddSingleton<RoadSnapService>();
 builder.Services.AddSingleton<WeatherService>();
 builder.Services.AddSingleton<TileProxyService>();
 builder.Services.AddSingleton<TerrainTileService>();
+builder.Services.AddSingleton<SwissVectorService>();
 
 var app = builder.Build();
 app.UseCors();
@@ -166,7 +167,7 @@ app.MapGet("/api/routes/{id}/buildings", (string id, AppDatabase database) =>
     return Results.Json(new { buildings = Array.Empty<BuildingFootprint>(), source = "swiss3d" }, AlpenJson.Options);
 });
 
-// Phase B2 Heavy-Compute Binary Terrain Endpoint: decodes Quantized Mesh + 3-pass corridor carving + normals in C#!
+// Phase B2 Heavy-Compute Binary Terrain Endpoint: decodes Quantized Mesh + 4-pass conforming corridor carving + normals in C#!
 app.MapGet("/api/routes/{id}/terrain/{z:int}/{x:int}/{y:int}.mesh", async (
     string id,
     int z,
@@ -180,6 +181,94 @@ app.MapGet("/api/routes/{id}/terrain/{z:int}/{x:int}/{y:int}.mesh", async (
     var bytes = await terrainSvc.GetCarvedTerrainMeshAsync(id, z, x, y, normalizedTier, ct);
     if (bytes == null) return Results.NotFound();
     return Results.File(bytes, "application/octet-stream");
+});
+
+// Phase B3 Heavy-Compute Binary MVT Bundle Endpoint: decodes & rasterizes swisstopo base.vt z=14 tiles in C#!
+app.MapGet("/api/routes/{id}/vector-pack.bin", async (
+    string id,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var bytes = await vectorSvc.GetRouteVectorBundleAsync(id, ct);
+    if (bytes == null) return Results.NotFound();
+    return Results.File(bytes, "application/octet-stream");
+});
+
+// Phase B4 Ride Recording & Official Garmin .FIT / .GPX Export Endpoints
+app.MapGet("/api/rides", (AppDatabase database) => Results.Json(new
+{
+    rides = database.ListRides(),
+}, AlpenJson.Options));
+
+app.MapPost("/api/rides", async (HttpRequest req, AppDatabase database, CancellationToken ct) =>
+{
+    var ride = await JsonSerializer.DeserializeAsync<RideSession>(req.Body, AlpenJson.Options, ct);
+    if (ride == null || ride.Samples.Count == 0)
+        return Results.BadRequest(new { error = "Ride session must contain at least one sample." });
+
+    if (string.IsNullOrWhiteSpace(ride.Id))
+        ride.Id = $"ride-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{Random.Shared.Next(1000, 9999)}";
+    if (ride.StartedAtUnixMs <= 0)
+        ride.StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    // Recompute authoritative summary stats from samples on the server
+    double sumPower = 0, maxPower = 0, sumCad = 0, sumHr = 0, ascent = 0;
+    int hrCount = 0;
+    for (int i = 0; i < ride.Samples.Count; i++)
+    {
+        var s = ride.Samples[i];
+        sumPower += s.PowerW;
+        if (s.PowerW > maxPower) maxPower = s.PowerW;
+        sumCad += s.CadenceRpm;
+        if (s.HeartRateBpm.HasValue && s.HeartRateBpm.Value > 20)
+        {
+            sumHr += s.HeartRateBpm.Value;
+            hrCount++;
+        }
+        if (i > 0)
+        {
+            double dEle = s.ElevationM - ride.Samples[i - 1].ElevationM;
+            if (dEle > 0) ascent += dEle;
+        }
+    }
+    ride.DurationSec = Math.Max(ride.DurationSec, ride.Samples[^1].ElapsedSec);
+    ride.TotalDistanceM = Math.Max(ride.TotalDistanceM, ride.Samples[^1].DistanceM);
+    ride.TotalAscentM = ascent;
+    ride.AvgPowerW = sumPower / ride.Samples.Count;
+    ride.MaxPowerW = maxPower;
+    ride.AvgCadenceRpm = sumCad / ride.Samples.Count;
+    ride.AvgSpeedKmh = ride.DurationSec > 0.5 ? (ride.TotalDistanceM / ride.DurationSec) * 3.6 : 0;
+    ride.AvgHeartRateBpm = hrCount > 0 ? sumHr / hrCount : null;
+
+    database.SaveRide(ride);
+    return Results.Created($"/api/rides/{ride.Id}", new { ride });
+});
+
+app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database) =>
+{
+    var ride = database.GetRide(id);
+    if (ride == null) return Results.NotFound(new { error = "Ride not found" });
+    var fitBytes = ActivityExporter.ExportFit(ride);
+    var safeName = string.Concat(ride.RouteName.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+    if (string.IsNullOrEmpty(safeName)) safeName = ride.Id;
+    return Results.File(fitBytes, "application/octet-stream", $"AlpenRide_{safeName}.fit");
+});
+
+app.MapGet("/api/rides/{id}/export.gpx", (string id, AppDatabase database) =>
+{
+    var ride = database.GetRide(id);
+    if (ride == null) return Results.NotFound(new { error = "Ride not found" });
+    var gpxXml = ActivityExporter.ExportGpx(ride);
+    var safeName = string.Concat(ride.RouteName.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+    if (string.IsNullOrEmpty(safeName)) safeName = ride.Id;
+    return Results.File(Encoding.UTF8.GetBytes(gpxXml), "application/gpx+xml", $"AlpenRide_{safeName}.gpx");
+});
+
+app.MapDelete("/api/rides/{id}", (string id, AppDatabase database) =>
+{
+    return database.DeleteRide(id)
+        ? Results.Json(new { deleted = true, id }, AlpenJson.Options)
+        : Results.NotFound(new { error = "Ride not found" });
 });
 
 app.MapPost("/api/routes/import", async (

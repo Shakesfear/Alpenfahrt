@@ -23,6 +23,78 @@ const PRESET_LABELS: Array<{ key: Exclude<WeatherPreset, 'live'>; label: string 
   { key: 'alpine_night', label: 'Alpine Night' },
 ];
 
+interface RecordedRideSample {
+  elapsedSec: number;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  distanceM: number;
+  speedMs: number;
+  powerW: number;
+  cadenceRpm: number;
+  heartRateBpm: number | null;
+  grade: number;
+}
+
+interface SavedRideSummary {
+  id: string;
+  routeId: string;
+  routeName: string;
+  startedAtUnixMs: number;
+  durationSec: number;
+  totalDistanceM: number;
+  totalAscentM: number;
+  avgPowerW: number;
+  avgSpeedKmh: number;
+  avgHeartRateBpm: number | null;
+  sampleCount: number;
+}
+
+const RIDE_CHECKPOINT_KEY = 'alpenride_active_ride_checkpoint';
+
+function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function interpolateLatLonAtDistance(
+  route: RoutePackage,
+  distanceM: number,
+): { lat: number; lon: number; elevationM: number } {
+  const stations = route.stations;
+  if (stations.length === 0) return { lat: 46.8, lon: 8.2, elevationM: 500 };
+  if (distanceM <= stations[0]!.distanceM) {
+    const s = stations[0]!;
+    return { lat: s.lat, lon: s.lon, elevationM: s.elevationM };
+  }
+  const last = stations[stations.length - 1]!;
+  if (distanceM >= last.distanceM) {
+    return { lat: last.lat, lon: last.lon, elevationM: last.elevationM };
+  }
+  let lo = 0;
+  let hi = stations.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (stations[mid]!.distanceM <= distanceM) lo = mid;
+    else hi = mid;
+  }
+  const a = stations[lo]!;
+  const b = stations[hi]!;
+  const span = Math.max(1e-6, b.distanceM - a.distanceM);
+  const t = Math.max(0, Math.min(1, (distanceM - a.distanceM) / span));
+  return {
+    lat: a.lat + (b.lat - a.lat) * t,
+    lon: a.lon + (b.lon - a.lon) * t,
+    elevationM: a.elevationM + (b.elevationM - a.elevationM) * t,
+  };
+}
+
 function hrZoneColor(bpm: number | null): string {
   if (bpm === null || bpm <= 0) return '#94a3b8';
   if (bpm >= 172) return '#f43f5e';
@@ -42,6 +114,26 @@ export const App: React.FC = () => {
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<BleStatusEvent>(() => bleManager.getStatus());
+
+  // Phase B4: Ride Session Recording & .FIT / .GPX Export state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
+  const [recordingDistM, setRecordingDistM] = useState(0);
+  const [savingRide, setSavingRide] = useState(false);
+  const [rideStatusMsg, setRideStatusMsg] = useState<string | null>(null);
+  const [savedRides, setSavedRides] = useState<SavedRideSummary[]>([]);
+  const [recoverableRide, setRecoverableRide] = useState<{
+    routeId: string;
+    routeName: string;
+    startedAtUnixMs: number;
+    samples: RecordedRideSample[];
+  } | null>(null);
+
+  const recordingStartMsRef = useRef<number>(0);
+  const recordingRouteRef = useRef<{ id: string; name: string } | null>(null);
+  const recordedSamplesRef = useRef<RecordedRideSample[]>([]);
+  const rideDistanceAccRef = useRef<number>(0);
+  const lastSampleRouteDistRef = useRef<number | null>(null);
 
   const {
     routes,
@@ -119,9 +211,10 @@ export const App: React.FC = () => {
     async function bootstrap() {
       setLoadingRoute(true);
       try {
-        const [routesRes, presetsRes] = await Promise.all([
+        const [routesRes, presetsRes, ridesRes] = await Promise.all([
           fetch('/api/routes'),
           fetch('/api/weather/presets'),
+          fetch('/api/rides').catch(() => null),
         ]);
         if (!routesRes.ok) throw new Error(`API /api/routes HTTP ${routesRes.status}`);
         const routesData = (await routesRes.json()) as { routes: RouteSummaryItem[] };
@@ -133,6 +226,30 @@ export const App: React.FC = () => {
             presets: Record<string, WeatherState>;
           };
           setWeatherPresets(presetsData.presets);
+        }
+
+        if (ridesRes && ridesRes.ok) {
+          const ridesData = (await ridesRes.json()) as { rides: SavedRideSummary[] };
+          if (!cancelled) setSavedRides(ridesData.rides ?? []);
+        }
+
+        try {
+          const rawCp = localStorage.getItem(RIDE_CHECKPOINT_KEY);
+          if (rawCp) {
+            const parsed = JSON.parse(rawCp) as {
+              routeId: string;
+              routeName: string;
+              startedAtUnixMs: number;
+              samples: RecordedRideSample[];
+            };
+            if (Array.isArray(parsed.samples) && parsed.samples.length >= 2) {
+              setRecoverableRide(parsed);
+            } else {
+              localStorage.removeItem(RIDE_CHECKPOINT_KEY);
+            }
+          }
+        } catch {
+          // ignore invalid localStorage checkpoint
         }
 
         const preferred =
@@ -188,6 +305,149 @@ export const App: React.FC = () => {
   useEffect(() => {
     sceneRef.current?.setAudioEnabled(audioEnabled);
   }, [audioEnabled]);
+
+  // 3b. 1 Hz Ride Recorder Sampler + 10 s localStorage crash-recovery checkpoint
+  const captureRideSample = (): RecordedRideSample | null => {
+    const state = useRideStore.getState();
+    const route = state.activeRoute;
+    if (!route) return null;
+    const tel = state.telemetry;
+    const now = Date.now();
+    const elapsedSec = Math.max(0, (now - recordingStartMsRef.current) / 1000);
+    const routeDist = tel?.distanceM ?? 0;
+
+    if (lastSampleRouteDistRef.current !== null) {
+      const delta = routeDist - lastSampleRouteDistRef.current;
+      if (delta >= 0 && delta <= 80) {
+        rideDistanceAccRef.current += delta;
+      } else if (tel && tel.speedMs > 0) {
+        rideDistanceAccRef.current += tel.speedMs;
+      }
+    }
+    lastSampleRouteDistRef.current = routeDist;
+
+    const geo = interpolateLatLonAtDistance(route, routeDist);
+    const sample: RecordedRideSample = {
+      elapsedSec,
+      lat: geo.lat,
+      lon: geo.lon,
+      elevationM: tel?.elevationM ?? geo.elevationM,
+      distanceM: rideDistanceAccRef.current,
+      speedMs: tel?.speedMs ?? 0,
+      powerW: tel?.powerW ?? state.powerW,
+      cadenceRpm: tel?.cadenceRpm ?? 0,
+      heartRateBpm: tel?.heartRateBpm ?? null,
+      grade: tel?.grade ?? 0,
+    };
+    recordedSamplesRef.current.push(sample);
+    setRecordingElapsedSec(elapsedSec);
+    setRecordingDistM(rideDistanceAccRef.current);
+    return sample;
+  };
+
+  useEffect(() => {
+    if (!isRecording) return;
+    const interval = window.setInterval(() => {
+      const sample = captureRideSample();
+      if (sample && recordedSamplesRef.current.length % 10 === 0 && recordingRouteRef.current) {
+        try {
+          localStorage.setItem(
+            RIDE_CHECKPOINT_KEY,
+            JSON.stringify({
+              routeId: recordingRouteRef.current.id,
+              routeName: recordingRouteRef.current.name,
+              startedAtUnixMs: recordingStartMsRef.current,
+              samples: recordedSamplesRef.current,
+            }),
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isRecording]);
+
+  async function refreshSavedRides() {
+    try {
+      const res = await fetch('/api/rides');
+      if (res.ok) {
+        const data = (await res.json()) as { rides: SavedRideSummary[] };
+        setSavedRides(data.rides ?? []);
+      }
+    } catch {
+      // ignore transient refresh failure
+    }
+  }
+
+  function handleStartRecording() {
+    if (!activeRoute) return;
+    recordingStartMsRef.current = Date.now();
+    recordingRouteRef.current = { id: activeRoute.id, name: activeRoute.name };
+    recordedSamplesRef.current = [];
+    rideDistanceAccRef.current = 0;
+    lastSampleRouteDistRef.current = null;
+    setRecordingElapsedSec(0);
+    setRecordingDistM(0);
+    setRideStatusMsg(null);
+    captureRideSample();
+    setIsRecording(true);
+  }
+
+  async function saveRidePayload(payload: {
+    routeId: string;
+    routeName: string;
+    startedAtUnixMs: number;
+    samples: RecordedRideSample[];
+  }) {
+    setSavingRide(true);
+    setRideStatusMsg(null);
+    try {
+      const res = await fetch('/api/rides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error ?? `HTTP ${res.status}`);
+      }
+      localStorage.removeItem(RIDE_CHECKPOINT_KEY);
+      setRecoverableRide(null);
+      await refreshSavedRides();
+      const dur = payload.samples[payload.samples.length - 1]?.elapsedSec ?? 0;
+      setRideStatusMsg(`Saved (${formatDuration(dur)}) — ready for .FIT / .GPX export`);
+    } catch (err) {
+      setRideStatusMsg(err instanceof Error ? `Save failed: ${err.message}` : 'Save failed');
+    } finally {
+      setSavingRide(false);
+    }
+  }
+
+  async function handleStopAndSaveRecording() {
+    captureRideSample();
+    setIsRecording(false);
+    const meta = recordingRouteRef.current;
+    const samples = [...recordedSamplesRef.current];
+    if (!meta || samples.length === 0) return;
+    await saveRidePayload({
+      routeId: meta.id,
+      routeName: meta.name,
+      startedAtUnixMs: recordingStartMsRef.current,
+      samples,
+    });
+  }
+
+  async function handleDeleteSavedRide(id: string) {
+    try {
+      const res = await fetch(`/api/rides/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSavedRides((prev) => prev.filter((r) => r.id !== id));
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   // 4. Keyboard controls (W/S virtual power, Space brake, C camera, P pause)
   useEffect(() => {
@@ -626,6 +886,96 @@ export const App: React.FC = () => {
               </button>
             </div>
             {importError && <div className="error-text">{importError}</div>}
+
+            {/* Phase B4: Ride Recording & Official Garmin .FIT / .GPX Export */}
+            <div className="section-title">Ride Recording &amp; Export (.FIT / .GPX)</div>
+            <div className="ride-recorder-bar">
+              {isRecording ? (
+                <button
+                  className="btn-record recording"
+                  disabled={savingRide}
+                  onClick={() => void handleStopAndSaveRecording()}
+                >
+                  <span className="rec-dot" />
+                  Stop &amp; Save ({formatDuration(recordingElapsedSec)} ·{' '}
+                  {(recordingDistM / 1000).toFixed(2)} km)
+                </button>
+              ) : (
+                <button
+                  className="btn-record"
+                  disabled={!activeRoute || savingRide}
+                  onClick={handleStartRecording}
+                >
+                  <span className="rec-dot" />
+                  {savingRide ? 'Saving Ride...' : 'Record Ride'}
+                </button>
+              )}
+            </div>
+            {recoverableRide && !isRecording && (
+              <div className="ride-recorder-bar">
+                <button
+                  className="btn-secondary"
+                  style={{ flex: 1, fontSize: 11 }}
+                  disabled={savingRide}
+                  onClick={() => void saveRidePayload(recoverableRide)}
+                >
+                  Recover Unsaved Ride ({recoverableRide.samples.length}s)
+                </button>
+                <button
+                  className="btn-ride-del"
+                  title="Discard unsaved checkpoint"
+                  onClick={() => {
+                    localStorage.removeItem(RIDE_CHECKPOINT_KEY);
+                    setRecoverableRide(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+            {rideStatusMsg && <div className="hint-text">{rideStatusMsg}</div>}
+            {savedRides.length > 0 && (
+              <div className="saved-rides-list">
+                {savedRides.slice(0, 6).map((r) => (
+                  <div key={r.id} className="saved-ride-row">
+                    <div className="saved-ride-meta">
+                      <div className="saved-ride-name" title={r.routeName}>
+                        {r.routeName}
+                      </div>
+                      <div className="saved-ride-stats">
+                        {(r.totalDistanceM / 1000).toFixed(2)} km · {formatDuration(r.durationSec)} ·{' '}
+                        {Math.round(r.avgPowerW)} W
+                      </div>
+                    </div>
+                    <div className="saved-ride-actions">
+                      <a
+                        className="export-pill fit"
+                        href={`/api/rides/${encodeURIComponent(r.id)}/export.fit`}
+                        download
+                        title="Download Garmin / Strava binary .FIT"
+                      >
+                        .FIT
+                      </a>
+                      <a
+                        className="export-pill"
+                        href={`/api/rides/${encodeURIComponent(r.id)}/export.gpx`}
+                        download
+                        title="Download GPX 1.1 with HR/Power/Cadence"
+                      >
+                        .GPX
+                      </a>
+                      <button
+                        className="btn-ride-del"
+                        title="Delete ride"
+                        onClick={() => void handleDeleteSavedRide(r.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {!trainerConnected && (
               <>

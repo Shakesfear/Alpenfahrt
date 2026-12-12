@@ -51,6 +51,17 @@ const ROAD_CLASS_SPEC: Record<NetworkRoadClass, { widthM: number; isMajor: boole
   service: { widthM: 3.6, isMajor: false },
 };
 
+const ROAD_CLASS_BY_CODE: readonly NetworkRoadClass[] = [
+  'motorway',
+  'trunk',
+  'primary',
+  'secondary',
+  'tertiary',
+  'minor',
+  'service',
+];
+
+const ARV1_MAGIC = 0x41525631; // "ARV1"
 const MVT_ZOOM = 14; // Official swisstopo base.vt maxzoom (~2.4km x 2.4km per tile)
 const MASK_SIZE = 256; // ~9m/pixel classification grid
 
@@ -100,11 +111,141 @@ export class SwissLandcoverMask {
   }
 
   /**
+   * Decode a compact C# backend `ARV1` binary vector bundle (256x256 landcover bitmasks +
+   * LV95 water polygons with island holes + LV95 road network polylines) in one pass.
+   */
+  public loadFromArv1Buffer(buf: ArrayBuffer): boolean {
+    if (buf.byteLength < 16) return false;
+    const view = new DataView(buf);
+    if (view.getUint32(0, true) !== ARV1_MAGIC) return false;
+
+    const tileCount = view.getUint32(4, true);
+    const waterCount = view.getUint32(8, true);
+    const roadCount = view.getUint32(12, true);
+    let offset = 16;
+    const maskByteLen = MASK_SIZE * MASK_SIZE;
+
+    this.clear();
+
+    // Section 1: 256x256 landcover bitmasks
+    for (let t = 0; t < tileCount; t++) {
+      if (offset + 8 + maskByteLen > buf.byteLength) return false;
+      const tx = view.getInt32(offset, true);
+      offset += 4;
+      const ty = view.getInt32(offset, true);
+      offset += 4;
+      const mask = new Uint8Array(buf, offset, maskByteLen);
+      offset += maskByteLen;
+      this.tileMasks.set(`${tx}/${ty}`, mask);
+    }
+
+    // Section 2: Water polygons & island holes in Swiss LV95
+    const decoder = new TextDecoder();
+    for (let w = 0; w < waterCount; w++) {
+      if (offset + 3 > buf.byteLength) return false;
+      const clsLen = view.getUint8(offset);
+      offset += 1;
+      if (offset + clsLen + 2 > buf.byteLength) return false;
+      const waterClass = decoder.decode(new Uint8Array(buf, offset, clsLen));
+      offset += clsLen;
+
+      const outerCount = view.getUint16(offset, true);
+      offset += 2;
+      if (offset + outerCount * 16 + 2 > buf.byteLength) return false;
+
+      const ringLV95: Array<[number, number]> = new Array(outerCount);
+      let sumE = 0;
+      let sumN = 0;
+      for (let i = 0; i < outerCount; i++) {
+        const e = view.getFloat64(offset, true);
+        const n = view.getFloat64(offset + 8, true);
+        offset += 16;
+        ringLV95[i] = [e, n];
+        sumE += e;
+        sumN += n;
+      }
+
+      const holeCount = view.getUint16(offset, true);
+      offset += 2;
+      const holesLV95: Array<Array<[number, number]>> = [];
+      for (let h = 0; h < holeCount; h++) {
+        if (offset + 2 > buf.byteLength) return false;
+        const hLen = view.getUint16(offset, true);
+        offset += 2;
+        if (offset + hLen * 16 > buf.byteLength) return false;
+        const hole: Array<[number, number]> = new Array(hLen);
+        for (let i = 0; i < hLen; i++) {
+          const e = view.getFloat64(offset, true);
+          const n = view.getFloat64(offset + 8, true);
+          offset += 16;
+          hole[i] = [e, n];
+        }
+        if (hole.length >= 3) holesLV95.push(hole);
+      }
+
+      if (ringLV95.length >= 3) {
+        this.waterPolygons.push({
+          ringLV95,
+          holesLV95,
+          waterClass,
+          centroidEast: sumE / ringLV95.length,
+          centroidNorth: sumN / ringLV95.length,
+        });
+      }
+    }
+
+    // Section 3: Surrounding Swiss road network polylines
+    for (let r = 0; r < roadCount; r++) {
+      if (offset + 3 > buf.byteLength) return false;
+      const classCode = view.getUint8(offset);
+      offset += 1;
+      const ptCount = view.getUint16(offset, true);
+      offset += 2;
+      if (offset + ptCount * 16 > buf.byteLength) return false;
+
+      const pointsLV95: Array<[number, number]> = new Array(ptCount);
+      for (let i = 0; i < ptCount; i++) {
+        const e = view.getFloat64(offset, true);
+        const n = view.getFloat64(offset + 8, true);
+        offset += 16;
+        pointsLV95[i] = [e, n];
+      }
+
+      const roadClass = ROAD_CLASS_BY_CODE[classCode];
+      const spec = roadClass ? ROAD_CLASS_SPEC[roadClass] : undefined;
+      if (roadClass && spec && pointsLV95.length >= 2) {
+        this.roadPolylines.push({
+          roadClass,
+          widthM: spec.widthM,
+          isMajor: spec.isMajor,
+          pointsLV95,
+        });
+      }
+    }
+
+    return true;
+  }
+
+  /**
    * Fetch and rasterize all `z=14` swisstopo MVT tiles intersecting a RoutePackage.
+   * Prefers the compiled C# backend `ARV1` binary vector pack for single-request streaming.
    */
   public async loadForRoute(route: RoutePackage): Promise<number> {
     this.clear();
     if (!route.isSwiss || route.stations.length === 0) return 0;
+
+    // Phase B3: Single-request compiled C# MVT vector bundle (SQLite cached server-side)
+    try {
+      const res = await fetch(`/api/routes/${encodeURIComponent(route.id)}/vector-pack.bin`);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (this.loadFromArv1Buffer(buf) && this.tileMasks.size > 0) {
+          return this.tileMasks.size;
+        }
+      }
+    } catch {
+      // Fallback to direct browser MVT fetch below
+    }
 
     // Collect unique z=14 Mercator tiles touched by the route (direct tiles first,
     // then neighbor tiles within 45% of a tile border so nearby lakes/reservoirs

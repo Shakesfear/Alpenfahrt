@@ -77,6 +77,27 @@ public sealed class AppDatabase : IDisposable
               updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS mvt_tile_cache (
+              tile_key TEXT PRIMARY KEY,
+              data BLOB NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS rides (
+              id TEXT PRIMARY KEY,
+              route_id TEXT NOT NULL,
+              route_name TEXT NOT NULL,
+              started_at INTEGER NOT NULL,
+              duration_sec REAL NOT NULL,
+              total_distance_m REAL NOT NULL,
+              total_ascent_m REAL NOT NULL,
+              avg_power_w REAL NOT NULL,
+              avg_speed_kmh REAL NOT NULL,
+              avg_hr_bpm REAL,
+              sample_count INTEGER NOT NULL,
+              payload_json TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS routes (
               id TEXT PRIMARY KEY,
               name TEXT NOT NULL,
@@ -238,6 +259,128 @@ public sealed class AppDatabase : IDisposable
             cmd.Parameters.AddWithValue("$d", data);
             cmd.Parameters.AddWithValue("$t", now);
             cmd.ExecuteNonQuery();
+        }
+    }
+
+    public byte[]? GetMvtTile(string tileKey)
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT data FROM mvt_tile_cache WHERE tile_key = $k";
+            cmd.Parameters.AddWithValue("$k", tileKey);
+            return cmd.ExecuteScalar() as byte[];
+        }
+    }
+
+    public void PutMvtTile(string tileKey, byte[] data)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO mvt_tile_cache (tile_key, data, updated_at)
+                VALUES ($k, $d, $t)
+                ON CONFLICT(tile_key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+                """;
+            cmd.Parameters.AddWithValue("$k", tileKey);
+            cmd.Parameters.AddWithValue("$d", data);
+            cmd.Parameters.AddWithValue("$t", now);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SaveRide(RideSession ride)
+    {
+        var json = JsonSerializer.Serialize(ride, AlpenJson.Options);
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO rides (id, route_id, route_name, started_at, duration_sec, total_distance_m, total_ascent_m, avg_power_w, avg_speed_kmh, avg_hr_bpm, sample_count, payload_json)
+                VALUES ($id, $rid, $rname, $start, $dur, $dist, $asc, $pwr, $spd, $hr, $cnt, $json)
+                ON CONFLICT(id) DO UPDATE SET
+                  duration_sec = excluded.duration_sec,
+                  total_distance_m = excluded.total_distance_m,
+                  total_ascent_m = excluded.total_ascent_m,
+                  avg_power_w = excluded.avg_power_w,
+                  avg_speed_kmh = excluded.avg_speed_kmh,
+                  avg_hr_bpm = excluded.avg_hr_bpm,
+                  sample_count = excluded.sample_count,
+                  payload_json = excluded.payload_json
+                """;
+            cmd.Parameters.AddWithValue("$id", ride.Id);
+            cmd.Parameters.AddWithValue("$rid", ride.RouteId);
+            cmd.Parameters.AddWithValue("$rname", ride.RouteName);
+            cmd.Parameters.AddWithValue("$start", ride.StartedAtUnixMs);
+            cmd.Parameters.AddWithValue("$dur", ride.DurationSec);
+            cmd.Parameters.AddWithValue("$dist", ride.TotalDistanceM);
+            cmd.Parameters.AddWithValue("$asc", ride.TotalAscentM);
+            cmd.Parameters.AddWithValue("$pwr", ride.AvgPowerW);
+            cmd.Parameters.AddWithValue("$spd", ride.AvgSpeedKmh);
+            cmd.Parameters.AddWithValue("$hr", (object?)ride.AvgHeartRateBpm ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cnt", ride.Samples.Count);
+            cmd.Parameters.AddWithValue("$json", json);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public RideSession? GetRide(string id)
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT payload_json FROM rides WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            var raw = cmd.ExecuteScalar() as string;
+            if (string.IsNullOrEmpty(raw)) return null;
+            return JsonSerializer.Deserialize<RideSession>(raw, AlpenJson.Options);
+        }
+    }
+
+    public List<RideSummary> ListRides()
+    {
+        var list = new List<RideSummary>();
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, route_id, route_name, started_at, duration_sec, total_distance_m, total_ascent_m, avg_power_w, avg_speed_kmh, avg_hr_bpm, sample_count
+                FROM rides
+                ORDER BY started_at DESC
+                LIMIT 50
+                """;
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new RideSummary
+                {
+                    Id = r.GetString(0),
+                    RouteId = r.GetString(1),
+                    RouteName = r.GetString(2),
+                    StartedAtUnixMs = r.GetInt64(3),
+                    DurationSec = r.GetDouble(4),
+                    TotalDistanceM = r.GetDouble(5),
+                    TotalAscentM = r.GetDouble(6),
+                    AvgPowerW = r.GetDouble(7),
+                    AvgSpeedKmh = r.GetDouble(8),
+                    AvgHeartRateBpm = r.IsDBNull(9) ? null : r.GetDouble(9),
+                    SampleCount = r.GetInt32(10),
+                });
+            }
+        }
+        return list;
+    }
+
+    public bool DeleteRide(string id)
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM rides WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            return cmd.ExecuteNonQuery() > 0;
         }
     }
 
