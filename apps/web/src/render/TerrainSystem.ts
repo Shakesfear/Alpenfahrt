@@ -137,41 +137,56 @@ function applyAlpineTerrainShader(
         vec3 wn = normalize(vTerrWorldNormal + vec3(0.0, 1e-5, 0.0));
         float absEle = uOriginElevationM + vTerrWorldPos.y;
         float camDist = length(vTerrWorldPos - cameraPosition);
+        float nearFade = 1.0 - smoothstep(35.0, 380.0, camDist);
+        float ultraNear = 1.0 - smoothstep(12.0, 120.0, camDist);
 
-        // 1. Close-up natural meadow / scree micro-detail (sharpens SWISSIMAGE within 450m)
-        float nearFade = 1.0 - smoothstep(40.0, 480.0, camDist);
-        float micro = terrFbm(vTerrWorldPos.xz * 0.22);
-        float fineGrain = terrNoise(vTerrWorldPos.xz * 1.65);
-        float detailMod = 0.84 + micro * 0.24 + fineGrain * 0.12;
-        diffuseColor.rgb *= mix(1.0, detailMod, nearFade * ${isNear ? '0.82' : '0.35'});
+        // 1. Multi-scale alpine meadow & soil micro-albedo splatting (eliminates smooth Play-Doh hillsides)
+        float macroTurf = terrFbm(vTerrWorldPos.xz * 0.09);
+        float microTurf = terrFbm(vTerrWorldPos.xz * 0.34);
+        float fineBlade = terrNoise(vTerrWorldPos.xz * 2.4);
+        float greenChroma = clamp((diffuseColor.g - max(diffuseColor.r, diffuseColor.b) * 0.86) * 4.5, 0.0, 1.0);
+        float meadowMod = 0.78 + macroTurf * 0.22 + microTurf * 0.14 + fineBlade * 0.14;
+        // Subtle warm dry-grass / rich clover botanical shift on green SWISSIMAGE areas
+        vec3 botanicalTint = mix(vec3(0.92, 0.99, 0.88), vec3(1.07, 1.01, 0.86), macroTurf);
+        vec3 detailedBase = diffuseColor.rgb * mix(vec3(1.0), botanicalTint, greenChroma * nearFade * 0.55);
+        diffuseColor.rgb = detailedBase * mix(1.0, meadowMod, nearFade * ${isNear ? '0.92' : '0.35'});
 
-        // 2. Triplanar alpine granite cliffs on steep slopes (>34 deg)
-        float slopeMask = smoothstep(0.84, 0.56, wn.y);
+        // 2. Triplanar layered Swiss granite & limestone cliffs on steep slopes (>28 deg)
+        float slopeMask = smoothstep(0.88, 0.54, wn.y);
+        float rockStrataVal = 0.5;
         if (slopeMask > 0.01) {
           vec3 blendW = abs(wn);
           blendW = blendW * blendW * blendW;
           blendW /= max(blendW.x + blendW.y + blendW.z, 0.0001);
 
-          // Layered alpine granite strata
-          float rX = terrFbm(vec2(vTerrWorldPos.z * 0.06, vTerrWorldPos.y * 0.14));
-          float rZ = terrFbm(vec2(vTerrWorldPos.x * 0.06, vTerrWorldPos.y * 0.14));
-          float rY = terrFbm(vTerrWorldPos.xz * 0.08);
-          float rockVal = rX * blendW.x + rY * blendW.y + rZ * blendW.z;
-          float cracks = smoothstep(0.32, 0.62, terrNoise(vTerrWorldPos.xy * 0.35 + vTerrWorldPos.zy * 0.35));
-          vec3 granite = mix(vec3(0.24, 0.25, 0.27), vec3(0.54, 0.53, 0.51), rockVal) * (0.78 + 0.22 * cracks);
-          diffuseColor.rgb = mix(diffuseColor.rgb, granite, slopeMask * 0.78);
+          // Layered alpine granite strata + vertical joint fractures
+          float rX = terrFbm(vec2(vTerrWorldPos.z * 0.07, vTerrWorldPos.y * 0.20 + sin(vTerrWorldPos.z * 0.04) * 1.4));
+          float rZ = terrFbm(vec2(vTerrWorldPos.x * 0.07, vTerrWorldPos.y * 0.20 + sin(vTerrWorldPos.x * 0.04) * 1.4));
+          float rY = terrFbm(vTerrWorldPos.xz * 0.11);
+          rockStrataVal = rX * blendW.x + rY * blendW.y + rZ * blendW.z;
+
+          float fineRock = terrNoise(vTerrWorldPos.xz * 0.95 + vec2(vTerrWorldPos.y * 1.3));
+          float crevice = smoothstep(0.26, 0.62, terrNoise(vTerrWorldPos.xy * 0.42 + vTerrWorldPos.zy * 0.42));
+          vec3 darkGranite = vec3(0.19, 0.20, 0.22);
+          vec3 warmLimestone = vec3(0.56, 0.54, 0.50);
+          vec3 granite = mix(darkGranite, warmLimestone, rockStrataVal) * (0.70 + 0.22 * crevice + 0.14 * fineRock);
+          // Subtle alpine moss clinging to gentler rock ledges below treeline
+          float mossBand = smoothstep(0.55, 0.80, wn.y) * (1.0 - smoothstep(1750.0, 2250.0, absEle)) * smoothstep(0.45, 0.75, macroTurf);
+          granite = mix(granite, vec3(0.24, 0.34, 0.18), mossBand * 0.38);
+          diffuseColor.rgb = mix(diffuseColor.rgb, granite, slopeMask * 0.86);
         }
 
         // 3. Dynamic alpine snowline (settles on ledges, leaves vertical cliffs exposed rock)
         float snowNoise = (terrFbm(vTerrWorldPos.xz * 0.015) - 0.5) * 180.0;
         float snowAltMask = smoothstep(uSnowlineM - 140.0, uSnowlineM + 120.0, absEle + snowNoise);
-        float snowLedge = smoothstep(0.60, 0.82, wn.y);
+        float snowLedge = smoothstep(0.58, 0.82, wn.y);
         float snowMask = snowAltMask * snowLedge;
-        vec3 alpineSnow = vec3(0.91, 0.94, 0.98) * (0.94 + 0.06 * fineGrain);
+        float snowSparkle = step(0.93, terrNoise(vTerrWorldPos.xz * 6.5 + vTerrWorldPos.y * 2.0)) * ultraNear;
+        vec3 alpineSnow = vec3(0.92, 0.95, 0.99) * (0.93 + 0.07 * fineBlade) + vec3(0.35, 0.38, 0.42) * snowSparkle * uCloudDaylight;
         diffuseColor.rgb = mix(diffuseColor.rgb, alpineSnow, snowMask * 0.92);
 
         // 4. Wet ground darkening in rain
-        diffuseColor.rgb *= mix(1.0, 0.76, uWetness * (1.0 - snowMask));
+        diffuseColor.rgb *= mix(1.0, 0.72, uWetness * (1.0 - snowMask));
 
         // 5. Sweeping volumetric cloud shadows projected from alpine cumulus layer onto mountainsides
         if (uCloudDaylight > 0.1 && uCloudCover > 0.08 && uCloudSunDir.y > 0.08) {
@@ -185,13 +200,45 @@ function applyAlpineTerrainShader(
         }`,
       )
       .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // Phase P2: Analytical PBR detail normal splatting (grass turf + craggy granite strata + snow ripples)
+          float nFade = (1.0 - smoothstep(25.0, 320.0, camDist)) * ${isNear ? '1.0' : '0.25'};
+          if (nFade > 0.01) {
+            vec2 pXZ = vTerrWorldPos.xz;
+            float eps = 0.22;
+            // Meadow turf & soil micro-relief
+            float gC = terrNoise(pXZ * 1.15) * 0.6 + terrNoise(pXZ * 3.4) * 0.4;
+            float gX = terrNoise((pXZ + vec2(eps, 0.0)) * 1.15) * 0.6 + terrNoise((pXZ + vec2(eps, 0.0)) * 3.4) * 0.4;
+            float gZ = terrNoise((pXZ + vec2(0.0, eps)) * 1.15) * 0.6 + terrNoise((pXZ + vec2(0.0, eps)) * 3.4) * 0.4;
+            vec3 turfGrad = vec3((gC - gX) / eps, 0.0, (gC - gZ) / eps) * (0.28 * (1.0 - snowMask * 0.7));
+
+            // Steep alpine granite rock cliff strata & fracture normal relief
+            float rEps = 0.35;
+            float rkC = terrFbm(vec2((pXZ.x + pXZ.y) * 0.18, vTerrWorldPos.y * 0.42));
+            float rkX = terrFbm(vec2((pXZ.x + rEps + pXZ.y) * 0.18, vTerrWorldPos.y * 0.42));
+            float rkY = terrFbm(vec2((pXZ.x + pXZ.y) * 0.18, (vTerrWorldPos.y + rEps) * 0.42));
+            float rkZ = terrFbm(vec2((pXZ.x + pXZ.y + rEps) * 0.18, vTerrWorldPos.y * 0.42));
+            vec3 rockGrad = vec3((rkC - rkX) / rEps, (rkC - rkY) / rEps * 1.35, (rkC - rkZ) / rEps) * (1.35 * slopeMask);
+
+            vec3 worldPerturbed = normalize(wn + (turfGrad * (1.0 - slopeMask * 0.6) + rockGrad) * nFade);
+            vec3 viewPerturbed = normalize((viewMatrix * vec4(worldPerturbed, 0.0)).xyz + vec3(0.0, 0.0, 1e-5));
+            normal = normalize(mix(normal, viewPerturbed, nFade * 0.88));
+          }
+        }`,
+      )
+      .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.58, uWetness * 0.55);`,
+        float rockRough = mix(0.88, 0.64, rockStrataVal);
+        roughnessFactor = mix(0.92, rockRough, slopeMask * 0.85);
+        roughnessFactor = mix(roughnessFactor, 0.68 - snowSparkle * 0.42, snowMask);
+        roughnessFactor = mix(roughnessFactor, 0.34, uWetness * (1.0 - snowMask) * 0.68);`,
       );
     injectAerialPerspective(shader);
   };
-  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}-p1`;
+  material.customProgramCacheKey = () => `swiss-alpine-terrain-${isNear ? 'near' : 'far'}-p2`;
 }
 
 /**

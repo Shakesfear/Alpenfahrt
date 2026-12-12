@@ -159,22 +159,35 @@ function createSwissBuildings3DMaterial(
         float isFlatRoof = smoothstep(0.94, 0.99, abs(faceN.y));
         float windowMask = 0.0;
         float litMask = 0.0;
+        vec3 litRoomCol = vec3(1.0, 0.76, 0.42);
+        vec2 bldgNormPerturb = vec2(0.0);
+        vec3 bldgTangentU = normalize(cross(abs(faceN.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), faceN) + vec3(1e-5, 0.0, 0.0));
+        vec3 bldgTangentV = normalize(cross(faceN, bldgTangentU) + vec3(0.0, 1e-5, 0.0));
+        float bldgCamDist = length(vBldgWorldPos - cameraPosition);
 
         if (isRoof > 0.5) {
-          // Swiss Roof Tiles (predominantly warm clay terracotta in valleys, alpine slate higher up)
-          vec2 roofUv = vBldgWorldPos.xz * 2.2;
+          // Swiss Roof Tiles with 3D scalloped pantile normal relief & subtle alpine moss weathering
+          vec2 roofUv = vBldgWorldPos.xz * 2.3;
           float row = floor(roofUv.y);
           float stagger = mod(row, 2.0) * 0.5;
           vec2 tileF = fract(vec2(roofUv.x + stagger, roofUv.y));
-          float seam = smoothstep(0.0, 0.08, tileF.x) * smoothstep(0.0, 0.12, tileF.y);
-          float tileVar = (bHash21(floor(vec2(roofUv.x + stagger, row))) - 0.5) * 0.12;
+          float seam = smoothstep(0.0, 0.09, tileF.x) * smoothstep(0.0, 0.14, tileF.y);
+          float tileVar = (bHash21(floor(vec2(roofUv.x + stagger, row))) - 0.5) * 0.14;
 
           bool useSlate = absEle > 1280.0 || bSeed > 0.72;
-          vec3 terraCol = vec3(0.54, 0.25, 0.16) + vec3(tileVar * 0.7, tileVar * 0.3, tileVar * 0.2);
+          vec3 terraCol = vec3(0.54, 0.25, 0.16) + vec3(tileVar * 0.75, tileVar * 0.32, tileVar * 0.22);
           vec3 slateCol = vec3(0.24, 0.26, 0.29) + vec3(tileVar * 0.45);
-          vec3 flatCol = vec3(0.42, 0.43, 0.44) * (0.92 + 0.16 * bNoise(vBldgWorldPos.xz * 1.8));
-          vec3 pitchedCol = (useSlate ? slateCol : terraCol) * (0.78 + 0.22 * seam);
+          vec3 flatCol = vec3(0.42, 0.43, 0.44) * (0.90 + 0.18 * bNoise(vBldgWorldPos.xz * 1.8));
+          vec3 pitchedCol = (useSlate ? slateCol : terraCol) * (0.76 + 0.24 * seam);
+          // Subtle moss/lichen weathering streaks on older roofs
+          float roofMoss = smoothstep(0.58, 0.84, bNoise(vBldgWorldPos.xz * 0.45 + bCell)) * (1.0 - isFlatRoof);
+          pitchedCol = mix(pitchedCol, vec3(0.24, 0.29, 0.18), roofMoss * 0.22);
           diffuseColor.rgb = mix(pitchedCol, flatCol, isFlatRoof);
+
+          // Scalloped roof tile normal perturbation (catches grazing sunlight across every course!)
+          float tileLap = (1.0 - smoothstep(0.0, 0.22, tileF.y)) * 0.55 - 0.15;
+          float tileCurve = cos(tileF.x * 6.28318) * (useSlate ? 0.10 : 0.34);
+          bldgNormPerturb = vec2(tileCurve, tileLap) * (1.0 - isFlatRoof);
         } else {
           float uLeft = vWallBounds.x;
           float uRight = vWallBounds.y;
@@ -185,7 +198,10 @@ function createSwissBuildings3DMaterial(
           // Fallback world U for meshes without wall bounds
           float wallU = panelW > 0.1 ? uLeft : (abs(faceN.x) > abs(faceN.z) ? vBldgWorldPos.z : vBldgWorldPos.x);
           float wallV = vAboveGround;
-          float plasterGrain = (bNoise(vec2(wallU, wallV) * 3.2) - 0.5) * 0.07;
+          float plasterN0 = bNoise(vec2(wallU, wallV) * 3.8);
+          float plasterNx = bNoise(vec2(wallU + 0.06, wallV) * 3.8);
+          float plasterNy = bNoise(vec2(wallU, wallV + 0.06) * 3.8);
+          float plasterGrain = (plasterN0 - 0.5) * 0.07;
 
           // Classify Swiss Facade Material: Alpine Timber Chalet vs. Village Stucco vs. Stone
           bool isAlpineTimber = (absEle > 1050.0 && bSeed < 0.62) || bSeed < 0.22;
@@ -195,11 +211,14 @@ function createSwissBuildings3DMaterial(
           if (isStone) {
             float sRow = floor(wallV * 2.6);
             float sCol = floor(wallU * 1.4 + mod(sRow, 2.0) * 0.5);
-            float mortar = smoothstep(0.0, 0.09, fract(wallV * 2.6)) * smoothstep(0.0, 0.08, fract(wallU * 1.4 + mod(sRow, 2.0) * 0.5));
+            float sfY = fract(wallV * 2.6);
+            float sfX = fract(wallU * 1.4 + mod(sRow, 2.0) * 0.5);
+            float mortar = smoothstep(0.0, 0.09, sfY) * smoothstep(0.0, 0.08, sfX);
             float sv = 0.44 + bHash21(vec2(sCol, sRow)) * 0.16;
             wallCol = vec3(sv + 0.02, sv + 0.01, sv) * (0.68 + 0.32 * mortar);
+            bldgNormPerturb = vec2((0.5 - sfX) * (1.0 - smoothstep(0.06, 0.16, min(sfX, 1.0 - sfX))), (0.5 - sfY) * (1.0 - smoothstep(0.08, 0.18, min(sfY, 1.0 - sfY)))) * 0.65;
           } else if (isAlpineTimber) {
-            // Horizontal weathered Swiss larch planks on upper floors + clean plastered ground floor (NO mod wrap!)
+            // Horizontal weathered Swiss larch planks on upper floors + clean plastered ground floor
             float plankIdx = floor(wallV * 4.4);
             float plankF = fract(wallV * 4.4);
             float groove = smoothstep(0.0, 0.14, plankF);
@@ -208,17 +227,24 @@ function createSwissBuildings3DMaterial(
             float groundPlaster = 1.0 - smoothstep(2.65, 2.95, vAboveGround);
             vec3 plasterCol = vec3(0.88, 0.85, 0.79) + plasterGrain;
             wallCol = mix(woodCol, plasterCol, groundPlaster);
+            vec2 woodBump = vec2((plasterN0 - plasterNx) * 0.4, (0.5 - plankF) * 0.55);
+            vec2 stuccoBump = vec2(plasterN0 - plasterNx, plasterN0 - plasterNy) * 1.6;
+            bldgNormPerturb = mix(woodBump, stuccoBump, groundPlaster);
           } else {
             // Classic Swiss village stucco (warm white, cream, soft ochre, pale sandstone)
             vec3 tintA = vec3(0.91, 0.88, 0.82);
             vec3 tintB = vec3(0.87, 0.80, 0.68);
             vec3 tintC = vec3(0.85, 0.76, 0.70);
             wallCol = mix(tintA, bSeed2 > 0.5 ? tintB : tintC, bSeed2 * 0.62) + plasterGrain;
+            bldgNormPerturb = vec2(plasterN0 - plasterNx, plasterN0 - plasterNy) * 1.8;
           }
 
-          // Subtle ground-base plinth trim (0..0.48m above true ground base)
+          // Subtle ground-base plinth trim & natural eave overhang ambient occlusion shadow
           float basePlinth = 1.0 - smoothstep(0.42, 0.52, vAboveGround);
           wallCol = mix(wallCol, vec3(0.56, 0.55, 0.52) + plasterGrain * 0.5, basePlinth * 0.78);
+          float eaveAo = mix(0.66, 1.0, smoothstep(0.0, 0.68, distToRoof));
+          float groundAo = mix(0.84, 1.0, smoothstep(0.0, 0.72, vAboveGround));
+          wallCol *= eaveAo * groundAo;
 
           // Centered integer Swiss window bays with clean 0.55m corner margins & 0.62m gable/roof clearance
           float edgeMargin = 0.55;
@@ -245,22 +271,24 @@ function createSwissBuildings3DMaterial(
               float inDoorFrameY = step(0.0, bayF.y) * step(bayF.y, 0.80);
               float doorMask = inDoorX * inDoorY;
               float dFrame = max(0.0, inDoorFrameX * inDoorFrameY - doorMask);
-              vec3 doorWood = vec3(0.24, 0.15, 0.10) * (0.88 + 0.12 * sin(bayF.x * 38.0));
+              vec3 doorWood = vec3(0.24, 0.15, 0.10) * (0.86 + 0.14 * sin(bayF.x * 38.0));
               wallCol = mix(wallCol, vec3(0.86, 0.85, 0.82), dFrame);
               wallCol = mix(wallCol, doorWood, doorMask);
+              if (doorMask > 0.5) bldgNormPerturb = vec2(cos(bayF.x * 38.0) * 0.25, 0.0);
             } else {
               float inWinX = step(0.32, bayF.x) * step(bayF.x, 0.68);
               float inWinY = step(0.29, bayF.y) * step(bayF.y, 0.75);
               float inFrameX = step(0.28, bayF.x) * step(bayF.x, 0.72);
               float inFrameY = step(0.25, bayF.y) * step(bayF.y, 0.79);
               float inSill = step(0.25, bayF.x) * step(bayF.x, 0.75) * step(0.21, bayF.y) * step(bayF.y, 0.26);
-              float inSillShadow = step(0.26, bayF.x) * step(bayF.x, 0.74) * step(0.17, bayF.y) * step(bayF.y, 0.21);
+              float inSillShadow = step(0.26, bayF.x) * step(bayF.x, 0.74) * step(0.16, bayF.y) * step(bayF.y, 0.21);
               float inShutterL = step(0.15, bayF.x) * step(bayF.x, 0.27) * inWinY;
               float inShutterR = step(0.73, bayF.x) * step(bayF.x, 0.85) * inWinY;
 
               float winPresence = step(0.14, bHash21(bayId + bCell * 3.1)) * bayClearRoof;
-              windowMask = inWinX * inWinY * winPresence;
-              float frameMask = max(0.0, inFrameX * inFrameY - inWinX * inWinY) * winPresence;
+              float rawGlassMask = inWinX * inWinY * winPresence;
+              windowMask = rawGlassMask;
+              float frameMask = max(0.0, inFrameX * inFrameY - rawGlassMask) * winPresence;
               float sillMask = inSill * winPresence;
               float sillShadowMask = inSillShadow * winPresence;
               float shutterMask = max(inShutterL, inShutterR) * winPresence * (isStone ? 0.35 : 1.0);
@@ -270,22 +298,77 @@ function createSwissBuildings3DMaterial(
               muntin = clamp(muntin, 0.0, 1.0);
               windowMask *= (1.0 - muntin);
 
-              // Subtle louver slats on Swiss wooden shutters
-              float slats = 0.88 + 0.12 * sin(vAboveGround * 52.0);
+              // Subtle louver slats on Swiss wooden shutters + real slat normal relief
+              float slats = 0.86 + 0.14 * sin(vAboveGround * 52.0);
               vec3 shutterCol = (isAlpineTimber
                 ? vec3(0.11, 0.27, 0.16)
                 : (bSeed2 > 0.58 ? vec3(0.45, 0.14, 0.14) : (bSeed2 > 0.28 ? vec3(0.22, 0.28, 0.34) : vec3(0.26, 0.34, 0.24)))) * slats;
               vec3 trimCol = vec3(0.93, 0.92, 0.89);
-              vec3 sillCol = vec3(0.74, 0.73, 0.70);
+              vec3 sillCol = vec3(0.76, 0.75, 0.72);
 
-              // Deep reflective interior glass pane with soft curtain/room tint variation
+              // Phase P3: 3D Parallax Interior Mapping (ray-casted rooms behind every window pane!)
               float roomRand = bHash21(bayId * 7.3 + bCell);
-              vec3 glassBottom = vec3(0.04, 0.07, 0.11);
-              vec3 glassTop = vec3(0.13, 0.19, 0.26);
-              vec3 glassCol = mix(glassBottom, glassTop, clamp((bayF.y - 0.29) / 0.46, 0.0, 1.0)) * (0.78 + 0.44 * roomRand);
-              litMask = windowMask * step(0.42, roomRand);
+              float roomRand2 = bHash21(bayId * 13.7 + bCell * 1.9);
+              vec3 glassCol = vec3(0.07, 0.11, 0.16);
+              if (windowMask > 0.5) {
+                vec2 winUv = vec2((bayF.x - 0.32) / 0.36, (bayF.y - 0.29) / 0.46) * 2.0 - 1.0;
+                vec3 vWorld = normalize(vBldgWorldPos - cameraPosition + vec3(0.0, 1e-5, 0.0));
+                vec3 vRoom = vec3(dot(vWorld, bldgTangentU), dot(vWorld, vec3(0.0, 1.0, 0.0)), max(0.08, dot(vWorld, -faceN)));
+                float rDepth = 1.65;
+                float tx = (step(0.0, vRoom.x) * 2.0 - 1.0 - winUv.x) / (vRoom.x + (vRoom.x >= 0.0 ? 1e-4 : -1e-4));
+                float ty = (step(0.0, vRoom.y) * 2.0 - 1.0 - winUv.y) / (vRoom.y + (vRoom.y >= 0.0 ? 1e-4 : -1e-4));
+                float tz = rDepth / vRoom.z;
+                float tHit = min(min(tx, ty), tz);
+                vec3 hitP = vec3(winUv, 0.0) + vRoom * tHit;
 
-              wallCol *= (1.0 - sillShadowMask * 0.24);
+                // Classify 3D room ceiling, oak floor, side walls, and warm Swiss plaster back wall
+                vec3 roomWall = mix(vec3(0.26, 0.24, 0.21), vec3(0.38, 0.34, 0.28), roomRand);
+                vec3 roomCeil = vec3(0.46, 0.44, 0.40);
+                vec3 roomFloor = vec3(0.18, 0.12, 0.08);
+                vec3 interior = roomWall;
+                if (hitP.y > 0.94) interior = roomCeil;
+                else if (hitP.y < -0.94) interior = roomFloor;
+                else if (hitP.z < rDepth - 0.06) interior = roomWall * 0.78;
+                else {
+                  // Subtle interior back-wall depth & soft frame/shelf band
+                  float shelfBand = smoothstep(0.15, 0.22, abs(hitP.y + 0.15));
+                  interior *= (0.76 + 0.24 * shelfBand);
+                }
+
+                // Depth falloff inside room + sunken 18cm window reveal shadow at top & sides
+                float depthShade = exp(-tHit * 0.48);
+                float revealShadow = smoothstep(1.0, 0.62, winUv.y) * smoothstep(1.0, 0.72, abs(winUv.x));
+                interior *= depthShade * (0.48 + 0.52 * revealShadow);
+
+                // Optional sheer white Swiss curtain draping upper/side edge
+                float curtainWave = 0.74 + 0.14 * sin(winUv.y * 3.1 + roomRand2 * 6.0);
+                float hasCurtain = step(0.32, roomRand2);
+                float curtainMask = hasCurtain * smoothstep(curtainWave - 0.12, curtainWave + 0.08, abs(winUv.x)) * 0.58;
+                interior = mix(interior, vec3(0.68, 0.69, 0.67) * (0.6 + 0.4 * revealShadow), curtainMask);
+
+                // Physical grazing glass Fresnel sky tint over the 3D interior
+                float fGlass = clamp(1.0 - max(dot(-vWorld, faceN), 0.0), 0.0, 1.0);
+                float fresnelG = fGlass * fGlass * fGlass;
+                glassCol = mix(interior * 0.62, vec3(0.18, 0.28, 0.38), 0.22 + fresnelG * 0.52);
+
+                litRoomCol = mix(vec3(1.0, 0.74, 0.38), vec3(1.0, 0.88, 0.65), step(0.90, hitP.y)) * (0.55 + 0.45 * depthShade);
+                litMask = step(0.42, roomRand) * (1.0 - curtainMask * 0.45);
+                // Crisp flat mirror glass normal (no plaster bump inside glass!)
+                bldgNormPerturb = vec2(0.0);
+              } else {
+                // Normal-map relief for recessed window frame, protruding shutters, and stone sill
+                if (frameMask > 0.5) {
+                  float fx = (bayF.x - 0.5) * 2.0;
+                  float fy = (bayF.y - 0.52) * 2.0;
+                  bldgNormPerturb = vec2(-sign(fx) * 0.35, -sign(fy) * 0.35);
+                } else if (shutterMask > 0.5) {
+                  bldgNormPerturb = vec2(0.0, cos(vAboveGround * 52.0) * 0.34);
+                } else if (sillMask > 0.5) {
+                  bldgNormPerturb = vec2(0.0, 0.55);
+                }
+              }
+
+              wallCol *= (1.0 - sillShadowMask * 0.32);
               wallCol = mix(wallCol, shutterCol, shutterMask);
               wallCol = mix(wallCol, sillCol, sillMask);
               wallCol = mix(wallCol, trimCol, clamp(frameMask + muntin, 0.0, 1.0));
@@ -300,25 +383,38 @@ function createSwissBuildings3DMaterial(
         diffuseColor.rgb *= mix(1.0, 0.78, uWetness * (1.0 - windowMask));`,
       )
       .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // Apply architectural PBR normal relief (recessed windows, shutters, sills, stucco, timber & scalloped roof tiles)
+          float bNFade = 1.0 - smoothstep(45.0, 220.0, bldgCamDist);
+          if (bNFade > 0.01 && dot(bldgNormPerturb, bldgNormPerturb) > 1e-5) {
+            vec3 worldN = normalize(faceN + (bldgTangentU * bldgNormPerturb.x + bldgTangentV * bldgNormPerturb.y) * (0.42 * bNFade));
+            vec3 viewN = normalize((viewMatrix * vec4(worldN, 0.0)).xyz + vec3(0.0, 0.0, 1e-5));
+            normal = normalize(mix(normal, viewN, bNFade * 0.85));
+          }
+        }`,
+      )
+      .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         // Window glass is crisp & reflective (picks up PMREM alpine sky IBL!)
-        roughnessFactor = mix(roughnessFactor, 0.06, windowMask);
+        roughnessFactor = mix(roughnessFactor, 0.05, windowMask);
         roughnessFactor = mix(roughnessFactor, 0.45, uWetness * 0.65);`,
       )
       .replace(
         '#include <metalnessmap_fragment>',
         `#include <metalnessmap_fragment>
-        metalnessFactor = mix(metalnessFactor, 0.34, windowMask);`,
+        metalnessFactor = mix(metalnessFactor, 0.38, windowMask);`,
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += vec3(1.0, 0.74, 0.38) * litMask * uWindowGlow;`,
+        totalEmissiveRadiance += litRoomCol * litMask * uWindowGlow;`,
       );
     injectAerialPerspective(shader);
   };
-  mat.customProgramCacheKey = () => 'swiss-buildings-3d-triplanar-v3-p1';
+  mat.customProgramCacheKey = () => 'swiss-buildings-3d-triplanar-v4-p3';
   return mat;
 }
 
