@@ -7,7 +7,6 @@
 
 class UCameraComponent;
 class USpotLightComponent;
-class ACesiumGeoreference;
 
 /**
  * Driven at 60-120 FPS by incoming WebSocket RiderPose telemetry from the laptop browser.
@@ -33,15 +32,19 @@ protected:
     virtual void Tick(float DeltaTime) override;
 
 private:
+    void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
     void HandleWeatherUpdated(const FAlpenRideWeatherState& Weather);
-    ACesiumGeoreference* FindGeoreference() const;
+
+    double OriginLat = 46.5284;
+    double OriginLon = 8.6092;
+    double OriginElevationM = 1175.0;
 
     FAlpenRideRiderPose TargetPose;
     bool bHasPose = false;
     bool bInitialized = false;
     float DroneAngleRad = 0.0f;
     float CurrentTimeOfDayHours = 9.0f;
-    FVector SmoothPos = FVector::ZeroVector;
-    FRotator SmoothRot = FRotator::ZeroRotator;
+    FVector SmoothPos = FVector(65.0f, 0.0f, 150.0f);
+    FRotator SmoothRot = FRotator(-2.0f, -90.0f, 0.0f);
 };

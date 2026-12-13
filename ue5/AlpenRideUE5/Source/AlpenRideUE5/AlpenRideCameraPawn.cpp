@@ -1,10 +1,9 @@
 #include "AlpenRideCameraPawn.h"
 #include "AlpenRideBridgeSubsystem.h"
+#include "AlpenRideRoadBuilderActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
-#include "CesiumGeoreference.h"
 #include "Engine/GameInstance.h"
-#include "EngineUtils.h"
 
 AAlpenRideCameraPawn::AAlpenRideCameraPawn()
 {
@@ -32,14 +31,29 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
 void AAlpenRideCameraPawn::BeginPlay()
 {
     Super::BeginPlay();
+    SetActorLocationAndRotation(SmoothPos, SmoothRot);
+
     if (UGameInstance* GI = GetGameInstance())
     {
         if (UAlpenRideBridgeSubsystem* Bridge = GI->GetSubsystem<UAlpenRideBridgeSubsystem>())
         {
+            Bridge->OnRouteLoaded.AddUObject(this, &AAlpenRideCameraPawn::HandleRouteLoaded);
             Bridge->OnRiderPoseUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandlePoseUpdated);
             Bridge->OnWeatherUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandleWeatherUpdated);
+            if (Bridge->HasActiveRoute())
+            {
+                HandleRouteLoaded(Bridge->GetActiveRoute());
+            }
         }
     }
+}
+
+void AAlpenRideCameraPawn::HandleRouteLoaded(const FAlpenRideRouteData& Route)
+{
+    OriginLat = Route.OriginLat;
+    OriginLon = Route.OriginLon;
+    OriginElevationM = Route.OriginElevationM;
+    bInitialized = false;
 }
 
 void AAlpenRideCameraPawn::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
@@ -53,30 +67,20 @@ void AAlpenRideCameraPawn::HandleWeatherUpdated(const FAlpenRideWeatherState& We
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
 }
 
-ACesiumGeoreference* AAlpenRideCameraPawn::FindGeoreference() const
-{
-    if (UWorld* World = GetWorld())
-    {
-        for (TActorIterator<ACesiumGeoreference> It(World); It; ++It)
-        {
-            return *It;
-        }
-    }
-    return nullptr;
-}
-
 void AAlpenRideCameraPawn::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
     if (!bHasPose) return;
 
-    ACesiumGeoreference* GeoRef = FindGeoreference();
-    if (!GeoRef) return;
+    const FVector BaseWorld = AAlpenRideRoadBuilderActor::Wgs84ToUnrealCm(
+        TargetPose.Latitude,
+        TargetPose.Longitude,
+        TargetPose.ElevationM,
+        OriginLat,
+        OriginLon,
+        OriginElevationM);
 
-    const FVector BaseWorld = GeoRef->TransformLongitudeLatitudeHeightPositionToUnreal(
-        FVector(TargetPose.Longitude, TargetPose.Latitude, TargetPose.ElevationM + 0.18));
-
-    // Convert compass headingRad (0=North, +PI/2=East) into UE5 world yaw (UE +X=East, +Y=South)
+    // Compass headingRad (0=North, +PI/2=East) -> UE5 world yaw (+X=East, -Y=North)
     const float YawDeg = FMath::RadiansToDegrees(TargetPose.HeadingRad) - 90.0f;
     const float PitchDeg = FMath::RadiansToDegrees(FMath::Atan(FMath::Clamp(TargetPose.Grade, -0.35f, 0.35f)));
     const FRotator RoadRot(PitchDeg, YawDeg, 0.0f);
@@ -124,13 +128,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
 
     SetActorLocationAndRotation(SmoothPos, SmoothRot);
 
-    // Dynamic FOV boost on fast Alpine descents
     const float TargetFov = (TargetPose.CameraMode == TEXT("cockpit"))
         ? 62.0f + FMath::Min(10.0f, TargetPose.SpeedMs * 0.32f)
         : 56.0f;
     Camera->FieldOfView = FMath::FInterpTo(Camera->FieldOfView, TargetFov, DeltaTime, 4.0f);
 
-    // Automatic warm bike headlight in tunnels & Alpine Night
     const bool bInTunnel = (TargetPose.Structure == TEXT("tunnel"));
     const bool bIsNight = (CurrentTimeOfDayHours < 6.5f || CurrentTimeOfDayHours > 19.6f);
     BikeHeadlight->SetIntensity((bInTunnel || bIsNight) ? 28000.0f : 0.0f);

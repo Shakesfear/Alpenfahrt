@@ -1,8 +1,8 @@
 {
   "FileVersion": 3,
-  "EngineAssociation": "5.5",
+  "EngineAssociation": "5.9",
   "Category": "",
-  "Description": "AlpenRide — Photorealistic Swiss Cycling Simulator (RTX 5090 Nanite + Hardware Lumen + Cesium + Pixel Streaming 2)",
+  "Description": "AlpenRide — Photorealistic Swiss Cycling Simulator (UE 5.9 RTX 5090 Nanite + Hardware Lumen + Pixel Streaming 2)",
   "Modules": [
     {
       "Name": "AlpenRideUE5",
@@ -11,10 +11,6 @@
     }
   ],
   "Plugins": [
-    {
-      "Name": "CesiumForUnreal",
-      "Enabled": true
-    },
     {
       "Name": "PixelStreaming2",
       "Enabled": true

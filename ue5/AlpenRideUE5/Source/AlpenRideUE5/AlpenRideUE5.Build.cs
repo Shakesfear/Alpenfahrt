@@ -12,12 +12,12 @@ public class AlpenRideUE5 : ModuleRules
             "CoreUObject",
             "Engine",
             "InputCore",
+            "HTTP",
             "WebSockets",
             "Json",
             "JsonUtilities",
             "ProceduralMeshComponent",
-            "RHI",
-            "CesiumRuntime"
+            "RHI"
         });
     }
 }

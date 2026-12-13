@@ -1,24 +1,52 @@
 """
-UE5.5 Editor Python Auto-Setup Script for AlpenRide.
-Creates /Game/Maps/SwissPassMain with:
-  - CesiumGeoreference (default origin: St. Gotthard Pass, Airolo)
-  - Cesium3DTileset (Google Photorealistic 3D Tiles if GOOGLE_MAPS_TILES_API_KEY is set,
-    otherwise swisstopo official swissBUILDINGS3D 3D Tiles)
-  - Physically-based SkyAtmosphere, VolumetricCloud, Real-Time SkyLight, DirectionalLight,
-    ExponentialHeightFog, and Unbound Hardware Lumen PostProcessVolume
-  - AlpenRideRoadBuilderActor, AlpenRideCameraPawn, and AlpenRideWeatherController
+UE5.9 Editor Python Auto-Setup Script for AlpenRide.
+1) Creates /Game/Materials/M_AlpenVertexPBR (VertexColor -> BaseColor, Roughness 0.82)
+   so ProceduralMesh roads & Alpine terrain render with Hardware Ray-Traced Lumen PBR lighting.
+2) Creates & saves /Game/Maps/SwissPassMain with SkyAtmosphere, VolumetricCloud,
+   Real-Time SkyLight, DirectionalLight, ExponentialHeightFog, Unbound PostProcessVolume,
+   AlpenRideRoadBuilderActor, AlpenRideCameraPawn, and AlpenRideWeatherController.
 """
-import os
 import unreal
 
 MAP_PATH = "/Game/Maps/SwissPassMain"
+MAT_PACKAGE = "/Game/Materials"
+MAT_NAME = "M_AlpenVertexPBR"
+
+
+def ensure_vertex_pbr_material():
+    full_path = f"{MAT_PACKAGE}/{MAT_NAME}"
+    if unreal.EditorAssetLibrary.does_asset_exist(full_path):
+        return unreal.load_asset(full_path)
+
+    asset_tools = unreal.AssetToolsHelpers.get_asset_tools()
+    mat_factory = unreal.MaterialFactoryNew()
+    mat = asset_tools.create_asset(MAT_NAME, MAT_PACKAGE, unreal.Material, mat_factory)
+    if not mat:
+        unreal.log_warning("[AlpenRideSetup] Could not create M_AlpenVertexPBR")
+        return None
+
+    vc_node = unreal.MaterialEditingLibrary.create_material_expression(
+        mat, unreal.MaterialExpressionVertexColor, -300, 0
+    )
+    rough_node = unreal.MaterialEditingLibrary.create_material_expression(
+        mat, unreal.MaterialExpressionConstant, -300, 180
+    )
+    rough_node.set_editor_property("r", 0.82)
+
+    unreal.MaterialEditingLibrary.connect_material_property(
+        vc_node, "RGB", unreal.MaterialProperty.MP_BASE_COLOR
+    )
+    unreal.MaterialEditingLibrary.connect_material_property(
+        rough_node, "", unreal.MaterialProperty.MP_ROUGHNESS
+    )
+    unreal.MaterialEditingLibrary.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_asset(full_path)
+    unreal.log(f"[AlpenRideSetup] Created and saved {full_path}")
+    return mat
 
 
 def spawn_actor(cls_or_path, label, location=unreal.Vector(0, 0, 0), rotation=unreal.Rotator(0, 0, 0)):
-    if isinstance(cls_or_path, str):
-        cls = unreal.load_class(None, cls_or_path)
-    else:
-        cls = cls_or_path
+    cls = unreal.load_class(None, cls_or_path) if isinstance(cls_or_path, str) else cls_or_path
     if cls is None:
         unreal.log_warning(f"[AlpenRideSetup] Class not found: {cls_or_path}")
         return None
@@ -29,39 +57,18 @@ def spawn_actor(cls_or_path, label, location=unreal.Vector(0, 0, 0), rotation=un
 
 
 def build_swiss_pass_level():
+    mat = ensure_vertex_pbr_material()
+
     editor_sub = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     editor_sub.new_level(MAP_PATH)
 
-    # 1. Cesium Georeference centered at Airolo / St. Gotthard Pass start
-    georef = spawn_actor("/Script/CesiumRuntime.CesiumGeoreference", "CesiumGeoreference")
-    if georef:
-        georef.set_editor_property("origin_latitude", 46.5284)
-        georef.set_editor_property("origin_longitude", 8.6092)
-        georef.set_editor_property("origin_height", 1175.0)
-
-    # 2. Cesium 3D Tileset (Google Photorealistic 3D Tiles OR official swisstopo 3D Tiles)
-    tileset = spawn_actor("/Script/CesiumRuntime.Cesium3DTileset", "SwissPhotorealistic3DTiles")
-    if tileset:
-        gkey = os.environ.get("GOOGLE_MAPS_TILES_API_KEY", "").strip()
-        if gkey:
-            tileset.set_editor_property("tileset_source", unreal.ETilesetSource.FROM_URL)
-            tileset.set_editor_property(
-                "url",
-                f"https://tile.googleapis.com/v1/3dtiles/root.json?key={gkey}",
-            )
-            unreal.log("[AlpenRideSetup] Configured Google Photorealistic 3D Tiles")
-        else:
-            tileset.set_editor_property("tileset_source", unreal.ETilesetSource.FROM_URL)
-            tileset.set_editor_property(
-                "url",
-                "https://vectortiles.geo.admin.ch/3d-tiles/ch.swisstopo.swisstlm3d.3d/20201020/tileset.json",
-            )
-            unreal.log(
-                "[AlpenRideSetup] Configured swisstopo 3D Tiles (set GOOGLE_MAPS_TILES_API_KEY for Google Photorealistic 3D Tiles)"
-            )
-
-    # 3. Physically-Based Alpine Sky, Sun, Volumetric Clouds & Real-Time SkyLight
-    sun = spawn_actor(unreal.DirectionalLight, "AlpineSunLight", rotation=unreal.Rotator(-32.0, 140.0, 0.0))
+    # 1. Physically-Based Alpine Sky, Sun, Volumetric Clouds & Real-Time SkyLight
+    sun = spawn_actor(
+        unreal.DirectionalLight,
+        "AlpineSunLight",
+        location=unreal.Vector(0, 0, 500),
+        rotation=unreal.Rotator(-32.0, 140.0, 0.0),
+    )
     if sun:
         dlc = sun.get_component_by_class(unreal.DirectionalLightComponent)
         if dlc:
@@ -83,17 +90,23 @@ def build_swiss_pass_level():
     if fog:
         fc = fog.get_component_by_class(unreal.ExponentialHeightFogComponent)
         if fc:
-            fc.set_fog_density(0.006)
+            fc.set_fog_density(0.005)
             fc.set_volumetric_fog(True)
 
-    # 4. Unbound Hardware Lumen & ACES Exposure PostProcessVolume
     ppv = spawn_actor(unreal.PostProcessVolume, "AlpineLumenPostProcess")
     if ppv:
         ppv.set_editor_property("unbound", True)
 
-    # 5. AlpenRide C++ Bridge Actors (Road Builder, Camera Pawn, Weather Controller)
-    spawn_actor("/Script/AlpenRideUE5.AlpenRideRoadBuilderActor", "AlpenRideRoadBuilder")
-    spawn_actor("/Script/AlpenRideUE5.AlpenRideCameraPawn", "AlpenRideCameraPawn")
+    # 2. AlpenRide C++ Bridge Actors (Road Builder, Camera Pawn, Weather Controller)
+    road_actor = spawn_actor("/Script/AlpenRideUE5.AlpenRideRoadBuilderActor", "AlpenRideRoadBuilder")
+    if road_actor and mat:
+        for prop in ("asphalt_material", "cobblestone_material", "gravel_material", "alpine_terrain_material"):
+            try:
+                road_actor.set_editor_property(prop, mat)
+            except Exception:
+                pass
+
+    spawn_actor("/Script/AlpenRideUE5.AlpenRideCameraPawn", "AlpenRideCameraPawn", location=unreal.Vector(65, 0, 150))
     spawn_actor("/Script/AlpenRideUE5.AlpenRideWeatherController", "AlpenRideWeatherController")
 
     editor_sub.save_current_level()
