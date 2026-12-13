@@ -5,6 +5,7 @@ using System.Text.Json;
 using AlpenRide.Api.Services;
 using AlpenRide.Core;
 using AlpenRide.Geo;
+using AlpenRide.Vector;
 using Microsoft.AspNetCore.Http.Json;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -102,6 +103,7 @@ app.MapGet("/api/routes/{id}", async (
     AppDatabase database,
     RoadSnapService roadSnap,
     SwisstopoElevationService eleService,
+    SwissVectorService vectorSvc,
     TerrainTileService terrainSvc,
     CancellationToken ct) =>
 {
@@ -157,6 +159,10 @@ app.MapGet("/api/routes/{id}", async (
                 route.RoadSnapped = true;
             }
 
+            // Align snapped coordinates cleanly onto official swisstopo MVT road centerlines
+            var mvtRoadsNew = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
+            SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoadsNew);
+
             var (eles, hits, fetched, _) = await eleService.SampleElevationsAsync(
                 route.Stations.Select(s => (s.East, s.North, s.ElevationM)).ToList(), ct);
             if (hits > 0 || fetched > 0)
@@ -185,6 +191,19 @@ app.MapGet("/api/routes/{id}", async (
             GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
             database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
             terrainSvc.InvalidateRoute(route.Id);
+        }
+        else
+        {
+            // Align already-stored Swiss routes cleanly onto official swisstopo MVT road centerlines
+            // (eliminates 3-9m GPS/OSM offset that caused parallel double roads & corner house clipping!)
+            var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
+            int aligned = SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
+            if (aligned > 0)
+            {
+                GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
+                database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
+                terrainSvc.InvalidateRoute(route.Id);
+            }
         }
     }
 

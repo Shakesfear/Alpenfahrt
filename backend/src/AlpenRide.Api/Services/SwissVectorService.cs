@@ -27,6 +27,18 @@ public sealed class SwissVectorService
 
     public void InvalidateRoute(string routeId) => _bundleCache.TryRemove(routeId, out _);
 
+    public async Task<IReadOnlyList<ProcessedRoadPolyline>> GetRoadPolylinesForRouteAsync(
+        RoutePackage route,
+        CancellationToken ct)
+    {
+        if (!route.IsSwiss || route.Stations.Count == 0) return [];
+        var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct);
+        var roads = new List<ProcessedRoadPolyline>(2048);
+        foreach (var t in orderedTiles)
+            roads.AddRange(t.RoadPolylines);
+        return roads;
+    }
+
     public async Task<byte[]?> GetRouteVectorBundleAsync(string routeId, CancellationToken ct)
     {
         if (_bundleCache.TryGetValue(routeId, out var cached)) return cached;
@@ -34,6 +46,14 @@ public sealed class SwissVectorService
         var route = _db.GetRoute(routeId);
         if (route == null || !route.IsSwiss || route.Stations.Count == 0) return null;
 
+        var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct);
+        var bundle = SwissVectorTileProcessor.PackRouteVectorBundle(orderedTiles);
+        _bundleCache[routeId] = bundle;
+        return bundle;
+    }
+
+    private async Task<List<ProcessedVectorTile>> LoadOrderedTilesForRouteAsync(RoutePackage route, CancellationToken ct)
+    {
         // Collect direct route tiles first, then adjacent neighbor tiles within 48% of borders (up to 44 tiles)
         var direct = new Dictionary<string, (int X, int Y)>();
         var neighbors = new Dictionary<string, (int X, int Y)>();
@@ -84,10 +104,7 @@ public sealed class SwissVectorService
                 if (tile != null) processed.Add(tile);
             });
 
-        var orderedTiles = processed.OrderBy(t => t.TileX).ThenBy(t => t.TileY).ToList();
-        var bundle = SwissVectorTileProcessor.PackRouteVectorBundle(orderedTiles);
-        _bundleCache[routeId] = bundle;
-        return bundle;
+        return processed.OrderBy(t => t.TileX).ThenBy(t => t.TileY).ToList();
     }
 
     private async Task<ProcessedVectorTile?> GetProcessedTileAsync(int x, int y, int shardIdx, CancellationToken ct)

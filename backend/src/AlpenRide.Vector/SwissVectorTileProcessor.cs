@@ -62,7 +62,6 @@ public static class SwissVectorTileProcessor
         ["unclassified"] = 5,
         ["living_street"] = 5,
         ["service"] = 6,
-        ["track"] = 6,
     };
 
     public static ProcessedVectorTile ProcessTile(ReadOnlySpan<byte> pbfData, int tileX, int tileY)
@@ -377,18 +376,76 @@ public static class SwissVectorTileProcessor
             foreach (var line in feat.Geometry)
             {
                 if (line.Count < 2) continue;
-                var pts = new List<(double East, double North)>(line.Count);
-                foreach (var pt in line)
+                // Clip LineString segments cleanly to [0..extent] so MVT tile overlap buffers never emit double roads!
+                var currentRun = new List<(double East, double North)>(line.Count);
+                for (int p = 0; p < line.Count - 1; p++)
                 {
-                    var (lat, lon) = MercatorPixelToWgs84(tileX, tileY, MvtZoom, pt.X, pt.Y, extent);
-                    var lv = SwissCoordinates.Wgs84ToLV95(lat, lon, 0);
-                    if (pts.Count == 0 || double.Hypot(lv.East - pts[^1].East, lv.North - pts[^1].North) > 0.8)
-                        pts.Add((lv.East, lv.North));
+                    if (!ClipSegmentToSquare(line[p].X, line[p].Y, line[p + 1].X, line[p + 1].Y, extent,
+                        out double cx0, out double cy0, out double cx1, out double cy1))
+                    {
+                        if (currentRun.Count >= 2)
+                            output.Add(new ProcessedRoadPolyline { ClassCode = code, PointsLV95 = currentRun });
+                        currentRun = new List<(double East, double North)>(8);
+                        continue;
+                    }
+
+                    var (lat0, lon0) = MercatorPixelToWgs84(tileX, tileY, MvtZoom, cx0, cy0, extent);
+                    var lv0 = SwissCoordinates.Wgs84ToLV95(lat0, lon0, 0);
+                    var (lat1, lon1) = MercatorPixelToWgs84(tileX, tileY, MvtZoom, cx1, cy1, extent);
+                    var lv1 = SwissCoordinates.Wgs84ToLV95(lat1, lon1, 0);
+
+                    if (currentRun.Count == 0)
+                    {
+                        currentRun.Add((lv0.East, lv0.North));
+                    }
+                    else if (double.Hypot(lv0.East - currentRun[^1].East, lv0.North - currentRun[^1].North) > 1.5)
+                    {
+                        if (currentRun.Count >= 2)
+                            output.Add(new ProcessedRoadPolyline { ClassCode = code, PointsLV95 = currentRun });
+                        currentRun = new List<(double East, double North)>(8) { (lv0.East, lv0.North) };
+                    }
+
+                    if (double.Hypot(lv1.East - currentRun[^1].East, lv1.North - currentRun[^1].North) > 0.8)
+                        currentRun.Add((lv1.East, lv1.North));
                 }
-                if (pts.Count >= 2)
-                    output.Add(new ProcessedRoadPolyline { ClassCode = code, PointsLV95 = pts });
+                if (currentRun.Count >= 2)
+                    output.Add(new ProcessedRoadPolyline { ClassCode = code, PointsLV95 = currentRun });
             }
         }
+    }
+
+    /// <summary>Liang-Barsky 2D segment clipper to [0..extent] x [0..extent] removing MVT buffer duplicates.</summary>
+    private static bool ClipSegmentToSquare(
+        double x0, double y0, double x1, double y1, double extent,
+        out double ox0, out double oy0, out double ox1, out double oy1)
+    {
+        double dx = x1 - x0;
+        double dy = y1 - y0;
+        double t0 = 0.0, t1 = 1.0;
+
+        static bool ClipTest(double p, double q, ref double u0, ref double u1)
+        {
+            if (Math.Abs(p) < 1e-9) return q >= 0;
+            double r = q / p;
+            if (p < 0) { if (r > u1) return false; if (r > u0) u0 = r; }
+            else { if (r < u0) return false; if (r < u1) u1 = r; }
+            return true;
+        }
+
+        if (!ClipTest(-dx, x0, ref t0, ref t1) ||
+            !ClipTest(dx, extent - x0, ref t0, ref t1) ||
+            !ClipTest(-dy, y0, ref t0, ref t1) ||
+            !ClipTest(dy, extent - y0, ref t0, ref t1))
+        {
+            ox0 = oy0 = ox1 = oy1 = 0;
+            return false;
+        }
+
+        ox0 = x0 + t0 * dx;
+        oy0 = y0 + t0 * dy;
+        ox1 = x0 + t1 * dx;
+        oy1 = y0 + t1 * dy;
+        return double.Hypot(ox1 - ox0, oy1 - oy0) > 0.5;
     }
 
     private static List<(double East, double North)> ToLV95Ring(

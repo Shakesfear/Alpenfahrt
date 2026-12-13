@@ -134,4 +134,35 @@ describe('filterSurroundingRoadPolylines (Junction & Surrounding Road Network)',
     expect(upwardCount).toBe(norm.count);
     sys.dispose();
   });
+
+  it('suppresses ghost parallel twin roads 7m beside the route while preserving a 25-degree diverging Y-fork', () => {
+    // Ghost duplicate of the northbound route shifted 7m East (constant offset -> NOT a separate road!)
+    const ghostTwin: RoadNetworkPolyline = {
+      roadClass: 'secondary',
+      widthM: 6.0,
+      isMajor: true,
+      pointsLV95: [
+        [2_665_007, 1_260_000],
+        [2_665_007, 1_260_090],
+      ],
+    };
+
+    // Genuine 25-degree Y-fork branching NW off the northbound route at north = 1260040
+    const yFork: RoadNetworkPolyline = {
+      roadClass: 'secondary',
+      widthM: 6.0,
+      isMajor: true,
+      pointsLV95: [
+        [2_665_000, 1_260_040],
+        [2_665_000 - Math.sin((25 * Math.PI) / 180) * 60, 1_260_040 + Math.cos((25 * Math.PI) / 180) * 60],
+      ],
+    };
+
+    const runs = filterSurroundingRoadPolylines([ghostTwin, yFork], route);
+    // Ghost twin MUST be completely suppressed (0 runs), while the 25-degree Y-fork MUST be preserved!
+    expect(runs.length).toBe(1);
+    const kept = runs[0]!;
+    // Kept run is the NW-branching fork (end east < 2664980)
+    expect(kept.pointsLV95[kept.pointsLV95.length - 1]![0]).toBeLessThan(2_664_980);
+  });
 });

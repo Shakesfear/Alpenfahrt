@@ -103,15 +103,26 @@ export function filterSurroundingRoadPolylines(
     let currentRun: Array<[number, number]> = [];
     const flushRun = () => {
       if (currentRun.length >= 2) {
-        out.push({
-          isMajor: poly.isMajor,
-          widthM: poly.widthM,
-          pointsLV95: currentRun,
-        });
+        // Compute run length and drop tiny parallel micro-stubs (< 9m) trapped right beside the route
+        let runLen = 0;
+        for (let k = 1; k < currentRun.length; k++) {
+          runLen += Math.hypot(
+            currentRun[k]![0] - currentRun[k - 1]![0],
+            currentRun[k]![1] - currentRun[k - 1]![1],
+          );
+        }
+        if (runLen >= 9.0) {
+          out.push({
+            isMajor: poly.isMajor,
+            widthM: poly.widthM,
+            pointsLV95: currentRun,
+          });
+        }
       }
       currentRun = [];
     };
 
+    const polyHalfW = poly.widthM * 0.5;
     for (let i = 0; i < dense.length - 1; i++) {
       const ptA = dense[i]!;
       const ptB = dense[i + 1]!;
@@ -125,16 +136,36 @@ export function filterSurroundingRoadPolylines(
       const qA = carver.queryNearest(ptA[0], ptA[1]);
       const qB = carver.queryNearest(ptB[0], ptB[1]);
 
-      const closeA = qA !== null && qA.dist < qA.halfWidthM + 2.2;
-      const closeB = qB !== null && qB.dist < qB.halfWidthM + 2.2;
       const alignA = qA !== null ? Math.abs(ux * qA.tanE + uy * qA.tanN) : 0;
       const alignB = qB !== null ? Math.abs(ux * qB.tanE + uy * qB.tanN) : 0;
 
-      // Trim ONLY segments running nearly parallel directly on top of the active route.
-      // Forks, Y-junctions, T-junctions & cross streets diverge (align <= 0.80) or leave the corridor
-      // and stay connected right into the junction centerline!
-      const isParallelOverlap = closeA && closeB && alignA > 0.80 && alignB > 0.80;
-      if (isParallelOverlap) {
+      // 1. Direct road-deck overlap (trim segments riding right on top of the active cycling road)
+      const directBandA = (qA ? qA.halfWidthM : 3) + polyHalfW + 1.2;
+      const directBandB = (qB ? qB.halfWidthM : 3) + polyHalfW + 1.2;
+      const isDirectOverlap =
+        qA !== null &&
+        qB !== null &&
+        qA.dist < directBandA &&
+        qB.dist < directBandB &&
+        alignA > 0.72 &&
+        alignB > 0.72;
+
+      // 2. Parallel-duplicate suppression (eliminates ghost twin roads 4–12m beside the active route
+      //    from GPS/OSM drift or parallel side-tracks, while preserving diverging Y-forks where distRate >= 0.28!)
+      const parallelBandA = (qA ? qA.halfWidthM : 3) + polyHalfW + 6.5;
+      const parallelBandB = (qB ? qB.halfWidthM : 3) + polyHalfW + 6.5;
+      const distRate =
+        qA !== null && qB !== null ? Math.abs(qB.dist - qA.dist) / Math.max(0.5, segLen) : 1.0;
+      const isParallelDuplicate =
+        qA !== null &&
+        qB !== null &&
+        qA.dist < parallelBandA &&
+        qB.dist < parallelBandB &&
+        alignA > 0.78 &&
+        alignB > 0.78 &&
+        distRate < 0.28;
+
+      if (isDirectOverlap || isParallelDuplicate) {
         flushRun();
       } else {
         if (currentRun.length === 0) currentRun.push(ptA);
