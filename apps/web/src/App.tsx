@@ -646,8 +646,8 @@ export const App: React.FC = () => {
                 <span>Compute</span>
                 <strong>
                   {gpu.computeGrassActive
-                    ? `${gpu.computeCalls} pass · ${gpu.grassInstances.toLocaleString()} grass`
-                    : `CPU fallback · ${gpu.grassInstances.toLocaleString()}`}
+                    ? `${gpu.computeCalls} pass · ${(gpu.grassInstances / 1000).toFixed(1)}k grass · ${(gpu.forestTrees / 1000).toFixed(1)}k trees`
+                    : `CPU fallback · ${gpu.grassInstances.toLocaleString()} grass`}
                 </strong>
               </div>
               <div className="gpu-stat">

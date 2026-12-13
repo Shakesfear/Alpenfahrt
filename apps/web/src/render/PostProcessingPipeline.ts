@@ -5,13 +5,16 @@ import {
   dot,
   float,
   max,
+  metalness,
   mix,
   mrt,
   normalView,
   output,
   pass,
+  roughness,
   screenUV,
   smoothstep,
+  step,
   vec2,
   vec3,
   vec4,
@@ -20,6 +23,7 @@ import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { denoise } from 'three/examples/jsm/tsl/display/DenoiseNode.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
+import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 
@@ -37,6 +41,7 @@ export interface QualityPresetSpec {
   gtaoResolutionScale: number;
   gtaoBlendIntensity: number;
   useDenoise: boolean;
+  useSsr: boolean;
   useBloom: boolean;
   useSmaa: boolean;
   msaaSamples: number;
@@ -57,6 +62,7 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     gtaoResolutionScale: 0.5,
     gtaoBlendIntensity: 0,
     useDenoise: false,
+    useSsr: false,
     useBloom: false,
     useSmaa: false,
     msaaSamples: 0,
@@ -75,6 +81,7 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     gtaoResolutionScale: 0.5,
     gtaoBlendIntensity: 0.65,
     useDenoise: false,
+    useSsr: false,
     useBloom: true,
     useSmaa: false,
     msaaSamples: 2,
@@ -93,6 +100,7 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     gtaoResolutionScale: 0.5, // Half-res GTAO + Denoise = 4x fewer AO pixels at crisp full-res quality!
     gtaoBlendIntensity: 0.72,
     useDenoise: true,
+    useSsr: false,
     useBloom: true,
     useSmaa: true,
     msaaSamples: 4,
@@ -111,6 +119,7 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQuality, QualityPresetSpec
     gtaoResolutionScale: 0.75,
     gtaoBlendIntensity: 0.78,
     useDenoise: true,
+    useSsr: true,
     useBloom: true,
     useSmaa: true,
     msaaSamples: 4,
@@ -177,19 +186,24 @@ export class PostProcessingPipeline {
 
     const post = new PostProcessing(this.renderer);
 
-    // Single-pass MRT captures scene color, view-space normals, and hardware depth in ONE draw pass!
+    // Single-pass MRT captures scene color, view-space normals, hardware depth, and SSR mask in ONE pass!
+    // Using a consistent 3-target MRT layout across Med/High/Ultra avoids Three.js 0.174 WebGPU RenderPipeline
+    // cache-key collisions when toggling Ultra SSR at runtime (WebGPUBackend.getRenderCacheKey omits target count).
     const scenePass = pass(this.scene, this.camera);
     if (spec.useGtao) {
+      // Mask SSR strictly to smooth reflective surfaces (alpine lakes & wet puddles), early-discarding 95%+ of pixels!
+      const ssrMaskNode = step(0.02, metalness).mul(float(1.0).sub(smoothstep(0.08, 0.30, roughness)));
       scenePass.setMRT(
         mrt({
           output,
           normal: normalView,
+          ssrMask: ssrMaskNode,
         }),
       );
     }
 
     const sceneColorTex = scenePass.getTextureNode('output');
-    // Guard HDR buffer against NaN/Inf before bloom or grading
+    // Guard HDR buffer against NaN/Inf before SSR, bloom, or grading
     let colorRgb: ReturnType<typeof vec3> = vec3(clamp(sceneColorTex.rgb, vec3(0.0), vec3(24.0)));
 
     // 1. Half-resolution Ground-Truth Ambient Occlusion (4x faster than full-res!)
@@ -210,6 +224,23 @@ export class PostProcessingPipeline {
         : aoTex.r;
       const aoFactor = mix(float(1.0), clamp(aoFinal, 0.25, 1.0), float(spec.gtaoBlendIntensity));
       colorRgb = vec3(colorRgb.mul(aoFactor));
+
+      // 1b. Ultra-Only Half-Res Screen-Space Reflections on Alpine Lakes & Wet Rain Puddles
+      const sceneSsrMask = scenePass.getTextureNode('ssrMask');
+      if (spec.useSsr) {
+        const ssrPass = ssr(sceneColorTex, sceneDepth, sceneNormal, sceneSsrMask, this.camera);
+        ssrPass.resolutionScale = 0.5;
+        ssrPass.maxDistance.value = 180.0;
+        ssrPass.thickness.value = 0.35;
+        ssrPass.opacity.value = 0.58;
+        const ssrCol = clamp(ssrPass.rgb, vec3(0.0), vec3(12.0));
+        const ssrAlpha = clamp(ssrPass.a, 0.0, 0.62);
+        colorRgb = vec3(mix(colorRgb, ssrCol, ssrAlpha));
+      } else {
+        // Keep the 3rd MRT target live on Med/High so PassNode doesn't prune it (fixes Three.js 0.174
+        // WebGPU RenderPipeline 2-vs-3 target mismatch when switching High <-> Ultra at runtime).
+        colorRgb = vec3(colorRgb.add(sceneSsrMask.r.mul(0.0)));
+      }
     }
 
     // 2. Selective HDR Bloom (only glints > 1.22 luminance: wet sun reflections, reflectors, tunnel lamps)

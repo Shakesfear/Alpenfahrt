@@ -228,10 +228,18 @@ export class NatureSystem {
   private forestImpostorInst: THREE.InstancedMesh | null = null;
   private grassInst: THREE.InstancedMesh | null = null;
   private boulderInst: THREE.InstancedMesh | null = null;
+  private hillsideGrovesVisible = true;
   private lastSnappedTerrainRevision = -1;
 
   constructor() {
     this.group.name = 'AlpineNatureGroup';
+  }
+
+  public setHillsideGrovesVisible(visible: boolean): void {
+    this.hillsideGrovesVisible = visible;
+    if (this.forestImpostorInst) {
+      this.forestImpostorInst.visible = visible;
+    }
   }
 
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {
@@ -793,6 +801,7 @@ export class NatureSystem {
       if (impInst.instanceColor) impInst.instanceColor.needsUpdate = true;
       impInst.receiveShadow = true;
       impInst.castShadow = false;
+      impInst.visible = this.hillsideGrovesVisible;
 
       this.forestImpostorInst = impInst;
       this.disposables.push(impGeom, impMat);

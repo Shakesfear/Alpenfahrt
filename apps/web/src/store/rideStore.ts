@@ -89,6 +89,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
     textures: 0,
     computeCalls: 0,
     grassInstances: 0,
+    forestTrees: 0,
     computeGrassActive: false,
     buildingMeshes: 0,
   },

@@ -20,6 +20,7 @@ import { AudioEngine } from '../audio/AudioEngine.js';
 import { createAlpineAerialFogNode } from './aerialPerspective.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
+import { ComputeForestSystem } from './ComputeForestSystem.js';
 import { ComputeGrassSystem } from './ComputeGrassSystem.js';
 import { GroundClutterSystem } from './GroundClutterSystem.js';
 import { NatureSystem } from './NatureSystem.js';
@@ -43,6 +44,7 @@ export interface GpuDiagnostics {
   textures: number;
   computeCalls: number;
   grassInstances: number;
+  forestTrees: number;
   computeGrassActive: boolean;
   buildingMeshes: number;
 }
@@ -86,6 +88,7 @@ export class SceneManager {
   private readonly nature: NatureSystem;
   private readonly groundClutter: GroundClutterSystem;
   private readonly computeGrass: ComputeGrassSystem;
+  private readonly computeForest: ComputeForestSystem;
   private readonly audio: AudioEngine;
   private readonly physics: CyclingPhysicsEngine;
   private readonly ble: BleDeviceManager;
@@ -125,9 +128,14 @@ export class SceneManager {
     this.ble = ble;
     this.onSnapshot = onSnapshot;
 
+    const forceWebGL =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('forceWebGL') === '1';
+
     this.renderer = new WebGPURenderer({
       antialias: true,
       powerPreference: 'high-performance',
+      forceWebGL,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
@@ -163,6 +171,8 @@ export class SceneManager {
     this.groundClutter = new GroundClutterSystem();
     this.computeGrass = new ComputeGrassSystem();
     this.computeGrass.group.visible = false;
+    this.computeForest = new ComputeForestSystem();
+    this.computeForest.group.visible = false;
     this.audio = new AudioEngine();
     this.scene.add(
       this.terrain.group,
@@ -174,6 +184,7 @@ export class SceneManager {
       this.nature.group,
       this.groundClutter.group,
       this.computeGrass.group,
+      this.computeForest.group,
     );
 
     this.physics = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
@@ -199,6 +210,7 @@ export class SceneManager {
     this.nature.buildForRoute(route, this.origin);
     this.groundClutter.setRoute(route);
     this.computeGrass.setRoute(route);
+    this.computeForest.setRoute(route);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
@@ -270,6 +282,7 @@ export class SceneManager {
     const spec = GRAPHICS_QUALITY_PRESETS[quality];
     this.postProcessing.setQuality(quality);
     this.computeGrass.setQuality(quality);
+    this.computeForest.setQuality(quality);
     this.sky.setShadowQuality(
       spec.shadowMapSize,
       spec.shadowFrustumHalf,
@@ -318,7 +331,9 @@ export class SceneManager {
         this.rendererBackend = backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
         const useGpuCompute = this.rendererBackend === 'WebGPU';
         this.computeGrass.group.visible = useGpuCompute;
+        this.computeForest.group.visible = useGpuCompute;
         this.groundClutter.group.visible = !useGpuCompute;
+        this.nature.setHillsideGrovesVisible(!useGpuCompute);
         backend?.device?.addEventListener?.('uncapturederror', (ev) => {
           console.error('[AlpenRide WebGPU uncapturederror]', ev?.error?.message ?? ev);
         });
@@ -403,6 +418,7 @@ export class SceneManager {
         this.nature.shiftOrigin(shift);
         this.groundClutter.shiftOrigin();
         this.computeGrass.shiftOrigin();
+        this.computeForest.shiftOrigin();
         this.cameraRig.resetSmoothing();
       }
 
@@ -442,6 +458,13 @@ export class SceneManager {
           st.east,
           st.north,
           riderStIdx,
+          this.origin,
+          this.terrain,
+          this.landcoverMask,
+        );
+        this.computeForest.updateFieldAroundRider(
+          st.east,
+          st.north,
           this.origin,
           this.terrain,
           this.landcoverMask,
@@ -522,6 +545,14 @@ export class SceneManager {
           this.weather.windSpeedMs,
           this.weather.windFromDeg,
         );
+        this.computeForest.computeFrame(
+          this.renderer,
+          this.riderVec,
+          this.cameraRig.camera,
+          elapsedSec,
+          this.weather.windSpeedMs,
+          this.weather.windFromDeg,
+        );
       } else {
         this.groundClutter.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       }
@@ -571,6 +602,7 @@ export class SceneManager {
           textures: info.memory?.textures ?? 0,
           computeCalls: info.compute?.frameCalls ?? 0,
           grassInstances: clutterCounts.grass + clutterCounts.ferns,
+          forestTrees: useGpuCompute ? this.computeForest.getTreeCount() : 0,
           computeGrassActive: useGpuCompute,
           buildingMeshes: b3d.visibleMeshes,
         },
@@ -595,6 +627,7 @@ export class SceneManager {
     this.nature.dispose();
     this.groundClutter.dispose();
     this.computeGrass.dispose();
+    this.computeForest.dispose();
     this.audio.dispose();
     this.sky.dispose();
     if (this.rendererReady) {
