@@ -218,8 +218,24 @@ function createAlpineTerrainMaterial(
   const rkNrm = texture(pbrSuite.rockNormal, rUvX).mul(blendW.x)
     .add(texture(pbrSuite.rockNormal, rUvY).mul(blendW.y))
     .add(texture(pbrSuite.rockNormal, rUvZ).mul(blendW.z));
-  const triRockNrm = normalize(rkNrm.rgb.mul(2.0).sub(1.0));
-  const rockStrataVal = rkNrm.a;
+
+  // High-frequency close-range granite fracture & scree micro-detail (sharpens road cuts within 0..180m!)
+  const rMicroX = vec2(positionWorld.z.mul(0.52), positionWorld.y.mul(0.58));
+  const rMicroZ = vec2(positionWorld.x.mul(0.52), positionWorld.y.mul(0.58));
+  const rMicroY = pXZ.mul(0.54);
+  const rkMicroCol = texture(pbrSuite.rockAlbedo, rMicroX).rgb.mul(blendW.x)
+    .add(texture(pbrSuite.rockAlbedo, rMicroY).rgb.mul(blendW.y))
+    .add(texture(pbrSuite.rockAlbedo, rMicroZ).rgb.mul(blendW.z));
+  const rkMicroNrm = texture(pbrSuite.rockNormal, rMicroX).mul(blendW.x)
+    .add(texture(pbrSuite.rockNormal, rMicroY).mul(blendW.y))
+    .add(texture(pbrSuite.rockNormal, rMicroZ).mul(blendW.z));
+  const rockDetailBlend = nearFade.mul(isNear ? 0.58 : 0.0);
+  const rkColCombined = mix(rkCol, rkCol.mul(rkMicroCol.mul(1.38)), rockDetailBlend);
+  const triRockNrm = normalize(
+    mix(rkNrm.rgb, rkMicroNrm.rgb, rockDetailBlend.mul(0.65)).mul(2.0).sub(1.0),
+  );
+  const rockStrataVal = mix(rkNrm.a, rkMicroNrm.a, rockDetailBlend.mul(0.5));
+  const rockCreviceAo = mix(float(1.0), float(0.66).add(rockStrataVal.mul(0.44)), rockDetailBlend);
 
   const macroRock = float(0.76).add(
     terrFbmTsl(vec2(pXZ.x.add(pXZ.y).mul(0.018), positionWorld.y.mul(0.055))).mul(0.44),
@@ -227,7 +243,7 @@ function createAlpineTerrainMaterial(
   const mossBand = smoothstep(0.56, 0.82, wn.y)
     .mul(float(1.0).sub(smoothstep(1750.0, 2250.0, absEle)))
     .mul(smoothstep(0.42, 0.72, macroTurf));
-  const granite = mix(rkCol.mul(macroRock), vec3(0.20, 0.30, 0.15), mossBand.mul(0.42));
+  const granite = mix(rkColCombined.mul(macroRock).mul(rockCreviceAo), vec3(0.20, 0.30, 0.15), mossBand.mul(0.42));
   const hSlope = clamp(slopeMask.mul(1.15).add(rockStrataVal.sub(pbrHeight).mul(0.22).mul(slopeMask)), 0.0, 1.0);
   const rockBlended = mix(groundColor, granite, hSlope.mul(0.92));
 

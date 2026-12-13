@@ -13,7 +13,9 @@ import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js
 import {
   createKmMilestoneSignTexture,
   createRoadMaterialSuite,
+  createSwissFlagTexture,
   createSwissPassSignTexture,
+  createVelolandSignTexture,
   type RoadMaterialSuite,
 } from './roadMaterials.js';
 import { safeDispose } from './safeDispose.js';
@@ -50,6 +52,11 @@ export class RoadCorridor {
   private materials: RoadMaterialSuite | null = null;
   private readonly tunnelLightAnchors: THREE.Vector3[] = [];
   private readonly tunnelPointLights: THREE.PointLight[] = [];
+  private readonly streetLampAnchors: THREE.Vector3[] = [];
+  private readonly streetLampPointLights: THREE.PointLight[] = [];
+  private streetLampHeadMat: THREE.MeshStandardMaterial | null = null;
+  private retroReflectorMats: THREE.MeshStandardMaterial[] = [];
+  private summitFlagMeshes: Array<{ mesh: THREE.Mesh; basePos: Float32Array }> = [];
 
   constructor() {
     this.group.name = 'RoadCorridorGroup';
@@ -58,6 +65,12 @@ export class RoadCorridor {
       const pl = new THREE.PointLight(0xffb454, 0, 32, 1.6);
       this.tunnelPointLights.push(pl);
       this.group.add(pl);
+    }
+    // Pool of 3 warm Swiss Strassenlaternen point lights that illuminate villages at dusk & night
+    for (let i = 0; i < 3; i++) {
+      const sl = new THREE.PointLight(0xffbe68, 0, 28, 1.7);
+      this.streetLampPointLights.push(sl);
+      this.group.add(sl);
     }
   }
 
@@ -76,6 +89,8 @@ export class RoadCorridor {
     rainIntensityMmH: number,
     riderLocalPos: THREE.Vector3,
     isInsideCoveredStructure: boolean,
+    daylight = 1.0,
+    windSpeedMs = 2.0,
   ): void {
     if (this.materials) {
       this.materials.uniforms.uTime.value = elapsedSec;
@@ -83,16 +98,74 @@ export class RoadCorridor {
       this.materials.uniforms.uRainIntensity.value = Math.max(0, rainIntensityMmH);
     }
 
-    // Activate nearest 3 tunnel ceiling point lights when cyclist is inside/near a tunnel or gallery
-    if (!isInsideCoveredStructure || this.tunnelLightAnchors.length === 0) {
-      for (const pl of this.tunnelPointLights) pl.intensity = 0;
-      return;
+    const nightAmt = Math.max(0, Math.min(1, 1 - daylight * 1.8));
+
+    // Retro-reflective Swiss Leitpfosten & Tremola Wehrsteine cat's-eyes surge brightly in bike headlight at night!
+    const refIntensity = isInsideCoveredStructure ? 2.4 : 0.28 + nightAmt * 3.1;
+    for (const mat of this.retroReflectorMats) {
+      mat.emissiveIntensity = refIntensity;
+    }
+
+    // Animate fluttering Swiss National Flag(s) at pass summits
+    if (this.summitFlagMeshes.length > 0) {
+      const windAmp = Math.min(0.24, 0.05 + windSpeedMs * 0.016);
+      const windFreq = 4.2 + windSpeedMs * 0.45;
+      for (const item of this.summitFlagMeshes) {
+        const pos = item.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const base = item.basePos;
+        for (let i = 0; i < pos.count; i++) {
+          const bx = base[i * 3]!;
+          const by = base[i * 3 + 1]!;
+          const pinFactor = Math.max(0, Math.min(1, (bx + 0.65) / 1.3));
+          const wave =
+            Math.sin(bx * 4.5 - elapsedSec * windFreq + by * 1.4) * windAmp * pinFactor * pinFactor;
+          pos.setZ(i, wave);
+        }
+        pos.needsUpdate = true;
+      }
     }
 
     // Convert riderLocalPos into RoadCorridor local space
     const rx = riderLocalPos.x - this.group.position.x;
     const ry = riderLocalPos.y - this.group.position.y;
     const rz = riderLocalPos.z - this.group.position.z;
+
+    // Warm Swiss village street lamps (emissive lantern heads + nearest 3 dynamic road pools at dusk/night)
+    if (this.streetLampHeadMat) {
+      this.streetLampHeadMat.emissiveIntensity = 0.08 + nightAmt * 3.8;
+    }
+    if (nightAmt > 0.08 && !isInsideCoveredStructure && this.streetLampAnchors.length > 0) {
+      const nearestLamps: Array<{ idx: number; distSq: number }> = [];
+      for (let i = 0; i < this.streetLampAnchors.length; i++) {
+        const a = this.streetLampAnchors[i]!;
+        const dx = a.x - rx;
+        const dy = a.y - ry;
+        const dz = a.z - rz;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < 68 * 68) {
+          nearestLamps.push({ idx: i, distSq: dSq });
+        }
+      }
+      nearestLamps.sort((a, b) => a.distSq - b.distSq);
+      for (let i = 0; i < this.streetLampPointLights.length; i++) {
+        const sl = this.streetLampPointLights[i]!;
+        const m = nearestLamps[i];
+        if (m) {
+          sl.position.copy(this.streetLampAnchors[m.idx]!);
+          sl.intensity = 22 * nightAmt;
+        } else {
+          sl.intensity = 0;
+        }
+      }
+    } else {
+      for (const sl of this.streetLampPointLights) sl.intensity = 0;
+    }
+
+    // Activate nearest 3 tunnel ceiling point lights when cyclist is inside/near a tunnel or gallery
+    if (!isInsideCoveredStructure || this.tunnelLightAnchors.length === 0) {
+      for (const pl of this.tunnelPointLights) pl.intensity = 0;
+      return;
+    }
 
     const nearest: Array<{ idx: number; distSq: number }> = [];
     for (let i = 0; i < this.tunnelLightAnchors.length; i++) {
@@ -1184,19 +1257,59 @@ export class RoadCorridor {
     if (graniteMatrices.length > 0) {
       const stoneGeom = new THREE.BoxGeometry(0.36, 0.92, 0.42);
       const stoneMat = new THREE.MeshStandardMaterial({
-        color: 0x939590,
-        roughness: 0.9,
+        color: 0x8a8c86,
+        roughness: 0.92,
         metalness: 0.02,
       });
+      const capGeom = new THREE.BoxGeometry(0.32, 0.09, 0.38);
+      const capMat = new THREE.MeshStandardMaterial({
+        color: 0x767872,
+        roughness: 0.95,
+      });
+      // Authentic Swiss retro-reflective cat's-eye marker strip on every Tremola Wehrstein granite post!
+      const stripGeom = new THREE.BoxGeometry(0.14, 0.11, 0.44);
+      const stripMat = new THREE.MeshStandardMaterial({
+        color: 0xfef2f2,
+        emissive: new THREE.Color(0xff5a36),
+        emissiveIntensity: 0.35,
+        roughness: 0.18,
+      });
+      this.retroReflectorMats.push(stripMat);
+
       const stoneInst = new THREE.InstancedMesh(stoneGeom, stoneMat, graniteMatrices.length);
+      const capInst = new THREE.InstancedMesh(capGeom, capMat, graniteMatrices.length);
+      const stripInst = new THREE.InstancedMesh(stripGeom, stripMat, graniteMatrices.length);
+      const tmpPos = new THREE.Vector3();
+      const tmpQuat = new THREE.Quaternion();
+      const tmpScale = new THREE.Vector3();
+      const tmpMat = new THREE.Matrix4();
+
       for (let i = 0; i < graniteMatrices.length; i++) {
-        stoneInst.setMatrixAt(i, graniteMatrices[i]!);
+        const gm = graniteMatrices[i]!;
+        stoneInst.setMatrixAt(i, gm);
+        gm.decompose(tmpPos, tmpQuat, tmpScale);
+
+        tmpMat.compose(
+          new THREE.Vector3(tmpPos.x, tmpPos.y + 0.49, tmpPos.z),
+          tmpQuat,
+          tmpScale,
+        );
+        capInst.setMatrixAt(i, tmpMat);
+
+        tmpMat.compose(
+          new THREE.Vector3(tmpPos.x, tmpPos.y + 0.28, tmpPos.z),
+          tmpQuat,
+          tmpScale,
+        );
+        stripInst.setMatrixAt(i, tmpMat);
       }
       stoneInst.instanceMatrix.needsUpdate = true;
+      capInst.instanceMatrix.needsUpdate = true;
+      stripInst.instanceMatrix.needsUpdate = true;
       stoneInst.castShadow = true;
       stoneInst.receiveShadow = true;
-      this.disposables.push(stoneGeom, stoneMat);
-      this.group.add(stoneInst);
+      this.disposables.push(stoneGeom, stoneMat, capGeom, capMat, stripGeom, stripMat);
+      this.group.add(stoneInst, capInst, stripInst);
     }
 
     return activeGuardrails;
@@ -1264,9 +1377,10 @@ export class RoadCorridor {
     const refMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: new THREE.Color(0xfef08a),
-      emissiveIntensity: 0.85,
-      roughness: 0.2,
+      emissiveIntensity: 0.45,
+      roughness: 0.18,
     });
+    this.retroReflectorMats.push(refMat);
     const refInst = new THREE.InstancedMesh(refGeom, refMat, reflectorMatrices.length);
 
     for (let i = 0; i < bodyMatrices.length; i++) {
@@ -1347,10 +1461,41 @@ export class RoadCorridor {
         const rightPole = new THREE.Mesh(poleGeom, poleMat);
         rightPole.position.set(0.75, 1.1, -0.04);
         signGroup.add(leftPole, rightPole);
+
+        // Iconic Swiss National Flag (Schweizerfahne) fluttering beside the pass summit sign!
+        const flagPoleGeom = new THREE.CylinderGeometry(0.032, 0.045, 5.2, 8);
+        const flagPole = new THREE.Mesh(flagPoleGeom, poleMat);
+        flagPole.position.set(1.65, 2.55, 0);
+        flagPole.castShadow = true;
+        const flagGeom = new THREE.PlaneGeometry(1.3, 1.3, 10, 6);
+        const flagBasePos = new Float32Array((flagGeom.getAttribute('position') as THREE.BufferAttribute).array);
+        const flagTex = createSwissFlagTexture();
+        const flagMat = new THREE.MeshStandardMaterial({
+          map: flagTex,
+          roughness: 0.72,
+          side: THREE.DoubleSide,
+        });
+        const flagMesh = new THREE.Mesh(flagGeom, flagMat);
+        flagMesh.position.set(2.30, 4.45, 0);
+        flagMesh.castShadow = true;
+        signGroup.add(flagPole, flagMesh);
+        this.summitFlagMeshes.push({ mesh: flagMesh, basePos: flagBasePos });
+        this.disposables.push(flagPoleGeom, flagGeom, flagTex, flagMat);
       } else {
         const pole = new THREE.Mesh(poleGeom, poleMat);
         pole.position.set(0, 1.05, -0.04);
         signGroup.add(pole);
+
+        // Add iconic Swiss Veloland cycling route badge below alternating km milestone signs
+        if (ms.kmRemaining % 2 === 1) {
+          const veloTex = createVelolandSignTexture('3', route.name.split('—')[0]?.trim() || 'PASS');
+          const veloGeom = new THREE.BoxGeometry(0.68, 0.42, 0.04);
+          const veloMat = new THREE.MeshStandardMaterial({ map: veloTex, roughness: 0.35 });
+          const veloMesh = new THREE.Mesh(veloGeom, veloMat);
+          veloMesh.position.set(0, 1.20, 0.01);
+          signGroup.add(veloMesh);
+          this.disposables.push(veloTex, veloGeom, veloMat);
+        }
       }
 
       this.group.add(signGroup);
@@ -1644,14 +1789,14 @@ export class RoadCorridor {
       armMatrices.push(dummy.matrix.clone());
 
       // Slim LED luminaire head tilted slightly toward tarmac
-      dummy.position.set(
-        px + inwardX * (armLen + 0.08),
-        baseY + poleH - 0.14,
-        pz + inwardZ * (armLen + 0.08),
-      );
+      const headX = px + inwardX * (armLen + 0.08);
+      const headY = baseY + poleH - 0.14;
+      const headZ = pz + inwardZ * (armLen + 0.08);
+      dummy.position.set(headX, headY, headZ);
       dummy.rotation.set(0, Math.atan2(f.x, f.z), 0);
       dummy.updateMatrix();
       headMatrices.push(dummy.matrix.clone());
+      this.streetLampAnchors.push(new THREE.Vector3(headX, headY - 0.35, headZ));
 
       if (poleMatrices.length >= 960) break;
     }
@@ -1663,11 +1808,12 @@ export class RoadCorridor {
     const headGeom = new THREE.BoxGeometry(0.24, 0.08, 0.44);
     const headMat = new THREE.MeshStandardMaterial({
       color: 0xd8dee6,
-      emissive: new THREE.Color(0xfff4d4),
-      emissiveIntensity: 0.15,
-      roughness: 0.35,
-      metalness: 0.55,
+      emissive: new THREE.Color(0xffdfa6),
+      emissiveIntensity: 0.12,
+      roughness: 0.32,
+      metalness: 0.50,
     });
+    this.streetLampHeadMat = headMat;
 
     const poleInst = new THREE.InstancedMesh(poleGeom, steelMat, poleMatrices.length);
     const armInst = new THREE.InstancedMesh(armGeom, steelMat, armMatrices.length);
@@ -1689,15 +1835,23 @@ export class RoadCorridor {
   }
 
   public clear(): void {
-    // Preserve our 3 reusable tunnel point lights while clearing route geometry
+    // Preserve our reusable tunnel & street-lamp point lights while clearing route geometry
     for (let i = this.group.children.length - 1; i >= 0; i--) {
       const child = this.group.children[i]!;
-      if (!this.tunnelPointLights.includes(child as THREE.PointLight)) {
+      if (
+        !this.tunnelPointLights.includes(child as THREE.PointLight) &&
+        !this.streetLampPointLights.includes(child as THREE.PointLight)
+      ) {
         this.group.remove(child);
       }
     }
     for (const pl of this.tunnelPointLights) pl.intensity = 0;
+    for (const sl of this.streetLampPointLights) sl.intensity = 0;
     this.tunnelLightAnchors.length = 0;
+    this.streetLampAnchors.length = 0;
+    this.streetLampHeadMat = null;
+    this.retroReflectorMats.length = 0;
+    this.summitFlagMeshes.length = 0;
 
     for (const d of this.disposables) safeDispose(d);
     this.disposables.length = 0;

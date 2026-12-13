@@ -28,6 +28,7 @@ import { CameraRig, type CameraMode } from './CameraRig.js';
 import { ComputeForestSystem } from './ComputeForestSystem.js';
 import { ComputeGrassSystem } from './ComputeGrassSystem.js';
 import { GroundClutterSystem } from './GroundClutterSystem.js';
+import { LivingWorldSystem, type GhostRideSample } from './LivingWorldSystem.js';
 import { NatureSystem } from './NatureSystem.js';
 import {
   GRAPHICS_QUALITY_PRESETS,
@@ -91,6 +92,7 @@ export class SceneManager {
   private readonly swissBuildings3d: SwissBuildings3DSystem;
   private readonly landcoverMask: SwissLandcoverMask;
   private readonly water: WaterSystem;
+  private readonly livingWorld: LivingWorldSystem;
   private readonly nature: NatureSystem;
   private readonly groundClutter: GroundClutterSystem;
   private readonly computeGrass: ComputeGrassSystem;
@@ -109,6 +111,9 @@ export class SceneManager {
   private paused = false;
   private virtualGearLabel = '50×17';
   private ergActive = false;
+  private wasInsideTunnel = false;
+  private tunnelExitExposureBoost = 1.0;
+  private ghostElapsedSec = 0;
 
   private rafId: number | null = null;
   private lastTimeMs = 0;
@@ -177,6 +182,7 @@ export class SceneManager {
     this.swissBuildings3d = new SwissBuildings3DSystem();
     this.landcoverMask = new SwissLandcoverMask();
     this.water = new WaterSystem();
+    this.livingWorld = new LivingWorldSystem();
     this.nature = new NatureSystem();
     this.groundClutter = new GroundClutterSystem();
     this.computeGrass = new ComputeGrassSystem();
@@ -191,6 +197,7 @@ export class SceneManager {
       this.buildings.group,
       this.swissBuildings3d.group,
       this.water.group,
+      this.livingWorld.group,
       this.nature.group,
       this.groundClutter.group,
       this.computeGrass.group,
@@ -223,6 +230,9 @@ export class SceneManager {
     safeCall(() => this.buildings.clear());
     safeCall(() => this.swissBuildings3d.clear());
     safeCall(() => this.water.clear());
+    safeCall(() => this.livingWorld.clear());
+    this.livingWorld.buildForRoute(route);
+    this.ghostElapsedSec = 0;
     safeCall(() => this.nature.clear());
     this.nature.buildForRoute(route, this.origin);
     this.groundClutter.setRoute(route);
@@ -310,6 +320,18 @@ export class SceneManager {
 
   public setErgActive(active: boolean): void {
     this.ergActive = active;
+  }
+
+  public setGhostRideSamples(samples: GhostRideSample[]): void {
+    this.livingWorld.setGhostSamples(samples);
+  }
+
+  public resetGhostClock(): void {
+    this.ghostElapsedSec = 0;
+  }
+
+  public triggerGearShiftAudio(direction: -1 | 1): void {
+    this.audio.triggerGearShift(direction);
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -573,7 +595,18 @@ export class SceneManager {
           ? 0
           : this.weather.precipitationMmH;
 
-      // Update screen-space raindrop lens droplets & low-angle golden-hour crepuscular sun shafts
+      // Update screen-space raindrop lens droplets, depth-masked god rays & tunnel exit eye adaptation
+      const daylight = cu.uCloudDaylight.value;
+      if (this.wasInsideTunnel && !isCovered && daylight > 0.22) {
+        this.tunnelExitExposureBoost = 1.48;
+      }
+      this.wasInsideTunnel = isCovered;
+      if (this.tunnelExitExposureBoost > 1.001) {
+        this.tunnelExitExposureBoost += (1.0 - this.tunnelExitExposureBoost) * Math.min(1, dtSec * 2.2);
+      } else {
+        this.tunnelExitExposureBoost = 1.0;
+      }
+
       const rainLensIntensity = rainOutside > 0.15 ? Math.min(1, rainOutside / 12) : 0;
       const sunDir = cu.uCloudSunDir.value;
       this.cameraRig.camera.updateMatrixWorld();
@@ -593,7 +626,7 @@ export class SceneManager {
         const lowSunFactor = Math.max(0, 1 - Math.abs(sunDir.y - 0.14) / 0.36);
         const clearFactor = Math.max(0.12, 1 - cu.uCloudCover.value * 0.82);
         const facingFactor = Math.max(0, (sunFacing - 0.22) / 0.78);
-        sunShaftStrength = 0.24 * lowSunFactor * clearFactor * facingFactor;
+        sunShaftStrength = 0.28 * lowSunFactor * clearFactor * facingFactor;
       }
       this.postProcessing.updateAtmosphereFx(
         elapsedSec,
@@ -601,6 +634,7 @@ export class SceneManager {
         sunScreenX,
         sunScreenY,
         sunShaftStrength,
+        this.tunnelExitExposureBoost,
       );
 
       this.road.updateWeatherAndLighting(
@@ -609,6 +643,8 @@ export class SceneManager {
         rainOutside,
         this.riderVec,
         isCovered,
+        daylight,
+        this.weather.windSpeedMs,
       );
       this.roadNetwork.updateWeather(elapsedSec, this.weather.wetness, rainOutside);
       this.buildings.updateLighting(this.weather.timeOfDayHours, this.weather.fogDensity);
@@ -619,6 +655,19 @@ export class SceneManager {
         this.weather.wetness,
       );
       this.water.update(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
+      if (!this.paused) {
+        this.ghostElapsedSec += dtSec;
+      }
+      this.livingWorld.update(
+        dtSec,
+        elapsedSec,
+        dist,
+        this.riderVec,
+        this.origin,
+        daylight,
+        this.ghostElapsedSec,
+        this.paused,
+      );
       this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       if (this.rendererBackend === 'WebGPU') {
         this.computeGrass.computeFrame(
@@ -643,6 +692,10 @@ export class SceneManager {
       this.audio.update({
         speedMs: this.paused ? 0 : tel.speedMs,
         headwindMs: tel.headwindMs,
+        cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
+        elevationM: st.elevationM,
+        nearestWaterDistM: this.water.getNearestWaterDistanceM(this.riderVec.x, this.riderVec.z),
+        daylight,
         surface: st.surface,
         structure: st.structure,
         wetness: isCovered ? 0 : this.weather.wetness,
@@ -708,6 +761,7 @@ export class SceneManager {
     this.swissBuildings3d.dispose();
     this.landcoverMask.clear();
     this.water.dispose();
+    this.livingWorld.dispose();
     this.nature.dispose();
     this.groundClutter.dispose();
     this.computeGrass.dispose();

@@ -30,7 +30,10 @@ import {
   vec3,
 } from 'three/tsl';
 import type { SurfaceType } from '@swiss-cycling/shared';
-import { applyAerialPerspectiveToMaterial } from './aerialPerspective.js';
+import {
+  applyAerialPerspectiveToMaterial,
+  SHARED_AERIAL_UNIFORMS,
+} from './aerialPerspective.js';
 import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
 
 export interface WetRoadUniforms {
@@ -236,11 +239,23 @@ function applyWetRoadTsl(
     .mul(puddleBias);
   const dampFactor = clamp(uniforms.uWetness.mul(0.85).add(puddleMask.mul(0.45)), 0.0, 1.0);
 
-  material.colorNode = baseCol.mul(creviceMult).mul(mix(float(1.0), float(0.48), dampFactor));
+  // Live sky-color Fresnel mirror reflection in wet rain puddles!
+  const toRoadCam = cameraPosition.sub(positionWorld);
+  const roadCamD = length(toRoadCam);
+  const roadViewDir = toRoadCam.div(max(roadCamD, float(0.0001)));
+  const pNdv = clamp(roadViewDir.y, 0.0, 1.0);
+  const pInv = float(1.0).sub(pNdv);
+  const pFresnel = clamp(float(0.08).add(pInv.mul(pInv).mul(pInv).mul(0.85)), 0.0, 0.92);
+  const puddleSky = mix(
+    SHARED_AERIAL_UNIFORMS.uAtmoZenithColor.mul(0.65),
+    SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor.mul(0.95),
+    clamp(pInv.mul(1.2), 0.0, 1.0),
+  );
+  const dampRoadCol = baseCol.mul(creviceMult).mul(mix(float(1.0), float(0.46), dampFactor));
+  material.colorNode = mix(dampRoadCol, puddleSky, puddleMask.mul(pFresnel).mul(0.58));
 
   // Roughness: close-up dry tarmac aggregate glint + wet film + mirror puddles + raindrop ripples
   const baseR = roughnessTex ? texture(roughnessTex, texUv).r.mul(baseRoughness) : float(baseRoughness);
-  const roadCamD = length(cameraPosition.sub(positionWorld));
   const glintFade = float(1.0).sub(smoothstep(6.0, 22.0, roadCamD));
   const glint = smoothstep(0.955, 1.0, roadHashTsl(floor(positionWorld.xz.mul(22.0))))
     .mul(float(1.0).sub(uniforms.uWetness))
@@ -487,12 +502,19 @@ function buildCobblestonePbr(
       rough[idx] = isMortar ? 0.96 : 0.58 + stoneSeed * 0.22;
 
       if (isMortar) {
-        const mShade = 42 + hash2(x, y) * 14;
-        d[idx * 4] = mShade + 4;
-        d[idx * 4 + 1] = mShade + 2;
-        d[idx * 4 + 2] = mShade;
+        // Subtle alpine moss growing in outer-edge cobblestone seams!
+        const edgeMoss = (uNorm < 0.16 || uNorm > 0.84) ? valueNoise2D(uNorm * 28, (y / size) * 28) * 0.65 : 0;
+        const mShade = 40 + hash2(x, y) * 14;
+        d[idx * 4] = Math.round(mShade + 4 - edgeMoss * 14);
+        d[idx * 4 + 1] = Math.round(mShade + 2 + edgeMoss * 26);
+        d[idx * 4 + 2] = Math.round(mShade - edgeMoss * 18);
       } else {
-        const base = 104 + stoneSeed * 56 + (crown - 0.5) * 18 + microGrain * 50;
+        // Slightly darker polished wheel tracks on historic Via Tremola stones
+        const wheelTrack = Math.max(
+          Math.exp(-Math.pow((uNorm - 0.30) / 0.12, 2)),
+          Math.exp(-Math.pow((uNorm - 0.70) / 0.12, 2)),
+        );
+        const base = 104 + stoneSeed * 56 + (crown - 0.5) * 18 + microGrain * 50 - wheelTrack * 10;
         const warm = (stoneSeed - 0.4) * 14;
         d[idx * 4] = Math.max(40, Math.min(220, base + warm));
         d[idx * 4 + 1] = Math.max(40, Math.min(220, base + warm * 0.4));
@@ -909,6 +931,81 @@ export function createKmMilestoneSignTexture(
   ctx.font = '800 40px system-ui, sans-serif';
   ctx.fillText(`Ø ${gradePct.toFixed(1)}%`, 128, 152);
 
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Generates an iconic Swiss red-and-white "Veloland Schweiz" national cycling route sign.
+ */
+export function createVelolandSignTexture(
+  routeNumber: string,
+  destination: string,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+
+  // Authentic Swiss burgundy-red Veloland cycling signpost
+  ctx.fillStyle = '#a61c2e';
+  ctx.fillRect(0, 0, 256, 160);
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, 240, 144);
+
+  // Top-left white bike icon proxy (two wheels + diamond frame)
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(46, 56, 14, 0, Math.PI * 2);
+  ctx.arc(92, 56, 14, 0, Math.PI * 2);
+  ctx.moveTo(46, 56);
+  ctx.lineTo(68, 36);
+  ctx.lineTo(92, 56);
+  ctx.moveTo(68, 36);
+  ctx.lineTo(74, 56);
+  ctx.lineTo(46, 56);
+  ctx.stroke();
+
+  // Official turquoise-blue national route number square (SchweizMobil Veloland!)
+  ctx.fillStyle = '#0284c7';
+  ctx.fillRect(178, 24, 52, 52);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(178, 24, 52, 52);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 34px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(routeNumber, 204, 62);
+
+  // Destination text
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 24px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(destination.slice(0, 14).toUpperCase(), 24, 126);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * Generates a crisp square Swiss National Flag CanvasTexture (for pass summit flagpoles).
+ */
+export function createSwissFlagTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(104, 44, 48, 168);
+  ctx.fillRect(44, 104, 168, 48);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;

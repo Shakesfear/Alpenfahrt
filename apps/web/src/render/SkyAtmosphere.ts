@@ -291,6 +291,8 @@ export class SkyAtmosphere {
   public readonly valleySunLight: THREE.DirectionalLight;
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly headlight: THREE.SpotLight;
+  private readonly headlightBeamMesh: THREE.Mesh;
+  private readonly headlightBeamOpacityU = uniform(0.0);
   public readonly skyMesh: THREE.Mesh;
   public readonly precipMesh: THREE.InstancedMesh;
 
@@ -398,10 +400,33 @@ export class SkyAtmosphere {
     this.hemiLight = new THREE.HemisphereLight(0xaad6ff, 0x4b5c34, 0.65);
     scene.add(this.hemiLight);
 
-    // 4. Bike Headlight for tunnels & alpine night rides
+    // 4. Bike Headlight + Volumetric Atmospheric Light Cone for tunnels, fog, rain & alpine night rides
     this.headlight = new THREE.SpotLight(0xfff6e5, 0, 85, Math.PI / 4.2, 0.45, 1.3);
     scene.add(this.headlight);
     scene.add(this.headlight.target);
+
+    const beamLen = 19.0;
+    const beamGeom = new THREE.ConeGeometry(3.4, beamLen, 20, 1, true);
+    // Shift cone apex to origin and orient cone along +Z (for lookAt alignment)
+    beamGeom.translate(0, -beamLen * 0.5, 0);
+    beamGeom.rotateX(-Math.PI / 2);
+    const beamMat = new MeshBasicNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      fog: false,
+    });
+    // Smooth longitudinal falloff (bright near bike -> soft fade at 19m) + soft edge fade
+    const longFade = smoothstep(0.02, 0.16, float(1.0).sub(uv().y)).mul(
+      float(1.0).sub(smoothstep(0.18, 1.0, float(1.0).sub(uv().y))),
+    );
+    beamMat.colorNode = vec3(1.0, 0.95, 0.82);
+    beamMat.opacityNode = longFade.mul(this.headlightBeamOpacityU);
+    this.headlightBeamMesh = new THREE.Mesh(beamGeom, beamMat);
+    this.headlightBeamMesh.visible = false;
+    this.headlightBeamMesh.frustumCulled = false;
+    scene.add(this.headlightBeamMesh);
 
     // 5. Cross-platform WebGPU Instanced Rain Streaks & Snowflakes (never limited to 1px WebGPU points!)
     this.precipPositions = new Float32Array(PRECIP_COUNT * 3);
@@ -603,7 +628,7 @@ export class SkyAtmosphere {
     this.hemiLight.intensity = inTunnel ? 0.18 : 0.18 + daylight * (0.56 - overcast * 0.14);
     this.hemiLight.color.copy(this.horizonColorScratch);
 
-    // Bike headlight
+    // Bike headlight + volumetric atmospheric beam cone (visible in night, fog, rain, or tunnels)
     const needHeadlight = inTunnel || daylight < 0.35;
     this.headlight.intensity = needHeadlight ? (inTunnel ? 48 : (1 - daylight) * 58) : 0;
     this.headlight.position.set(riderLocalPos.x, riderLocalPos.y + 1.05, riderLocalPos.z);
@@ -612,6 +637,21 @@ export class SkyAtmosphere {
       .addScaledVector(riderForward, 28)
       .add(this.headlightOffset);
     this.headlight.target.updateMatrixWorld();
+
+    const beamStrength = needHeadlight
+      ? Math.min(
+          0.11,
+          (inTunnel ? 0.055 : (1 - daylight) * 0.048) +
+            weather.fogDensity * 0.05 +
+            Math.min(0.035, weather.precipitationMmH * 0.004),
+        )
+      : 0;
+    this.headlightBeamMesh.visible = beamStrength > 0.008;
+    if (this.headlightBeamMesh.visible) {
+      this.headlightBeamOpacityU.value = beamStrength;
+      this.headlightBeamMesh.position.copy(this.headlight.position).addScaledVector(riderForward, 0.65);
+      this.headlightBeamMesh.lookAt(this.headlight.target.position);
+    }
 
     // Update Global WebGPU/TSL Physical Rayleigh + Mie Aerial Perspective & Valley Hochnebel uniforms
     const aerial = computeAerialPerspectiveParams(daylight, overcast, weather.fogDensity);
@@ -681,5 +721,7 @@ export class SkyAtmosphere {
     this.pmremGenerator.dispose();
     this.precipMesh.geometry.dispose();
     this.precipMaterial.dispose();
+    this.headlightBeamMesh.geometry.dispose();
+    (this.headlightBeamMesh.material as THREE.Material).dispose();
   }
 }

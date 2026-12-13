@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MeshStandardNodeMaterial } from 'three/webgpu';
 import {
   abs,
+  attribute,
   cameraPosition,
   clamp,
   dot,
@@ -82,6 +83,21 @@ export class WaterSystem {
     this.uniforms.uWindDir.value.set(-Math.sin(rad), Math.cos(rad));
   }
 
+  /** Returns approximate horizontal distance (m) from a world position to the nearest Swiss lake/river. */
+  public getNearestWaterDistanceM(localX: number, localZ: number): number {
+    if (this.records.length === 0) return Infinity;
+    const gx = this.group.position.x;
+    const gz = this.group.position.z;
+    let bestSq = Infinity;
+    for (const rec of this.records) {
+      const dx = rec.centroidX + gx - localX;
+      const dz = rec.centroidZ + gz - localZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestSq) bestSq = dSq;
+    }
+    return Math.sqrt(bestSq);
+  }
+
   public buildFromPolygons(
     polygons: readonly WaterPolygonLV95[],
     route: RoutePackage,
@@ -101,6 +117,7 @@ export class WaterSystem {
     }
 
     const positions: number[] = [];
+    const shoreSlope: number[] = [];
     const indices: number[] = [];
     let vertexCursor = 0;
     const localScratch = { x: 0, y: 0, z: 0 };
@@ -152,6 +169,8 @@ export class WaterSystem {
       for (let v = 0; v < vertCount; v++) {
         const [lx, ly, lz] = polyLocalPts[v]!;
         positions.push(lx, ly, lz);
+        // Perimeter vertices lie on the water shoreline (x=1.0); river slope flag (y) updated on snapToTerrain
+        shoreSlope.push(1.0, 0.0);
         vertsXZ[v * 2] = lx;
         vertsXZ[v * 2 + 1] = lz;
         sumX += lx;
@@ -194,6 +213,7 @@ export class WaterSystem {
 
       if (triCandidates.length === 0) {
         positions.length -= vertCount * 3;
+        shoreSlope.length -= vertCount * 2;
         continue;
       }
 
@@ -224,6 +244,7 @@ export class WaterSystem {
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('aShoreSlope', new THREE.Float32BufferAttribute(shoreSlope, 2));
     geom.setIndex(indices);
     geom.computeVertexNormals();
     geom.computeBoundingSphere();
@@ -253,11 +274,13 @@ export class WaterSystem {
     this.lastSnappedTerrainRevision = rev;
 
     const posAttr = this.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const shoreAttr = this.mesh.geometry.getAttribute('aShoreSlope') as THREE.BufferAttribute | undefined;
     const gx = this.group.position.x;
     const gy = this.group.position.y;
     const gz = this.group.position.z;
 
     let anyUpdated = false;
+    let shoreUpdated = false;
     const interiorHeights: number[] = [];
 
     for (const rec of this.records) {
@@ -287,7 +310,13 @@ export class WaterSystem {
           anyUpdated = true;
         }
       } else {
-        // Sloped alpine river: follow local valley floor while avoiding bank spikes
+        // Sloped alpine river: follow local valley floor & flag turbulent whitewater shader!
+        if (shoreAttr) {
+          for (let v = 0; v < rec.vertCount; v++) {
+            shoreAttr.setY(rec.startVert + v, 1.0);
+          }
+          shoreUpdated = true;
+        }
         for (let v = 0; v < rec.vertCount; v++) {
           const vx = rec.vertsXZ[v * 2]!;
           const vz = rec.vertsXZ[v * 2 + 1]!;
@@ -318,6 +347,9 @@ export class WaterSystem {
       posAttr.needsUpdate = true;
       this.mesh.geometry.computeVertexNormals();
       this.mesh.geometry.computeBoundingSphere();
+    }
+    if (shoreUpdated && shoreAttr) {
+      shoreAttr.needsUpdate = true;
     }
   }
 
@@ -398,22 +430,33 @@ export class WaterSystem {
       SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor.mul(0.92),
       clamp(invNdv.mul(1.15), 0.0, 1.0),
     );
-    // Subtle sunlit whitewater crest flecks on choppy windy rivers/lakes
+    // Shoreline lap foam & rushing sloped mountain-river whitewater foam!
+    const aShoreSlope = attribute('aShoreSlope', 'vec2');
+    const isSlopedRiver = aShoreSlope.y;
     const crestFoam = smoothstep(0.52, 0.85, ripA.add(ripB).mul(0.55).add(0.5))
       .mul(smoothstep(3.5, 11.0, uWindSpeed))
       .mul(rippleDistFade)
       .mul(0.42);
+    const riverWhitewater = smoothstep(0.42, 0.78, ripA.mul(0.6).add(ripB.mul(0.6)).add(0.52))
+      .mul(isSlopedRiver)
+      .mul(rippleDistFade)
+      .mul(0.68);
+    const shoreLap = smoothstep(0.72, 0.96, sin(positionWorld.x.mul(0.85).add(positionWorld.z.mul(0.75)).sub(uTime.mul(2.1))).mul(0.5).add(0.5))
+      .mul(aShoreSlope.x)
+      .mul(rippleDistFade)
+      .mul(0.18);
+    const totalFoam = clamp(crestFoam.add(riverWhitewater).add(shoreLap), 0.0, 0.82);
     const reflectedWater = mix(waterBody, skyReflect, clamp(fresnel.mul(0.88), 0.0, 0.88));
-    mat.colorNode = mix(reflectedWater, vec3(0.88, 0.94, 0.98), crestFoam);
+    mat.colorNode = mix(reflectedWater, vec3(0.90, 0.95, 0.99), totalFoam);
 
-    // 3. Mirror-smooth calm lakes -> wind-roughened choppy rivers
+    // 3. Mirror-smooth calm lakes -> wind-roughened choppy rivers & foamy rapids
     const ripR = wWaveTsl(positionWorld.xz.mul(1.35).add(uWindDir.mul(uTime.mul(0.60))), uTime.mul(1.2)).mul(
       rippleDistFade,
     );
     mat.roughnessNode = clamp(
-      float(0.045).add(abs(ripR).mul(0.12)).add(uWindSpeed.mul(0.006)).add(crestFoam.mul(0.55)),
+      float(0.045).add(abs(ripR).mul(0.12)).add(uWindSpeed.mul(0.006)).add(totalFoam.mul(0.62)),
       0.03,
-      0.42,
+      0.65,
     );
 
     // 4. Sparkling alpine sun glitter path across dual-layer ripples

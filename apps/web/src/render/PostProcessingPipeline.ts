@@ -149,11 +149,12 @@ export class PostProcessingPipeline {
   private scenePass: ReturnType<typeof pass> | null = null;
   private quality: GraphicsQuality = 'high';
 
-  // Uniform-driven weather & sun-shaft post-FX (updated per-frame with zero pipeline rebuilds!)
+  // Uniform-driven weather, depth-occluded god rays & tunnel eye-adaptation FX (zero pipeline rebuilds!)
   private readonly uFxTime = uniform(0.0);
   private readonly uRainLensIntensity = uniform(0.0);
   private readonly uSunScreenPos = uniform(new THREE.Vector2(0.5, 0.25));
   private readonly uSunShaftStrength = uniform(0.0);
+  private readonly uExposureBoost = uniform(1.0);
 
   constructor(
     renderer: WebGPURenderer,
@@ -188,11 +189,13 @@ export class PostProcessingPipeline {
     sunScreenX: number,
     sunScreenY: number,
     sunShaftStrength: number,
+    exposureBoost = 1.0,
   ): void {
     this.uFxTime.value = elapsedSec;
     this.uRainLensIntensity.value = Math.max(0, Math.min(1, rainLensIntensity));
     this.uSunScreenPos.value.set(sunScreenX, sunScreenY);
     this.uSunShaftStrength.value = Math.max(0, Math.min(0.45, sunShaftStrength));
+    this.uExposureBoost.value = Math.max(0.75, Math.min(1.65, exposureBoost));
   }
 
   public render(): void {
@@ -311,18 +314,42 @@ export class PostProcessingPipeline {
       colorRgb = vec3(colorRgb.add(bloomPass.rgb));
     }
 
-    // 2b. Subtle Crepuscular Sun Shafts (Golden Hour / Alpine Morning low-angle sun bloom)
+    // 2b. Depth-Occluded Volumetric Crepuscular Sun Shafts (6-tap radial sky visibility march!)
+    const godRayDepth = scenePass.getTextureNode('depth');
     const toSun = screenUV.sub(this.uSunScreenPos);
     const aspectDelta = vec2(toSun.x.mul(1.65), toSun.y);
     const sunDist = length(aspectDelta);
     const rayDir = aspectDelta.div(max(sunDist, float(0.025)));
-    const shaftFalloff = clamp(float(1.0).sub(sunDist.mul(1.1)), 0.0, 1.0);
+    const shaftFalloff = clamp(float(1.0).sub(sunDist.mul(1.08)), 0.0, 1.0);
     const shaftFalloff3 = shaftFalloff.mul(shaftFalloff).mul(shaftFalloff);
+
+    // Sample depth along 6 points toward the sun to occlude rays cleanly behind Alpine peaks & chalets
+    const stepVec = this.uSunScreenPos.sub(screenUV).mul(0.14);
+    const uv1 = clamp(screenUV.add(stepVec.mul(1.0)), vec2(0.01, 0.01), vec2(0.99, 0.99));
+    const uv2 = clamp(screenUV.add(stepVec.mul(2.0)), vec2(0.01, 0.01), vec2(0.99, 0.99));
+    const uv3 = clamp(screenUV.add(stepVec.mul(3.0)), vec2(0.01, 0.01), vec2(0.99, 0.99));
+    const uv4 = clamp(screenUV.add(stepVec.mul(4.0)), vec2(0.01, 0.01), vec2(0.99, 0.99));
+    const uv5 = clamp(screenUV.add(stepVec.mul(5.0)), vec2(0.01, 0.01), vec2(0.99, 0.99));
+    const uv6 = clamp(screenUV.add(stepVec.mul(6.0)), vec2(0.01, 0.01), vec2(0.99, 0.99));
+    const skyVis = step(0.995, godRayDepth.sample(uv1).r)
+      .add(step(0.995, godRayDepth.sample(uv2).r))
+      .add(step(0.995, godRayDepth.sample(uv3).r))
+      .add(step(0.995, godRayDepth.sample(uv4).r))
+      .add(step(0.995, godRayDepth.sample(uv5).r))
+      .add(step(0.995, godRayDepth.sample(uv6).r))
+      .div(6.0);
+
     const rayBandA = sin(rayDir.x.mul(9.5).add(rayDir.y.mul(7.2))).mul(0.5).add(0.5);
     const rayBandB = sin(rayDir.x.mul(15.0).sub(rayDir.y.mul(11.4))).mul(0.5).add(0.5);
-    const rayPattern = float(0.58).add(rayBandA.mul(0.24)).add(rayBandB.mul(0.18));
-    const sunShaftGlow = shaftFalloff3.mul(rayPattern).mul(this.uSunShaftStrength);
+    const rayPattern = float(0.45).add(rayBandA.mul(0.30)).add(rayBandB.mul(0.25));
+    const sunShaftGlow = shaftFalloff3
+      .mul(rayPattern)
+      .mul(float(0.18).add(skyVis.mul(0.82)))
+      .mul(this.uSunShaftStrength);
     colorRgb = vec3(colorRgb.add(vec3(1.0, 0.80, 0.48).mul(sunShaftGlow)));
+
+    // 2c. Tunnel Exit Eye Exposure Adaptation (brief bright glare bloom when exiting dark tunnels!)
+    colorRgb = vec3(colorRgb.mul(this.uExposureBoost));
 
     // 2c. Subtle Screen-Space Raindrop Lens Droplets (active only when raining outside tunnels)
     const dropUv1 = vec2(

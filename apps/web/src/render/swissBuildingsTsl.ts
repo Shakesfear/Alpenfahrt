@@ -36,6 +36,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
+import { SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
 import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
 
 export interface SwissBuildingsTslUniforms {
@@ -214,11 +215,14 @@ export function createSwissBuildings3DMaterial(
         outNormPerturb.assign(vec2(plasterN0.sub(plasterNx), plasterN0.sub(plasterNy)).mul(1.8));
       });
 
-      // Ground-base plinth trim & natural eave overhang contact AO
-      const basePlinth = float(1.0).sub(smoothstep(0.42, 0.52, vAboveGround));
-      wallCol.assign(mix(wallCol, vec3(0.56, 0.55, 0.52).add(plasterGrain.mul(0.5)), basePlinth.mul(0.78)));
-      const eaveAo = mix(float(0.66), float(1.0), smoothstep(0.0, 0.68, distToRoof));
-      const groundAo = mix(float(0.84), float(1.0), smoothstep(0.0, 0.72, vAboveGround));
+      // Ground-base plinth trim, subtle rain-splash weathering & natural eave overhang contact AO
+      const basePlinth = float(1.0).sub(smoothstep(0.45, 0.58, vAboveGround));
+      const splashNoise = bNoiseTsl(vec2(wallU.mul(1.8), wallV.mul(3.2)));
+      const splashZone = float(1.0).sub(smoothstep(0.0, 0.92, vAboveGround)).mul(float(0.65).add(splashNoise.mul(0.35)));
+      wallCol.assign(mix(wallCol, vec3(0.50, 0.49, 0.46).add(plasterGrain.mul(0.5)), basePlinth.mul(0.84)));
+      wallCol.mulAssign(float(1.0).sub(splashZone.mul(0.16)));
+      const eaveAo = mix(float(0.56), float(1.0), smoothstep(0.0, 0.78, distToRoof));
+      const groundAo = mix(float(0.76), float(1.0), smoothstep(0.0, 0.85, vAboveGround));
       wallCol.mulAssign(eaveAo.mul(groundAo));
 
       // Centered integer Swiss window bays with clean 0.55m corner margins & 0.62m roofline clearance
@@ -350,7 +354,17 @@ export function createSwissBuildings3DMaterial(
 
             const fGlass = clamp(float(1.0).sub(max(dot(vWorld.negate(), faceN), float(0.0))), 0.0, 1.0);
             const fresnelG = fGlass.mul(fGlass).mul(fGlass);
-            glassCol.assign(mix(interior.mul(0.62), vec3(0.18, 0.28, 0.38), float(0.22).add(fresnelG.mul(0.52))));
+            const liveSkyGlass = mix(
+              SHARED_AERIAL_UNIFORMS.uAtmoZenithColor.mul(0.75),
+              SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor.mul(0.95),
+              clamp(float(0.35).add(fresnelG.mul(0.65)), 0.0, 1.0),
+            );
+            const reflWeight = clamp(
+              float(0.20).add(fresnelG.mul(0.62)).mul(float(0.25).add(SHARED_AERIAL_UNIFORMS.uAtmoDaylight.mul(0.75))),
+              0.08,
+              0.84,
+            );
+            glassCol.assign(mix(interior.mul(0.58), liveSkyGlass, reflWeight));
 
             outLitCol.assign(
               mix(vec3(1.0, 0.74, 0.38), vec3(1.0, 0.88, 0.65), step(0.90, hitP.y)).mul(
@@ -401,7 +415,7 @@ export function createSwissBuildings3DMaterial(
   );
   mat.metalnessNode = mix(float(0.04), float(0.38), winMask);
 
-  // Subtle architectural normal relief from face normal + distance fade
+  // Architectural surface normal relief (roof tile ridges, chalet clapboard grooves, stucco grain)
   const dpdxN = dFdx(positionWorld);
   const dpdyN = dFdy(positionWorld);
   const fCrossN = cross(dpdxN, dpdyN);
@@ -411,14 +425,40 @@ export function createSwissBuildings3DMaterial(
     fCrossN.div(max(fLenN, float(0.000001))),
     normalize(normalWorld.add(vec3(0.0, 0.00001, 0.0))),
   );
-  mat.normalNode = transformNormalToView(fNorm);
+  const camDistN = length(positionWorld.sub(cameraPosition));
+  const bumpFade = float(1.0).sub(smoothstep(18.0, 78.0, camDistN)).mul(float(1.0).sub(winMask));
+  const refAxisN = select(abs(fNorm.y).lessThan(0.95), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
+  const tanU = normalize(cross(refAxisN, fNorm).add(vec3(0.00001, 0.0, 0.0)));
+  const bitanV = normalize(cross(fNorm, tanU).add(vec3(0.0, 0.00001, 0.0)));
+  const isRoofN = step(0.30, abs(fNorm.y));
+  const roofWaveU = cos(fract(positionWorld.x.mul(2.3)).mul(6.28318)).mul(0.22);
+  const roofWaveV = float(0.5).sub(fract(positionWorld.z.mul(2.3))).mul(0.28);
+  const wallCoordU = select(abs(fNorm.x).greaterThan(abs(fNorm.z)), positionWorld.z, positionWorld.x);
+  const wallN0 = bNoiseTsl(vec2(wallCoordU, positionWorld.y).mul(4.2));
+  const wallNx = bNoiseTsl(vec2(wallCoordU.add(0.05), positionWorld.y).mul(4.2));
+  const wallNy = bNoiseTsl(vec2(wallCoordU, positionWorld.y.add(0.05)).mul(4.2));
+  const wallGrooveY = float(0.5).sub(fract(positionWorld.y.mul(4.4))).mul(0.14);
+  const bumpU = select(isRoofN.greaterThan(0.5), roofWaveU, wallN0.sub(wallNx).mul(0.95));
+  const bumpV = select(isRoofN.greaterThan(0.5), roofWaveV, wallN0.sub(wallNy).mul(0.95).add(wallGrooveY));
+  const perturbedNorm = normalize(
+    fNorm.add(tanU.mul(bumpU.mul(bumpFade).mul(0.32))).add(bitanV.mul(bumpV.mul(bumpFade).mul(0.32))),
+  );
+  mat.normalNode = transformNormalToView(perturbedNorm);
 
-  // Warm dusk/night Swiss chalet window glow (deterministic per window bay!)
+  // Warm multi-temperature dusk/night Swiss chalet window glow (deterministic per window bay!)
   const bIdGlow = floor(aBldgId.add(0.5));
   const bayCell = vec2(floor(aWallBounds.x.div(2.55)), floor(aWallBounds.z.div(3.0)));
-  const glowRand = bHash21Tsl(bayCell.mul(7.3).add(vec2(mod(bIdGlow, 257.0), floor(bIdGlow.div(257.0)).add(1.0))));
-  const litWindow = step(0.42, glowRand).mul(winMask);
-  mat.emissiveNode = vec3(1.0, 0.78, 0.44).mul(litWindow).mul(uniforms.uWindowGlow);
+  const bPair = vec2(mod(bIdGlow, 257.0), floor(bIdGlow.div(257.0)).add(1.0));
+  const glowRand = bHash21Tsl(bayCell.mul(7.3).add(bPair));
+  const tempRand = bHash21Tsl(bayCell.mul(13.1).add(bPair.mul(2.3)));
+  const litWindow = step(0.38, glowRand).mul(winMask);
+  const lampColor = mix(
+    vec3(1.0, 0.68, 0.30), // cozy 2600K chalet tungsten
+    vec3(1.0, 0.88, 0.64), // warm 3400K Swiss living room LED
+    tempRand,
+  );
+  const roomIntensity = float(0.55).add(glowRand.mul(0.65));
+  mat.emissiveNode = lampColor.mul(litWindow).mul(roomIntensity).mul(uniforms.uWindowGlow);
 
   return mat;
 }

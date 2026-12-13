@@ -3,6 +3,10 @@ import type { StructureType, SurfaceType } from '@swiss-cycling/shared';
 export interface AudioFrameInput {
   speedMs: number;
   headwindMs: number;
+  cadenceRpm: number;
+  elevationM: number;
+  nearestWaterDistM: number;
+  daylight: number;
   surface: SurfaceType;
   structure: StructureType;
   wetness: number;
@@ -25,8 +29,12 @@ export class AudioEngine {
   private tireGain: GainNode | null = null;
   private wetSprayGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
+  private streamGain: GainNode | null = null;
+  private freehubOsc: OscillatorNode | null = null;
+  private freehubGain: GainNode | null = null;
 
   private enabled = false;
+  private nextCowbellTime = 0;
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -122,6 +130,77 @@ export class AudioEngine {
     this.rainGain = ctx.createGain();
     this.rainGain.gain.value = 0;
     rainSrc.connect(rainFilter).connect(this.rainGain).connect(this.masterGain);
+
+    // 5. Spatial rushing Swiss glacial river / alpine stream ambience
+    const streamSrc = makeLoopSource();
+    const streamFilter = ctx.createBiquadFilter();
+    streamFilter.type = 'bandpass';
+    streamFilter.frequency.value = 680;
+    streamFilter.Q.value = 0.7;
+    this.streamGain = ctx.createGain();
+    this.streamGain.gain.value = 0;
+    streamSrc.connect(streamFilter).connect(this.streamGain).connect(this.masterGain);
+
+    // 6. Authentic Swiss DT Swiss star-ratchet freehub buzz when coasting (cadence = 0)
+    const hubOsc = ctx.createOscillator();
+    hubOsc.type = 'sawtooth';
+    hubOsc.frequency.value = 48;
+    const hubFilter = ctx.createBiquadFilter();
+    hubFilter.type = 'bandpass';
+    hubFilter.frequency.value = 2650;
+    hubFilter.Q.value = 3.2;
+    this.freehubGain = ctx.createGain();
+    this.freehubGain.gain.value = 0;
+    hubOsc.connect(hubFilter).connect(this.freehubGain).connect(this.masterGain);
+    hubOsc.start();
+    this.freehubOsc = hubOsc;
+    this.nextCowbellTime = ctx.currentTime + 4.5;
+  }
+
+  /** Plays a crisp metallic derailleur / cassette mechanical shift click. */
+  public triggerGearShift(direction: -1 | 1): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    const baseFreq = direction > 0 ? 1550 : 1220;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.042);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.048);
+
+    osc.connect(gain).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
+
+  /** Synthesizes a gentle distant Swiss alpine cowbell (Kuhglocke) chime across rural pastures. */
+  private playDistantCowbell(now: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const fundamental = 390 + Math.random() * 140;
+    const partials = [1.0, 1.86, 2.74];
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1450;
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0005, now);
+    env.gain.linearRampToValueAtTime(0.036, now + 0.015);
+    env.gain.exponentialRampToValueAtTime(0.0004, now + 0.85);
+    lp.connect(env).connect(this.masterGain);
+
+    for (let i = 0; i < partials.length; i++) {
+      const osc = this.ctx.createOscillator();
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(fundamental * partials[i]!, now);
+      const pGain = this.ctx.createGain();
+      pGain.gain.value = i === 0 ? 0.6 : i === 1 ? 0.28 : 0.12;
+      osc.connect(pGain).connect(lp);
+      osc.start(now);
+      osc.stop(now + 0.9);
+    }
   }
 
   public update(input: AudioFrameInput): void {
@@ -169,6 +248,38 @@ export class AudioEngine {
         ? 0
         : Math.min(0.28, input.rainMmH * 0.025);
     this.rainGain.gain.setTargetAtTime(rainTarget, now, 0.18);
+
+    // Spatial rushing Swiss glacial river / alpine stream proximity audio
+    if (this.streamGain) {
+      const waterProx =
+        inTunnel || !Number.isFinite(input.nearestWaterDistM)
+          ? 0
+          : Math.max(0, 1 - input.nearestWaterDistM / 185);
+      this.streamGain.gain.setTargetAtTime(waterProx * waterProx * 0.22, now, 0.25);
+    }
+
+    // Authentic freehub ratchet buzz when coasting at speed (cadence == 0)
+    if (this.freehubOsc && this.freehubGain) {
+      const coasting = input.cadenceRpm < 5 && input.speedMs > 2.2;
+      const clickHz = Math.max(24, Math.min(115, input.speedMs * 6.8));
+      this.freehubOsc.frequency.setTargetAtTime(clickHz, now, 0.06);
+      this.freehubGain.gain.setTargetAtTime(coasting ? 0.048 * Math.min(1, input.speedMs / 10) : 0, now, 0.05);
+    }
+
+    // Gentle distant Swiss cowbells across daytime alpine pastures (680..2050m, outside tunnels)
+    if (
+      !inTunnel &&
+      input.daylight > 0.35 &&
+      input.elevationM >= 680 &&
+      input.elevationM <= 2050 &&
+      now >= this.nextCowbellTime
+    ) {
+      this.playDistantCowbell(now);
+      if (Math.random() > 0.45) {
+        this.playDistantCowbell(now + 0.48 + Math.random() * 0.32);
+      }
+      this.nextCowbellTime = now + 8.5 + Math.random() * 11.0;
+    }
   }
 
   public dispose(): void {

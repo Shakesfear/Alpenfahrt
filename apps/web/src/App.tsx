@@ -326,6 +326,30 @@ export const App: React.FC = () => {
     sceneRef.current?.setVirtualGearLabel(gear.label);
   }, [virtualGearIdx]);
 
+  // Load most recent saved ride on the active route as a live translucent Ghost Pacer!
+  useEffect(() => {
+    if (!activeRoute) return;
+    const match = savedRides.find((r) => r.routeId === activeRoute.id && r.sampleCount >= 2);
+    if (!match) {
+      sceneRef.current?.setGhostRideSamples([]);
+      return;
+    }
+    let cancelled = false;
+    void fetch(`/api/rides/${encodeURIComponent(match.id)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ride?: { samples?: Array<{ elapsedSec: number; distanceM: number }> } } | null) => {
+        if (cancelled) return;
+        const samples = data?.ride?.samples ?? [];
+        sceneRef.current?.setGhostRideSamples(samples);
+      })
+      .catch(() => {
+        // Ignore ghost load failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoute, savedRides]);
+
   useEffect(() => {
     bleManager.setErgMode(ergMode, ergTargetW);
     sceneRef.current?.setErgActive(ergMode);
@@ -444,6 +468,7 @@ export const App: React.FC = () => {
     if (!activeRoute) return;
     setFinishedSummary(null);
     if (paused) setPaused(false);
+    sceneRef.current?.resetGhostClock();
     recordingStartMsRef.current = Date.now();
     recordingRouteRef.current = { id: activeRoute.id, name: activeRoute.name };
     recordedSamplesRef.current = [];
@@ -565,8 +590,10 @@ export const App: React.FC = () => {
         setPaused(!useRideStore.getState().paused);
       } else if (e.key === '[') {
         shiftVirtualGear(-1);
+        sceneRef.current?.triggerGearShiftAudio(-1);
       } else if (e.key === ']') {
         shiftVirtualGear(1);
+        sceneRef.current?.triggerGearShiftAudio(1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1161,7 +1188,10 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="gear-btn"
-                onClick={() => shiftVirtualGear(-1)}
+                onClick={() => {
+                  shiftVirtualGear(-1);
+                  sceneRef.current?.triggerGearShiftAudio(-1);
+                }}
                 disabled={virtualGearIdx <= 0}
                 title="Easier gear ([)"
               >
@@ -1173,7 +1203,10 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="gear-btn"
-                onClick={() => shiftVirtualGear(1)}
+                onClick={() => {
+                  shiftVirtualGear(1);
+                  sceneRef.current?.triggerGearShiftAudio(1);
+                }}
                 disabled={virtualGearIdx >= VIRTUAL_GEAR_RATIOS.length - 1}
                 title="Harder gear (])"
               >
