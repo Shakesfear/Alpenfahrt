@@ -114,20 +114,25 @@ function createSculptedLimbGeometry(
 
 function createAeroWheelGroup(
   tireMat: THREE.Material,
+  tanWallMat: THREE.Material,
   rimMat: THREE.Material,
   metalMat: THREE.Material,
   withCassette = false,
 ): THREE.Group {
   const wheel = new THREE.Group();
 
-  // 700x28c road tire (outer radius ~0.34m)
-  const tire = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.019, 10, 32), tireMat);
+  // 700x28c road tire (outer radius ~0.34m) + pro tan-wall cotton casing (Vittoria Corsa look!)
+  const tire = new THREE.Mesh(new THREE.TorusGeometry(0.326, 0.018, 12, 36), tireMat);
   tire.rotation.y = Math.PI / 2;
   tire.castShadow = true;
   wheel.add(tire);
 
-  // 48mm deep-section carbon aero rim
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.295, 0.018, 8, 32), rimMat);
+  const tanWall = new THREE.Mesh(new THREE.TorusGeometry(0.312, 0.015, 8, 36), tanWallMat);
+  tanWall.rotation.y = Math.PI / 2;
+  wheel.add(tanWall);
+
+  // 48mm deep-section UD carbon aero rim
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.292, 0.019, 10, 36), rimMat);
   rim.rotation.y = Math.PI / 2;
   wheel.add(rim);
 
@@ -141,16 +146,16 @@ function createAeroWheelGroup(
   rotor.position.x = -0.032;
   wheel.add(rotor);
 
-  // 12-speed Alpine climbing cassette on rear wheel
+  // 12-speed Alpine climbing cassette on rear wheel (stepped silver cog stack)
   if (withCassette) {
-    const cassette = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.068, 0.036, 16), metalMat);
+    const cassette = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.068, 0.036, 18), metalMat);
     cassette.rotation.z = Math.PI / 2;
     cassette.position.x = 0.034;
     wheel.add(cassette);
   }
 
   // 16 radial bladed aero spokes
-  const spokeGeom = new THREE.CylinderGeometry(0.002, 0.002, 0.56, 4);
+  const spokeGeom = new THREE.CylinderGeometry(0.0018, 0.0018, 0.56, 4);
   for (let s = 0; s < 8; s++) {
     const spoke = new THREE.Mesh(spokeGeom, metalMat);
     spoke.rotation.x = (s / 8) * Math.PI;
@@ -158,6 +163,172 @@ function createAeroWheelGroup(
   }
 
   return wheel;
+}
+
+/** Procedural Tour de Suisse pro jersey CanvasTexture (matte weave, white chest/back band, Swiss cross, pockets). */
+function createSwissJerseyTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#c8162d';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle athletic micro-mesh fabric weave
+  ctx.fillStyle = 'rgba(0,0,0,0.06)';
+  for (let y = 0; y < 256; y += 4) {
+    ctx.fillRect(0, y, 256, 1);
+  }
+  // Dark athletic side mesh panels
+  ctx.fillStyle = '#181e2c';
+  ctx.fillRect(0, 0, 26, 256);
+  ctx.fillRect(230, 0, 26, 256);
+
+  // Bold white Tour de Suisse chest & back racing band
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(26, 78, 204, 46);
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(26, 124, 204, 8);
+
+  // Crisp Swiss cross badge centered on back/chest band
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(108, 84, 40, 34);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(124, 89, 8, 24);
+  ctx.fillRect(116, 97, 24, 8);
+
+  // Rear 3-pocket seam lines + subtle reflective safety strip at waist hem
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(58, 176, 140, 52);
+  ctx.beginPath();
+  ctx.moveTo(105, 176);
+  ctx.lineTo(105, 228);
+  ctx.moveTo(151, 176);
+  ctx.lineTo(151, 228);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(96, 236, 64, 5);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Procedural pro matte Lycra bib-shorts texture with Swiss red/white silicone leg-gripper cuff. */
+function createBibThighTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#131824';
+  ctx.fillRect(0, 0, 128, 256);
+  // Subtle aero panel seam lines
+  ctx.fillStyle = 'rgba(255,255,255,0.05)';
+  ctx.fillRect(30, 0, 2, 256);
+  ctx.fillRect(96, 0, 2, 256);
+  // Pro silicone leg-gripper band near the knee (top of Lathe UV = knee end)
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 12, 128, 18);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 30, 128, 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Procedural pro aero road helmet texture with dark intake cooling vents & Swiss red racing stripe. */
+function createAeroHelmetTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 256, 128);
+  // Lower charcoal EPS foam rim
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 96, 256, 32);
+  // Sleek Swiss red racing stripes along shell
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 56, 256, 16);
+  // Dark aerodynamic cooling vent slots
+  ctx.fillStyle = '#0f172a';
+  for (let x = 22; x < 240; x += 42) {
+    ctx.fillRect(x, 22, 20, 24);
+    ctx.fillRect(x + 8, 76, 18, 14);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Procedural high-cuff pro aero cycling sock texture with twin Swiss racing stripes. */
+function createAeroSockTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 64, 128);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 14, 64, 10);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 28, 64, 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Sculpted anatomical ergonomic road racing saddle with central cutout & twin titanium rails. */
+function createRacingSaddleGroup(
+  carbonMat: THREE.Material,
+  metalMat: THREE.Material,
+): THREE.Group {
+  const g = new THREE.Group();
+  const sShape = new THREE.Shape();
+  sShape.moveTo(0, -0.145); // narrow front nose
+  sShape.quadraticCurveTo(0.022, -0.05, 0.068, 0.045); // flared rear wing
+  sShape.quadraticCurveTo(0.072, 0.12, 0.032, 0.135);
+  sShape.lineTo(0, 0.125);
+  sShape.lineTo(-0.032, 0.135);
+  sShape.quadraticCurveTo(-0.072, 0.12, -0.068, 0.045);
+  sShape.quadraticCurveTo(-0.022, -0.05, 0, -0.145);
+
+  const saddleGeom = new THREE.ExtrudeGeometry(sShape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.006,
+    bevelSegments: 2,
+  });
+  saddleGeom.rotateX(Math.PI / 2);
+  const top = new THREE.Mesh(saddleGeom, carbonMat);
+  top.castShadow = true;
+  g.add(top);
+
+  for (const rx of [-0.022, 0.022]) {
+    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0035, 0.15, 6), metalMat);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.set(rx, -0.022, 0.01);
+    g.add(rail);
+  }
+  return g;
 }
 
 function createCyclingShoeGroup(
@@ -314,14 +485,48 @@ export class CameraRig {
     });
     const tapeMat = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.88 });
     const tireMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.88 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0xc2cad6, roughness: 0.26, metalness: 0.86 });
-    const bibMat = new THREE.MeshStandardMaterial({ color: 0x121826, roughness: 0.78 });
-    const jerseyMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, roughness: 0.64 });
-    const jerseyDarkMat = new THREE.MeshStandardMaterial({ color: 0x9f1239, roughness: 0.68 });
+    const tanWallMat = new THREE.MeshStandardMaterial({ color: 0xc29563, roughness: 0.82 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xc2cad6, roughness: 0.24, metalness: 0.88 });
+    const jerseyTex = createSwissJerseyTexture();
+    const bibTex = createBibThighTexture();
+    const helmetTex = createAeroHelmetTexture();
+    const sockTex = createAeroSockTexture();
+
+    const bibMat = new THREE.MeshStandardMaterial({ color: 0x131824, roughness: 0.82 });
+    const bibThighMat = new THREE.MeshStandardMaterial({
+      color: bibTex ? 0xffffff : 0x131824,
+      map: bibTex,
+      roughness: 0.82,
+    });
+    const jerseyMat = new THREE.MeshStandardMaterial({
+      color: jerseyTex ? 0xffffff : 0xd61f2c,
+      map: jerseyTex,
+      roughness: 0.68,
+    });
+    const jerseySleeveMat = new THREE.MeshStandardMaterial({ color: 0xc8162d, roughness: 0.68 });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xdca583, roughness: 0.70 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x2b2018, roughness: 0.86 });
     const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.30 });
+    const sockMat = new THREE.MeshStandardMaterial({
+      color: sockTex ? 0xffffff : 0xf8fafc,
+      map: sockTex,
+      roughness: 0.72,
+    });
+    const helmetMat = new THREE.MeshStandardMaterial({
+      color: helmetTex ? 0xffffff : 0xf8fafc,
+      map: helmetTex,
+      roughness: 0.22,
+      metalness: 0.12,
+    });
     const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.82 });
-    const visorMat = new THREE.MeshStandardMaterial({ color: 0x0b1220, roughness: 0.10, metalness: 0.78 });
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: 0x172554,
+      emissive: new THREE.Color(0x0c1a3a),
+      emissiveIntensity: 0.25,
+      roughness: 0.06,
+      metalness: 0.92,
+      side: THREE.DoubleSide,
+    });
     this.taillightMat = new THREE.MeshStandardMaterial({
       color: 0xff2233,
       emissive: new THREE.Color(0xff1122),
@@ -329,8 +534,8 @@ export class CameraRig {
       roughness: 0.25,
     });
 
-    // 1. Rear Aero Wheel (with 12-speed climbing cassette)
-    this.rearWheel = createAeroWheelGroup(tireMat, carbonMat, metalMat, true);
+    // 1. Rear Aero Wheel (with 12-speed climbing cassette & pro tan-wall Vittoria tire)
+    this.rearWheel = createAeroWheelGroup(tireMat, tanWallMat, carbonMat, metalMat, true);
     this.rearWheel.position.set(0, 0.34, 0.51);
     this.bikeRig.add(this.rearWheel);
 
@@ -360,10 +565,16 @@ export class CameraRig {
     taillight.rotation.x = -0.25;
     this.bikeRig.add(taillight);
 
-    // Racing saddle + saddle rails
-    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.028, 0.275), carbonMat);
-    saddle.position.set(0, 0.94, 0.26);
+    // Sculpted ergonomic racing saddle + twin titanium rails + chainline
+    const saddle = createRacingSaddleGroup(carbonMat, metalMat);
+    saddle.position.set(0, 0.945, 0.255);
     this.bikeRig.add(saddle);
+
+    // Upper & lower metallic drive chain connecting chainring to rear cassette
+    this.bikeRig.add(
+      makeTube([0.044, 0.40, 0.06], [0.036, 0.39, 0.51], 0.004, 0.004, metalMat, 5),
+      makeTube([0.044, 0.20, 0.06], [0.036, 0.28, 0.51], 0.004, 0.004, metalMat, 5),
+    );
 
     // Dual bidons (Swiss water bottles) on downtube & seat tube
     const bottle1 = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.21, 10), whiteMat);
@@ -389,7 +600,7 @@ export class CameraRig {
     const pOffY = -0.745;
     const pOffZ = 0.385;
 
-    this.frontWheel = createAeroWheelGroup(tireMat, carbonMat, metalMat, false);
+    this.frontWheel = createAeroWheelGroup(tireMat, tanWallMat, carbonMat, metalMat, false);
     this.frontWheel.position.set(0, 0.34 + pOffY, -0.51 + pOffZ);
     steerBody.add(this.frontWheel);
 
@@ -508,28 +719,22 @@ export class CameraRig {
     chest.castShadow = true;
     this.ribcageGroup.add(chest);
 
-    // Smooth shoulder yoke bridge connecting upper chest seamlessly into jersey sleeves
-    const shoulderYoke = new THREE.Mesh(new THREE.CapsuleGeometry(0.050, 0.24, 8, 12), jerseyMat);
+    // Smooth shoulder yoke bridge + sculpted deltoid caps blending into sleeves
+    const shoulderYoke = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.24, 8, 12), jerseySleeveMat);
     shoulderYoke.rotation.z = Math.PI / 2;
     shoulderYoke.position.set(0, 0.058, -0.105);
     shoulderYoke.scale.set(1.0, 1.0, 0.90);
     shoulderYoke.castShadow = true;
     this.ribcageGroup.add(shoulderYoke);
 
-    // Sleek flush rear jersey pockets seated along the lower back
-    const pockets = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.072, 0.022), jerseyDarkMat);
-    pockets.position.set(0, -0.055, 0.088);
-    pockets.rotation.x = -1.02;
-    this.ribcageGroup.add(pockets);
-
-    // Crisp white Swiss cross emblem seated flush on upper jersey back
-    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.082, 0.010), whiteMat);
-    crossV.position.set(0, 0.078, 0.005);
-    crossV.rotation.x = -1.04;
-    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.024, 0.010), whiteMat);
-    crossH.position.set(0, 0.078, 0.005);
-    crossH.rotation.x = -1.04;
-    this.ribcageGroup.add(crossV, crossH);
+    // Contoured sculpted jersey pocket pack along lower back (replaces flat box!)
+    for (const px of [-0.056, 0, 0.056]) {
+      const pocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.042, 4, 8), jerseySleeveMat);
+      pocket.position.set(px, -0.055, 0.088);
+      pocket.rotation.x = -1.02;
+      pocket.scale.set(1.05, 1.0, 0.45);
+      this.ribcageGroup.add(pocket);
+    }
 
     // 3D Arm IK shoulder anchors nestled cleanly inside the shoulder yoke ends (no protruding balls!)
     this.leftShoulderAnchor.position.set(-0.158, 0.052, -0.105);
@@ -551,25 +756,42 @@ export class CameraRig {
     this.headGroup.rotation.order = 'YXZ';
     this.ribcageGroup.add(this.headGroup);
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.090, 14, 12), skinMat);
-    head.scale.set(0.92, 1.04, 1.0);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.088, 16, 14), skinMat);
+    head.scale.set(0.90, 1.04, 1.02);
     head.castShadow = true;
     this.headGroup.add(head);
 
-    // Vented aerodynamic Swiss racing helmet + subtle red racing stripe
-    const helmetShell = new THREE.Mesh(new THREE.SphereGeometry(0.107, 16, 12), whiteMat);
-    helmetShell.position.set(0, 0.036, 0.008);
-    helmetShell.scale.set(0.96, 0.80, 1.28);
+    // Natural cropped hair nape + sculpted ears (makes Chase view from behind look genuinely human!)
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.091, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat);
+    hairCap.position.set(0, 0.005, 0.012);
+    hairCap.scale.set(0.91, 1.02, 1.02);
+    this.headGroup.add(hairCap);
+    for (const side of [-1, 1] as const) {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), skinMat);
+      ear.position.set(side * 0.081, -0.004, 0.006);
+      ear.scale.set(0.45, 1.25, 0.78);
+      this.headGroup.add(ear);
+    }
+
+    // Vented aerodynamic Swiss racing helmet with rear retention dial & cooling vents
+    const helmetShell = new THREE.Mesh(new THREE.SphereGeometry(0.106, 20, 14), helmetMat);
+    helmetShell.position.set(0, 0.036, 0.012);
+    helmetShell.scale.set(0.96, 0.78, 1.34);
     helmetShell.castShadow = true;
     this.headGroup.add(helmetShell);
 
-    const helmetStripe = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.04, 0.22), jerseyMat);
-    helmetStripe.position.set(0, 0.102, 0.01);
-    this.headGroup.add(helmetStripe);
+    const helmetDial = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.014, 10), carbonMat);
+    helmetDial.rotation.x = Math.PI / 2;
+    helmetDial.position.set(0, -0.006, 0.098);
+    this.headGroup.add(helmetDial);
 
-    const glasses = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.042, 0.052), visorMat);
-    glasses.position.set(0, -0.005, -0.078);
-    this.headGroup.add(glasses);
+    // Curved wrap-around iridescent pro cycling shield sunglasses (replaces flat box!)
+    const visorShield = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.095, 0.095, 0.040, 18, 1, true, Math.PI * 0.65, Math.PI * 0.70),
+      visorMat,
+    );
+    visorShield.position.set(0, -0.004, -0.004);
+    this.headGroup.add(visorShield);
 
     // 6. Sculpted Anatomical Legs (Thigh -> Knee -> Calf -> Sock -> Ankle -> Clipless Shoe)
     // Lathe profile: y = -0.5 is distal (knee/ankle), y = +0.5 is proximal (hip/knee) -> oriented from a to b!
@@ -604,21 +826,21 @@ export class CameraRig {
     const elbowGeom = new THREE.SphereGeometry(0.039, 10, 8);
     const gloveGeom = new THREE.SphereGeometry(0.036, 10, 8);
 
-    this.leftThigh = new THREE.Mesh(thighGeom, bibMat);
-    this.rightThigh = new THREE.Mesh(thighGeom, bibMat);
+    this.leftThigh = new THREE.Mesh(thighGeom, bibThighMat);
+    this.rightThigh = new THREE.Mesh(thighGeom, bibThighMat);
     this.leftKneeJoint = new THREE.Mesh(kneeGeom, skinMat);
     this.rightKneeJoint = new THREE.Mesh(kneeGeom, skinMat);
     this.leftShin = new THREE.Mesh(shinGeom, skinMat);
     this.rightShin = new THREE.Mesh(shinGeom, skinMat);
-    this.leftSock = new THREE.Mesh(sockGeom, whiteMat);
-    this.rightSock = new THREE.Mesh(sockGeom, whiteMat);
+    this.leftSock = new THREE.Mesh(sockGeom, sockMat);
+    this.rightSock = new THREE.Mesh(sockGeom, sockMat);
     this.leftAnkleJoint = new THREE.Mesh(ankleGeom, whiteMat);
     this.rightAnkleJoint = new THREE.Mesh(ankleGeom, whiteMat);
-    this.leftShoe = createCyclingShoeGroup(whiteMat, carbonMat, jerseyMat);
-    this.rightShoe = createCyclingShoeGroup(whiteMat, carbonMat, jerseyMat);
+    this.leftShoe = createCyclingShoeGroup(whiteMat, carbonMat, jerseySleeveMat);
+    this.rightShoe = createCyclingShoeGroup(whiteMat, carbonMat, jerseySleeveMat);
 
-    this.leftUpperArm = new THREE.Mesh(upperArmGeom, jerseyMat);
-    this.rightUpperArm = new THREE.Mesh(upperArmGeom, jerseyMat);
+    this.leftUpperArm = new THREE.Mesh(upperArmGeom, jerseySleeveMat);
+    this.rightUpperArm = new THREE.Mesh(upperArmGeom, jerseySleeveMat);
     this.leftElbowJoint = new THREE.Mesh(elbowGeom, skinMat);
     this.rightElbowJoint = new THREE.Mesh(elbowGeom, skinMat);
     this.leftForearm = new THREE.Mesh(forearmGeom, skinMat);
