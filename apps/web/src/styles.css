@@ -411,6 +411,10 @@ body,
   border-radius: 8px;
 }
 
+.segmented-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .segmented-4 {
   grid-template-columns: repeat(4, 1fr);
 }
@@ -1068,4 +1072,92 @@ body,
 
 .btn-primary:hover {
   background: #be123c;
+}
+
+/* UE5 Workstation WebRTC Stream Viewport */
+.ue5-stream-root {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: radial-gradient(circle at 50% 35%, #111b30 0%, #070b14 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ue5-stream-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #070b14;
+}
+
+.ue5-waiting-card {
+  position: relative;
+  z-index: 3;
+  width: 460px;
+  max-width: calc(100vw - 32px);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ue5-waiting-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.ue5-waiting-sub {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.ue5-status-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.ue5-status-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.ok-txt {
+  color: #4ade80;
+}
+
+.warn-txt {
+  color: #fbbf24;
+}
+
+.ue5-launch-hint {
+  font-size: 11px;
+  color: #93c5fd;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.ue5-launch-hint code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: #f8fafc;
+  font-weight: 700;
+}
+
+.hud-top-left,
+.hud-top-right,
+.hud-bottom {
+  z-index: 12;
 }

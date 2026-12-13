@@ -13,12 +13,18 @@ import {
 } from './components/ExerciseSummaryModal.js';
 import { MiniMapOverlay } from './components/MiniMapOverlay.js';
 import { RiderProfileModal } from './components/RiderProfileModal.js';
+import { Ue5StreamViewport } from './components/Ue5StreamViewport.js';
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
 import {
+  Ue5BridgeClient,
+  type Ue5StreamStats,
+} from './stream/Ue5BridgeClient.js';
+import {
   useRideStore,
   VIRTUAL_GEAR_RATIOS,
+  type RenderEngineMode,
   type RouteSummaryItem,
 } from './store/rideStore.js';
 
@@ -124,6 +130,20 @@ export const App: React.FC = () => {
   const [showRiderModal, setShowRiderModal] = useState(false);
   const [finishedSummary, setFinishedSummary] = useState<FinishedRideSummary | null>(null);
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [ue5MediaStream, setUe5MediaStream] = useState<MediaStream | null>(null);
+  const [ue5Stats, setUe5Stats] = useState<Ue5StreamStats>({
+    bridgeConnected: false,
+    ue5SimConnected: false,
+    ue5StreamerConnected: false,
+    webrtcState: 'idle',
+    videoWidth: 0,
+    videoHeight: 0,
+    fps: 0,
+    bitrateMbps: 0,
+    rttMs: 0,
+    ue5GpuName: null,
+  });
+  const ue5ClientRef = useRef<Ue5BridgeClient | null>(null);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<BleStatusEvent>(() => bleManager.getStatus());
 
@@ -156,6 +176,7 @@ export const App: React.FC = () => {
     cameraMode,
     showCockpit,
     graphicsQuality,
+    renderEngine,
     paused,
     riderProfile,
     ergMode,
@@ -180,6 +201,7 @@ export const App: React.FC = () => {
     setCameraMode,
     setShowCockpit,
     setGraphicsQuality,
+    setRenderEngine,
     setPaused,
     setRiderProfile,
     setErgMode,
@@ -374,6 +396,70 @@ export const App: React.FC = () => {
   useEffect(() => {
     sceneRef.current?.setAudioEnabled(audioEnabled);
   }, [audioEnabled]);
+
+  // 3a. UE5 RTX 5090 Workstation Stream lifecycle (suspends local WebGPU rendering when UE5 stream is active)
+  useEffect(() => {
+    const isUe5 = renderEngine === 'ue5';
+    sceneRef.current?.setRenderSuspended(isUe5);
+
+    if (!isUe5) {
+      sceneRef.current?.setPoseListener(null);
+      if (ue5ClientRef.current) {
+        ue5ClientRef.current.stop();
+        ue5ClientRef.current = null;
+      }
+      setUe5MediaStream(null);
+      return;
+    }
+
+    const client = new Ue5BridgeClient(setUe5Stats, setUe5MediaStream);
+    ue5ClientRef.current = client;
+    client.start();
+
+    const st = useRideStore.getState();
+    if (st.activeRoute) client.sendRouteLoaded(st.activeRoute);
+    client.sendWeather(st.weather);
+    client.sendRiderProfile(st.riderProfile);
+
+    sceneRef.current?.setPoseListener((pose, nowMs) => {
+      const cur = useRideStore.getState();
+      client.sendRiderPose(
+        {
+          type: 'rider_pose',
+          ...pose,
+          cameraMode: cur.cameraMode,
+          showCockpit: cur.showCockpit,
+        },
+        nowMs,
+      );
+    });
+
+    return () => {
+      sceneRef.current?.setPoseListener(null);
+      client.stop();
+      if (ue5ClientRef.current === client) {
+        ue5ClientRef.current = null;
+      }
+    };
+  }, [renderEngine]);
+
+  useEffect(() => {
+    if (renderEngine === 'ue5' && activeRoute) {
+      ue5ClientRef.current?.sendRouteLoaded(activeRoute);
+    }
+  }, [renderEngine, activeRoute]);
+
+  useEffect(() => {
+    if (renderEngine === 'ue5') {
+      ue5ClientRef.current?.sendWeather(weather);
+    }
+  }, [renderEngine, weather]);
+
+  useEffect(() => {
+    if (renderEngine === 'ue5') {
+      ue5ClientRef.current?.sendRiderProfile(riderProfile);
+    }
+  }, [renderEngine, riderProfile]);
 
   // 3b. 1 Hz Ride Recorder Sampler + 10 s localStorage crash-recovery checkpoint
   const captureRideSample = (): RecordedRideSample | null => {
@@ -722,6 +808,13 @@ export const App: React.FC = () => {
   return (
     <div className="viewport-root">
       <div ref={containerRef} className="canvas-container" />
+      {renderEngine === 'ue5' && (
+        <Ue5StreamViewport
+          stream={ue5MediaStream}
+          stats={ue5Stats}
+          onSwitchToWebGpu={() => setRenderEngine('webgpu')}
+        />
+      )}
 
       {/* Top Left: Swiss Brand & Live Cycling Computer Telemetry */}
       <div className="hud-top-left glass-panel">
@@ -739,12 +832,15 @@ export const App: React.FC = () => {
             type="button"
             className="perf-pill perf-pill-btn"
             onClick={() => setShowProfiler((prev) => !prev)}
-            title="Click or press Shift+P to toggle WebGPU Performance Profiler"
+            title="Click or press Shift+P to toggle Performance Profiler"
           >
-            {rendererBackend} · {fps} FPS · {drawCalls} DC · T:{terrain.nearLoaded + terrain.farLoaded} ·{' '}
-            {buildings.source === 'swiss3d'
-              ? `B3D:${buildings.count}`
-              : `B:${buildings.count}`}
+            {renderEngine === 'ue5'
+              ? ue5Stats.webrtcState === 'connected'
+                ? `UE5 RTX · ${ue5Stats.fps} FPS · ${ue5Stats.bitrateMbps.toFixed(1)} Mbps · ${ue5Stats.rttMs} ms`
+                : `UE5 RTX · ${ue5Stats.ue5StreamerConnected ? ue5Stats.webrtcState : 'waiting'}`
+              : `${rendererBackend} · ${fps} FPS · ${drawCalls} DC · T:${terrain.nearLoaded + terrain.farLoaded} · ${
+                  buildings.source === 'swiss3d' ? `B3D:${buildings.count}` : `B:${buildings.count}`
+                }`}
           </button>
         </div>
 
@@ -1280,6 +1376,20 @@ export const App: React.FC = () => {
                 ? 'Handlebar Cockpit: On (GPS Head-Unit)'
                 : 'Handlebar Cockpit: Off'}
             </button>
+
+            <div className="section-title">Renderer Engine</div>
+            <div className="segmented segmented-2">
+              {(['webgpu', 'ue5'] as RenderEngineMode[]).map((eng) => (
+                <button
+                  key={eng}
+                  type="button"
+                  className={renderEngine === eng ? 'seg-btn active' : 'seg-btn'}
+                  onClick={() => setRenderEngine(eng)}
+                >
+                  {eng === 'webgpu' ? 'WebGPU Local' : 'UE5 RTX 5090 Stream'}
+                </button>
+              ))}
+            </div>
 
             <div className="section-title">Graphics Quality (AgX · GTAO · Bloom)</div>
             <div className="segmented segmented-4">

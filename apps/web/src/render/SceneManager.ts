@@ -56,6 +56,23 @@ export interface GpuDiagnostics {
   buildingMeshes: number;
 }
 
+export interface PoseStreamFrame {
+  lat: number;
+  lon: number;
+  elevationM: number;
+  distanceM: number;
+  headingRad: number;
+  grade: number;
+  speedMs: number;
+  powerW: number;
+  cadenceRpm: number;
+  heartRateBpm: number | null;
+  leanAngleRad: number;
+  posture: string;
+  surface: string;
+  structure: string;
+}
+
 export interface SimulationSnapshot {
   telemetry: TelemetryFrame;
   fps: number;
@@ -109,6 +126,8 @@ export class SceneManager {
   private targetPowerW = 240;
   private brakeInput = 0;
   private paused = false;
+  private renderSuspended = false;
+  private poseListener: ((pose: PoseStreamFrame, nowMs: number) => void) | null = null;
   private virtualGearLabel = '50×17';
   private ergActive = false;
   private wasInsideTunnel = false;
@@ -301,6 +320,15 @@ export class SceneManager {
     this.paused = paused;
   }
 
+  public setRenderSuspended(suspended: boolean): void {
+    this.renderSuspended = suspended;
+    this.renderer.domElement.style.visibility = suspended ? 'hidden' : 'visible';
+  }
+
+  public setPoseListener(listener: ((pose: PoseStreamFrame, nowMs: number) => void) | null): void {
+    this.poseListener = listener;
+  }
+
   public setCameraMode(mode: CameraMode): void {
     this.cameraRig.setMode(mode);
   }
@@ -455,6 +483,71 @@ export class SceneManager {
 
       const dist = this.physics.getDistanceM();
       const st = sampleRouteAtDistance(this.route, dist, this.stationScratch);
+
+      if (this.renderSuspended) {
+        // UE5 RTX 5090 Stream mode: run 60 Hz physics + BLE + audio + 60 Hz UE5 pose stream with 0% local GPU rendering!
+        const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
+        if (this.poseListener) {
+          this.poseListener(
+            {
+              lat: st.lat,
+              lon: st.lon,
+              elevationM: st.elevationM,
+              distanceM: tel.distanceM,
+              headingRad: st.headingRad,
+              grade: tel.grade,
+              speedMs: tel.speedMs,
+              powerW: tel.powerW,
+              cadenceRpm: tel.cadenceRpm,
+              heartRateBpm: tel.heartRateBpm,
+              leanAngleRad: tel.leanAngleRad,
+              posture: tel.posture,
+              surface: st.surface,
+              structure: st.structure,
+            },
+            nowMs,
+          );
+        }
+        const isCovered = st.structure === 'tunnel' || st.structure === 'gallery';
+        const rainOutside =
+          isCovered || st.elevationM >= this.weather.freezingLevelM ? 0 : this.weather.precipitationMmH;
+        this.audio.update({
+          speedMs: this.paused ? 0 : tel.speedMs,
+          headwindMs: tel.headwindMs,
+          cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
+          elevationM: st.elevationM,
+          nearestWaterDistM: Infinity,
+          daylight: this.sky.cloudShadowUniforms.uCloudDaylight.value,
+          surface: st.surface,
+          structure: st.structure,
+          wetness: isCovered ? 0 : this.weather.wetness,
+          rainMmH: rainOutside,
+        });
+        if (nowMs - this.lastHudEmitMs > 80) {
+          this.lastHudEmitMs = nowMs;
+          this.onSnapshot({
+            telemetry: { ...tel },
+            fps: Math.round(this.fpsSmoothed),
+            drawCalls: 0,
+            rendererBackend: this.rendererBackend,
+            terrain: this.terrain.getStatus(),
+            buildings: { count: 0, source: 'none' },
+            gpu: {
+              frameTimeMs: 16.6,
+              triangles: 0,
+              geometries: 0,
+              textures: 0,
+              computeCalls: 0,
+              grassInstances: 0,
+              forestTrees: 0,
+              computeGrassActive: false,
+              buildingMeshes: 0,
+            },
+          });
+        }
+        return;
+      }
+
       const ahead = sampleRouteAtDistance(
         this.route,
         Math.min(this.route.totalDistanceM, dist + 14),

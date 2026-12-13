@@ -1,0 +1,373 @@
+import type { RoutePackage, WeatherState } from '@swiss-cycling/shared';
+import type { CameraMode } from '../render/CameraRig.js';
+import type { RiderProfile } from '../store/riderProfile.js';
+
+export interface Ue5RiderPoseMessage {
+  type: 'rider_pose';
+  lat: number;
+  lon: number;
+  elevationM: number;
+  distanceM: number;
+  headingRad: number;
+  grade: number;
+  speedMs: number;
+  powerW: number;
+  cadenceRpm: number;
+  heartRateBpm: number | null;
+  leanAngleRad: number;
+  posture: string;
+  cameraMode: CameraMode;
+  showCockpit: boolean;
+  surface: string;
+  structure: string;
+}
+
+export interface Ue5StreamStats {
+  bridgeConnected: boolean;
+  ue5SimConnected: boolean;
+  ue5StreamerConnected: boolean;
+  webrtcState: 'idle' | 'signaling' | 'connecting' | 'connected' | 'disconnected';
+  videoWidth: number;
+  videoHeight: number;
+  fps: number;
+  bitrateMbps: number;
+  rttMs: number;
+  ue5GpuName: string | null;
+}
+
+export function buildCompactRoutePayload(route: RoutePackage): Record<string, unknown> {
+  return {
+    type: 'route_loaded',
+    routeId: route.id,
+    name: route.name,
+    isSwiss: route.isSwiss,
+    totalDistanceM: route.totalDistanceM,
+    totalAscentM: route.totalAscentM,
+    stationSpacingM: route.stationSpacingM,
+    originLat: route.stations[0]?.lat ?? 46.556,
+    originLon: route.stations[0]?.lon ?? 8.567,
+    originElevationM: route.stations[0]?.elevationM ?? 1170,
+    stations: route.stations.map((s) => ({
+      d: Number(s.distanceM.toFixed(1)),
+      lat: Number(s.lat.toFixed(7)),
+      lon: Number(s.lon.toFixed(7)),
+      ele: Number(s.elevationM.toFixed(2)),
+      hdg: Number(s.headingRad.toFixed(4)),
+      w: Number(s.roadWidthM.toFixed(2)),
+      surf: s.surface,
+      str: s.structure,
+    })),
+  };
+}
+
+function makeWsUrl(pathAndQuery: string): string {
+  if (typeof window === 'undefined') return `ws://127.0.0.1:3001${pathAndQuery}`;
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${pathAndQuery}`;
+}
+
+/**
+ * Laptop-side WebSocket Telemetry Sender + WebRTC Pixel Streaming 2 Video Receiver.
+ * Connects to C# AlpenRide.Api (/ws/sim?role=laptop & /ws/ps?role=player) over the same
+ * LAN HTTPS/WSS origin so Web Bluetooth and 60-120 FPS RTX 5090 UE5 video share one origin.
+ */
+export class Ue5BridgeClient {
+  private simWs: WebSocket | null = null;
+  private psWs: WebSocket | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private reconnectTimer: number | null = null;
+  private statsTimer: number | null = null;
+  private lastBytesReceived = 0;
+  private lastStatsTimeMs = 0;
+  private active = false;
+  private lastPoseSentMs = 0;
+
+  private lastRouteMsg: string | null = null;
+  private lastWeatherMsg: string | null = null;
+  private lastProfileMsg: string | null = null;
+
+  private stats: Ue5StreamStats = {
+    bridgeConnected: false,
+    ue5SimConnected: false,
+    ue5StreamerConnected: false,
+    webrtcState: 'idle',
+    videoWidth: 0,
+    videoHeight: 0,
+    fps: 0,
+    bitrateMbps: 0,
+    rttMs: 0,
+    ue5GpuName: null,
+  };
+
+  private readonly onStats: (s: Ue5StreamStats) => void;
+  private readonly onMediaStream: (stream: MediaStream | null) => void;
+
+  constructor(
+    onStats: (s: Ue5StreamStats) => void,
+    onMediaStream: (stream: MediaStream | null) => void,
+  ) {
+    this.onStats = onStats;
+    this.onMediaStream = onMediaStream;
+  }
+
+  public start(): void {
+    if (this.active) return;
+    this.active = true;
+    this.connectSimSocket();
+    this.connectPixelStreamingSocket();
+  }
+
+  public stop(): void {
+    this.active = false;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.statsTimer !== null) {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (this.simWs) {
+      try {
+        this.simWs.close();
+      } catch {
+        // ignore
+      }
+      this.simWs = null;
+    }
+    if (this.psWs) {
+      try {
+        this.psWs.close();
+      } catch {
+        // ignore
+      }
+      this.psWs = null;
+    }
+    this.closePeerConnection();
+    this.stats = {
+      ...this.stats,
+      bridgeConnected: false,
+      webrtcState: 'idle',
+      fps: 0,
+      bitrateMbps: 0,
+    };
+    this.emitStats();
+  }
+
+  public sendRouteLoaded(route: RoutePackage): void {
+    this.lastRouteMsg = JSON.stringify(buildCompactRoutePayload(route));
+    this.sendSimRaw(this.lastRouteMsg);
+  }
+
+  public sendWeather(weather: WeatherState): void {
+    this.lastWeatherMsg = JSON.stringify({ type: 'weather_update', weather });
+    this.sendSimRaw(this.lastWeatherMsg);
+  }
+
+  public sendRiderProfile(profile: RiderProfile): void {
+    this.lastProfileMsg = JSON.stringify({ type: 'rider_profile', profile });
+    this.sendSimRaw(this.lastProfileMsg);
+  }
+
+  public sendRiderPose(pose: Ue5RiderPoseMessage, nowMs: number): void {
+    if (!this.active || !this.simWs || this.simWs.readyState !== WebSocket.OPEN) return;
+    if (nowMs - this.lastPoseSentMs < 15) return; // Cap cleanly at ~60 Hz
+    this.lastPoseSentMs = nowMs;
+    this.sendSimRaw(JSON.stringify(pose));
+  }
+
+  private sendSimRaw(json: string): void {
+    if (this.simWs && this.simWs.readyState === WebSocket.OPEN) {
+      try {
+        this.simWs.send(json);
+      } catch {
+        // ignore transient send error
+      }
+    }
+  }
+
+  private connectSimSocket(): void {
+    if (!this.active || typeof WebSocket === 'undefined') return;
+    const ws = new WebSocket(makeWsUrl('/ws/sim?role=laptop'));
+    this.simWs = ws;
+
+    ws.onopen = () => {
+      this.stats.bridgeConnected = true;
+      this.emitStats();
+      if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
+      if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
+      if (this.lastProfileMsg) this.sendSimRaw(this.lastProfileMsg);
+    };
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        if (msg.type === 'bridge_status') {
+          this.stats.ue5SimConnected = Boolean(msg.ue5SimConnected);
+          this.stats.ue5StreamerConnected = Boolean(msg.ue5StreamerConnected);
+          this.emitStats();
+        } else if (msg.type === 'ue5_status') {
+          if (typeof msg.gpuName === 'string') this.stats.ue5GpuName = msg.gpuName;
+          this.emitStats();
+        }
+      } catch {
+        // ignore malformed message
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.simWs === ws) this.simWs = null;
+      this.stats.bridgeConnected = false;
+      this.emitStats();
+      this.scheduleReconnect();
+    };
+
+    ws.onerror = () => {
+      // onclose handles reconnect
+    };
+  }
+
+  private connectPixelStreamingSocket(): void {
+    if (!this.active || typeof WebSocket === 'undefined' || typeof RTCPeerConnection === 'undefined') {
+      return;
+    }
+    this.stats.webrtcState = 'signaling';
+    this.emitStats();
+
+    const ws = new WebSocket(makeWsUrl('/ws/ps?role=player'));
+    this.psWs = ws;
+
+    ws.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as {
+          type?: string;
+          sdp?: string;
+          candidate?: RTCIceCandidateInit;
+          peerConnectionOptions?: RTCConfiguration;
+        };
+
+        if (msg.type === 'config') {
+          this.ensurePeerConnection(msg.peerConnectionOptions);
+        } else if (msg.type === 'offer' && msg.sdp) {
+          const pc = this.ensurePeerConnection();
+          this.stats.webrtcState = 'connecting';
+          this.emitStats();
+          await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }));
+          }
+        } else if (msg.type === 'iceCandidate' && msg.candidate && this.pc) {
+          await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        }
+      } catch {
+        // Ignore transient SDP/ICE negotiation race
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.psWs === ws) this.psWs = null;
+      this.closePeerConnection();
+      if (this.active) {
+        this.stats.webrtcState = 'disconnected';
+        this.emitStats();
+        this.scheduleReconnect();
+      }
+    };
+  }
+
+  private ensurePeerConnection(config?: RTCConfiguration): RTCPeerConnection {
+    if (this.pc) return this.pc;
+    const pc = new RTCPeerConnection(config ?? { iceServers: [] });
+    this.pc = pc;
+
+    pc.ontrack = (ev) => {
+      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+      this.onMediaStream(stream);
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && this.psWs && this.psWs.readyState === WebSocket.OPEN) {
+        this.psWs.send(JSON.stringify({ type: 'iceCandidate', candidate: ev.candidate.toJSON() }));
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        this.stats.webrtcState = 'connected';
+        this.startStatsPolling();
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        this.stats.webrtcState = 'disconnected';
+        this.onMediaStream(null);
+      }
+      this.emitStats();
+    };
+
+    return pc;
+  }
+
+  private startStatsPolling(): void {
+    if (this.statsTimer !== null) return;
+    this.lastBytesReceived = 0;
+    this.lastStatsTimeMs = performance.now();
+    this.statsTimer = window.setInterval(async () => {
+      if (!this.pc) return;
+      try {
+        const report = await this.pc.getStats();
+        const now = performance.now();
+        report.forEach((s) => {
+          if (s.type === 'inbound-rtp' && s.kind === 'video') {
+            const bytes = Number(s.bytesReceived ?? 0);
+            const dtSec = Math.max(0.1, (now - this.lastStatsTimeMs) / 1000);
+            if (this.lastBytesReceived > 0 && bytes >= this.lastBytesReceived) {
+              this.stats.bitrateMbps = ((bytes - this.lastBytesReceived) * 8) / (dtSec * 1_000_000);
+            }
+            this.lastBytesReceived = bytes;
+            this.lastStatsTimeMs = now;
+            if (typeof s.framesPerSecond === 'number') this.stats.fps = Math.round(s.framesPerSecond);
+            if (typeof s.frameWidth === 'number') this.stats.videoWidth = s.frameWidth;
+            if (typeof s.frameHeight === 'number') this.stats.videoHeight = s.frameHeight;
+          } else if (s.type === 'candidate-pair' && s.state === 'succeeded') {
+            if (typeof s.currentRoundTripTime === 'number') {
+              this.stats.rttMs = Math.round(s.currentRoundTripTime * 1000);
+            }
+          }
+        });
+        this.emitStats();
+      } catch {
+        // ignore stats error
+      }
+    }, 1500);
+  }
+
+  private closePeerConnection(): void {
+    if (this.statsTimer !== null) {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (this.pc) {
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pc = null;
+    }
+    this.onMediaStream(null);
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.active || this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.active) return;
+      if (!this.simWs) this.connectSimSocket();
+      if (!this.psWs) this.connectPixelStreamingSocket();
+    }, 2500);
+  }
+
+  private emitStats(): void {
+    this.onStats({ ...this.stats });
+  }
+}

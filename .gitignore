@@ -29,3 +29,11 @@ apps/api/data/certs/
 .env.local
 .DS_Store
 Thumbs.db
+
+# Unreal Engine 5 build & local editor caches
+ue5/**/Binaries/
+ue5/**/Intermediate/
+ue5/**/Saved/
+ue5/**/DerivedDataCache/
+ue5/**/.vs/
+ue5/**/*.sln

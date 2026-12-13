@@ -1,0 +1,59 @@
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Xunit;
+
+namespace AlpenRide.Tests;
+
+public sealed class Ue5BridgeTests : IClassFixture<WebApplicationFactory<Program>>
+{
+    private readonly WebApplicationFactory<Program> _factory;
+
+    public Ue5BridgeTests(WebApplicationFactory<Program> factory)
+    {
+        _factory = factory;
+    }
+
+    [Fact]
+    public async Task WebSocketSimBridge_RelaysAndReplaysRouteToLateJoiningUe5()
+    {
+        var wsClient = _factory.Server.CreateWebSocketClient();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+        using var laptopWs = await wsClient.ConnectAsync(new Uri(_factory.Server.BaseAddress, "/ws/sim?role=laptop"), cts.Token);
+        // Drain initial bridge_status
+        var initMsg = await ReceiveTextAsync(laptopWs, cts.Token);
+        Assert.Contains("bridge_status", initMsg);
+
+        // Laptop sends route_loaded BEFORE UE5 connects
+        var routeMsg = "{\"type\":\"route_loaded\",\"routeId\":\"swiss-gotthard-tremola\",\"name\":\"St. Gotthard Pass\"}";
+        await SendTextAsync(laptopWs, routeMsg, cts.Token);
+
+        // Now UE5 connects late -> should immediately receive the cached route_loaded message!
+        using var ue5Ws = await wsClient.ConnectAsync(new Uri(_factory.Server.BaseAddress, "/ws/sim?role=ue5"), cts.Token);
+        var replayed = await ReceiveTextAsync(ue5Ws, cts.Token);
+        Assert.Contains("swiss-gotthard-tremola", replayed);
+
+        // Check REST /api/ue5/status reports both connected
+        using var http = _factory.CreateClient();
+        var statusJson = await http.GetStringAsync("/api/ue5/status", cts.Token);
+        using var doc = JsonDocument.Parse(statusJson);
+        Assert.True(doc.RootElement.GetProperty("ue5SimConnected").GetBoolean());
+        Assert.Equal(1, doc.RootElement.GetProperty("laptopClients").GetInt32());
+        Assert.Equal("swiss-gotthard-tremola", doc.RootElement.GetProperty("activeRouteId").GetString());
+    }
+
+    private static async Task SendTextAsync(WebSocket ws, string text, CancellationToken ct)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+    }
+
+    private static async Task<string> ReceiveTextAsync(WebSocket ws, CancellationToken ct)
+    {
+        var buf = new byte[16 * 1024];
+        var res = await ws.ReceiveAsync(buf, ct);
+        return Encoding.UTF8.GetString(buf, 0, res.Count);
+    }
+}

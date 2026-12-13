@@ -1,0 +1,77 @@
+import React, { useEffect, useRef } from 'react';
+import type { Ue5StreamStats } from '../stream/Ue5BridgeClient.js';
+
+interface Ue5StreamViewportProps {
+  stream: MediaStream | null;
+  stats: Ue5StreamStats;
+  onSwitchToWebGpu: () => void;
+}
+
+export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
+  stream,
+  stats,
+  onSwitchToWebGpu,
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    if (stream) {
+      void el.play().catch(() => {
+        // Autoplay policy fallback — muted stream normally autoplays immediately
+      });
+    }
+  }, [stream]);
+
+  const hasVideo = Boolean(stream && stats.webrtcState === 'connected');
+
+  return (
+    <div className="ue5-stream-root">
+      <video
+        ref={videoRef}
+        className="ue5-stream-video"
+        autoPlay
+        playsInline
+        muted
+      />
+      {!hasVideo && (
+        <div className="ue5-waiting-card glass-panel">
+          <div className="ue5-waiting-title">UE5 RTX 5090 Workstation Stream</div>
+          <div className="ue5-waiting-sub">
+            Waiting for Unreal Engine 5.5 Pixel Streaming 2 on workstation...
+          </div>
+          <div className="ue5-status-grid">
+            <div className="ue5-status-row">
+              <span>C# Telemetry Bridge (/ws/sim)</span>
+              <strong className={stats.bridgeConnected ? 'ok-txt' : 'warn-txt'}>
+                {stats.bridgeConnected ? 'Connected' : 'Connecting...'}
+              </strong>
+            </div>
+            <div className="ue5-status-row">
+              <span>UE5 Simulation Client</span>
+              <strong className={stats.ue5SimConnected ? 'ok-txt' : 'warn-txt'}>
+                {stats.ue5SimConnected ? 'Online' : 'Not running'}
+              </strong>
+            </div>
+            <div className="ue5-status-row">
+              <span>UE5 WebRTC Video Streamer</span>
+              <strong className={stats.ue5StreamerConnected ? 'ok-txt' : 'warn-txt'}>
+                {stats.ue5StreamerConnected ? `Ready (${stats.webrtcState})` : 'Waiting for UE5'}
+              </strong>
+            </div>
+          </div>
+          <div className="ue5-launch-hint">
+            On your RTX 5090 workstation, run: <code>.\start-ue5-workstation.ps1</code>
+          </div>
+          <button type="button" className="btn-secondary" onClick={onSwitchToWebGpu}>
+            Switch Back to Local WebGPU
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

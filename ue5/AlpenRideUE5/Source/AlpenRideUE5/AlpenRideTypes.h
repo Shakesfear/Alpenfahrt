@@ -1,0 +1,73 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AlpenRideTypes.generated.h"
+
+USTRUCT(BlueprintType)
+struct FAlpenRideStation
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) double DistanceM = 0.0;
+    UPROPERTY(BlueprintReadOnly) double Latitude = 46.5284;
+    UPROPERTY(BlueprintReadOnly) double Longitude = 8.6092;
+    UPROPERTY(BlueprintReadOnly) double ElevationM = 1175.0;
+    UPROPERTY(BlueprintReadOnly) float HeadingRad = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float RoadWidthM = 6.5f;
+    UPROPERTY(BlueprintReadOnly) FString Surface = TEXT("asphalt");
+    UPROPERTY(BlueprintReadOnly) FString Structure = TEXT("normal");
+};
+
+USTRUCT(BlueprintType)
+struct FAlpenRideRouteData
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) FString RouteId;
+    UPROPERTY(BlueprintReadOnly) FString Name;
+    UPROPERTY(BlueprintReadOnly) bool bIsSwiss = true;
+    UPROPERTY(BlueprintReadOnly) double TotalDistanceM = 0.0;
+    UPROPERTY(BlueprintReadOnly) double OriginLat = 46.5284;
+    UPROPERTY(BlueprintReadOnly) double OriginLon = 8.6092;
+    UPROPERTY(BlueprintReadOnly) double OriginElevationM = 1175.0;
+    UPROPERTY(BlueprintReadOnly) TArray<FAlpenRideStation> Stations;
+};
+
+USTRUCT(BlueprintType)
+struct FAlpenRideRiderPose
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) double Latitude = 46.5284;
+    UPROPERTY(BlueprintReadOnly) double Longitude = 8.6092;
+    UPROPERTY(BlueprintReadOnly) double ElevationM = 1175.0;
+    UPROPERTY(BlueprintReadOnly) double DistanceM = 0.0;
+    UPROPERTY(BlueprintReadOnly) float HeadingRad = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float Grade = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float SpeedMs = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float PowerW = 240.0f;
+    UPROPERTY(BlueprintReadOnly) float CadenceRpm = 85.0f;
+    UPROPERTY(BlueprintReadOnly) float LeanAngleRad = 0.0f;
+    UPROPERTY(BlueprintReadOnly) FString Posture = TEXT("hoods");
+    UPROPERTY(BlueprintReadOnly) FString CameraMode = TEXT("cockpit");
+    UPROPERTY(BlueprintReadOnly) bool bShowCockpit = false;
+    UPROPERTY(BlueprintReadOnly) FString Surface = TEXT("asphalt");
+    UPROPERTY(BlueprintReadOnly) FString Structure = TEXT("normal");
+};
+
+USTRUCT(BlueprintType)
+struct FAlpenRideWeatherState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) FString Preset = TEXT("alpine_morning");
+    UPROPERTY(BlueprintReadOnly) float TimeOfDayHours = 9.0f;
+    UPROPERTY(BlueprintReadOnly) float CloudCover = 0.25f;
+    UPROPERTY(BlueprintReadOnly) float FogDensity = 0.08f;
+    UPROPERTY(BlueprintReadOnly) float FogTopElevationM = 1100.0f;
+    UPROPERTY(BlueprintReadOnly) float PrecipitationMmH = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float FreezingLevelM = 2800.0f;
+    UPROPERTY(BlueprintReadOnly) float WindSpeedMs = 2.0f;
+    UPROPERTY(BlueprintReadOnly) float WindFromDeg = 220.0f;
+    UPROPERTY(BlueprintReadOnly) float Wetness = 0.0f;
+};

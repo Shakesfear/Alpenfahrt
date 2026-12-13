@@ -1,0 +1,23 @@
+using UnrealBuildTool;
+
+public class AlpenRideUE5 : ModuleRules
+{
+    public AlpenRideUE5(ReadOnlyTargetRules Target) : base(Target)
+    {
+        PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+
+        PublicDependencyModuleNames.AddRange(new string[]
+        {
+            "Core",
+            "CoreUObject",
+            "Engine",
+            "InputCore",
+            "WebSockets",
+            "Json",
+            "JsonUtilities",
+            "ProceduralMeshComponent",
+            "RHI",
+            "CesiumRuntime"
+        });
+    }
+}

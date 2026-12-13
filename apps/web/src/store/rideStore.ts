@@ -37,6 +37,8 @@ export const VIRTUAL_GEAR_RATIOS: ReadonlyArray<{
   { label: '50×11', front: 50, rear: 11, ratio: 50 / 11 },
 ];
 
+export type RenderEngineMode = 'webgpu' | 'ue5';
+
 export interface RouteSummaryItem {
   id: string;
   name: string;
@@ -57,6 +59,7 @@ interface RideStoreState {
   cameraMode: CameraMode;
   showCockpit: boolean;
   graphicsQuality: GraphicsQuality;
+  renderEngine: RenderEngineMode;
   riderProfile: RiderProfile;
   ergMode: boolean;
   ergTargetW: number;
@@ -82,6 +85,7 @@ interface RideStoreState {
   setCameraMode: (mode: CameraMode) => void;
   setShowCockpit: (show: boolean) => void;
   setGraphicsQuality: (quality: GraphicsQuality) => void;
+  setRenderEngine: (engine: RenderEngineMode) => void;
   setRiderProfile: (profile: RiderProfile) => void;
   setErgMode: (enabled: boolean) => void;
   setErgTargetW: (watts: number) => void;
@@ -110,6 +114,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   cameraMode: 'cockpit',
   showCockpit: false,
   graphicsQuality: 'high',
+  renderEngine: 'webgpu',
   riderProfile: loadSavedRiderProfile(),
   ergMode: false,
   ergTargetW: 200,
@@ -149,6 +154,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setShowCockpit: (showCockpit) => set({ showCockpit }),
   setGraphicsQuality: (graphicsQuality) => set({ graphicsQuality }),
+  setRenderEngine: (renderEngine) => set({ renderEngine }),
   setRiderProfile: (profile) => {
     const saved = persistRiderProfile(profile);
     set({ riderProfile: saved });

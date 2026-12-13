@@ -81,9 +81,14 @@ builder.Services.AddSingleton<WeatherService>();
 builder.Services.AddSingleton<TileProxyService>();
 builder.Services.AddSingleton<TerrainTileService>();
 builder.Services.AddSingleton<SwissVectorService>();
+builder.Services.AddSingleton<Ue5BridgeHub>();
 
 var app = builder.Build();
 app.UseCors();
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(20),
+});
 
 if (!string.IsNullOrWhiteSpace(webDistDir) && Directory.Exists(webDistDir))
 {
@@ -180,6 +185,44 @@ app.MapGet("/api/host-info", () =>
         certDownloadPath = "/api/cert",
         servingFrontend = !string.IsNullOrWhiteSpace(webDistDir),
     }, AlpenJson.Options);
+});
+
+app.MapGet("/api/ue5/status", (Ue5BridgeHub hub) => Results.Json(hub.GetStatus(), AlpenJson.Options));
+
+app.Map("/ws/sim", async (HttpContext ctx, Ue5BridgeHub hub) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    var role = ctx.Request.Query["role"].FirstOrDefault() ?? "laptop";
+    using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+    await hub.HandleSimSocketAsync(ws, role, ctx.RequestAborted);
+});
+
+app.Map("/ws/ps", async (HttpContext ctx, Ue5BridgeHub hub) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    var role = ctx.Request.Query["role"].FirstOrDefault() ?? "player";
+    using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+    await hub.HandlePixelStreamingSocketAsync(ws, role, ctx.RequestAborted);
+});
+
+// Dedicated path aliases matching UE5 PixelStreaming2 CLI flags (-PixelStreamingURL=ws://127.0.0.1:3001/ws/ps/streamer)
+app.Map("/ws/ps/streamer", async (HttpContext ctx, Ue5BridgeHub hub) =>
+{
+    if (!ctx.WebSockets.IsWebSocketRequest)
+    {
+        ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+    using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+    await hub.HandlePixelStreamingSocketAsync(ws, "streamer", ctx.RequestAborted);
 });
 
 app.MapGet("/api/cert", () =>

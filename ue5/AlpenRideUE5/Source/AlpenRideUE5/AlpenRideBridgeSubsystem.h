@@ -1,0 +1,50 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "AlpenRideTypes.h"
+#include "AlpenRideBridgeSubsystem.generated.h"
+
+class IWebSocket;
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRouteLoaded, const FAlpenRideRouteData&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRiderPoseUpdated, const FAlpenRideRiderPose&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenWeatherUpdated, const FAlpenRideWeatherState&);
+
+/**
+ * Maintains the persistent local WebSocket link (ws://127.0.0.1:3001/ws/sim?role=ue5)
+ * to C# AlpenRide.Api, dispatching incoming route, 60 Hz rider pose, and weather updates
+ * onto the Unreal Engine GameThread.
+ */
+UCLASS()
+class ALPENRIDEUE5_API UAlpenRideBridgeSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+
+public:
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+
+    FOnAlpenRouteLoaded OnRouteLoaded;
+    FOnAlpenRiderPoseUpdated OnRiderPoseUpdated;
+    FOnAlpenWeatherUpdated OnWeatherUpdated;
+
+    const FAlpenRideRouteData& GetActiveRoute() const { return ActiveRoute; }
+    const FAlpenRideRiderPose& GetLatestPose() const { return LatestPose; }
+    const FAlpenRideWeatherState& GetLatestWeather() const { return LatestWeather; }
+    bool HasActiveRoute() const { return ActiveRoute.Stations.Num() >= 2; }
+
+private:
+    void ConnectWebSocket();
+    void ScheduleReconnect();
+    void HandleMessage(const FString& JsonText);
+    void SendUe5Status();
+
+    TSharedPtr<IWebSocket> Socket;
+    FTimerHandle ReconnectTimerHandle;
+    FTimerHandle StatusTimerHandle;
+
+    FAlpenRideRouteData ActiveRoute;
+    FAlpenRideRiderPose LatestPose;
+    FAlpenRideWeatherState LatestWeather;
+};
