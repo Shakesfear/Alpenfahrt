@@ -1,10 +1,36 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { RoutePackage } from '@swiss-cycling/shared';
 
 interface ElevationProfileProps {
   route: RoutePackage;
   currentDistanceM: number;
   onJumpToDistance: (distanceM: number) => void;
+}
+
+export const PROFILE_VIEW_WIDTH = 432;
+export const PROFILE_VIEW_HEIGHT = 76;
+export const PROFILE_PAD_X = 8;
+export const PROFILE_PAD_Y = 10;
+
+/**
+ * Pure helper (unit-tested): maps a horizontal pointer coordinate inside the elevation SVG
+ * (`preserveAspectRatio="none"`) cleanly to a route distance in `[0, totalDistanceM]`,
+ * including exact clicks at the very start (`0 m`) and very end (`totalDistanceM`) of the profile.
+ */
+export function computeProfileScrubDistanceM(
+  clientX: number,
+  rectLeft: number,
+  rectWidth: number,
+  totalDistanceM: number,
+  viewWidth = PROFILE_VIEW_WIDTH,
+  padX = PROFILE_PAD_X,
+): number {
+  if (rectWidth <= 0 || totalDistanceM <= 0) return 0;
+  const relX = (clientX - rectLeft) / rectWidth;
+  const svgX = relX * viewWidth;
+  const usableW = Math.max(1, viewWidth - padX * 2);
+  const progress = Math.max(0, Math.min(1, (svgX - padX) / usableW));
+  return progress * totalDistanceM;
 }
 
 function gradeColor(grade: number): string {
@@ -16,15 +42,39 @@ function gradeColor(grade: number): string {
   return '#38bdf8';
 }
 
+function sampleStationElevation(route: RoutePackage, distanceM: number): number {
+  const stations = route.stations;
+  if (stations.length === 0) return route.minElevationM;
+  if (distanceM <= stations[0]!.distanceM) return stations[0]!.elevationM;
+  const last = stations[stations.length - 1]!;
+  if (distanceM >= last.distanceM) return last.elevationM;
+
+  let lo = 0;
+  let hi = stations.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (stations[mid]!.distanceM <= distanceM) lo = mid;
+    else hi = mid;
+  }
+  const a = stations[lo]!;
+  const b = stations[hi]!;
+  const span = Math.max(1e-4, b.distanceM - a.distanceM);
+  const t = Math.max(0, Math.min(1, (distanceM - a.distanceM) / span));
+  return a.elevationM + (b.elevationM - a.elevationM) * t;
+}
+
 export const ElevationProfile: React.FC<ElevationProfileProps> = ({
   route,
   currentDistanceM,
   onJumpToDistance,
 }) => {
-  const width = 420;
-  const height = 84;
-  const padX = 8;
-  const padY = 10;
+  const width = PROFILE_VIEW_WIDTH;
+  const height = PROFILE_VIEW_HEIGHT;
+  const padX = PROFILE_PAD_X;
+  const padY = PROFILE_PAD_Y;
+
+  const draggingRef = useRef(false);
+  const [hoverDistM, setHoverDistM] = useState<number | null>(null);
 
   const { areaPath, linePath, segments, minEle, eleSpan } = useMemo(() => {
     const stations = route.stations;
@@ -72,35 +122,82 @@ export const ElevationProfile: React.FC<ElevationProfileProps> = ({
     return { areaPath: area, linePath: line, segments: segs, minEle: minE, eleSpan: span };
   }, [route]);
 
-  const progress = Math.max(0, Math.min(1, currentDistanceM / Math.max(1, route.totalDistanceM)));
+  const totalD = Math.max(1, route.totalDistanceM);
+  const progress = Math.max(0, Math.min(1, currentDistanceM / totalD));
   const riderX = padX + progress * (width - padX * 2);
-  const currentStationIdx = Math.min(
-    route.stations.length - 1,
-    Math.floor(progress * (route.stations.length - 1)),
-  );
-  const riderEle = route.stations[currentStationIdx]?.elevationM ?? minEle;
+  const riderEle = sampleStationElevation(route, currentDistanceM);
   const riderY = height - padY - ((riderEle - minEle) / eleSpan) * (height - padY * 2);
 
-  const handleClick = (e: React.MouseEvent<SVGSVGElement>) => {
+  const hoverX =
+    hoverDistM !== null ? padX + Math.max(0, Math.min(1, hoverDistM / totalD)) * (width - padX * 2) : null;
+  const hoverEle = hoverDistM !== null ? sampleStationElevation(route, hoverDistM) : null;
+
+  const scrubFromPointer = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / rect.width;
-    const clamped = Math.max(0, Math.min(0.99, (relX * width - padX) / (width - padX * 2)));
-    onJumpToDistance(clamped * route.totalDistanceM);
+    const targetDist = computeProfileScrubDistanceM(
+      e.clientX,
+      rect.left,
+      rect.width,
+      route.totalDistanceM,
+      width,
+      padX,
+    );
+    onJumpToDistance(targetDist);
+    setHoverDistM(targetDist);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    scrubFromPointer(e);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const targetDist = computeProfileScrubDistanceM(
+      e.clientX,
+      rect.left,
+      rect.width,
+      route.totalDistanceM,
+      width,
+      padX,
+    );
+    setHoverDistM(targetDist);
+    if (draggingRef.current) {
+      onJumpToDistance(targetDist);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    draggingRef.current = false;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
   };
 
   return (
-    <div className="elevation-box" title="Click anywhere on the climb profile to jump there">
+    <div className="elevation-box" title="Click or drag anywhere on the climb profile to jump there">
       <div className="elevation-header">
         <span>{route.name}</span>
         <span className="elevation-meta">
-          {(route.totalDistanceM / 1000).toFixed(1)} km · +{Math.round(route.totalAscentM)} m · Peak{' '}
-          {Math.round(route.maxElevationM)} m
+          {hoverDistM !== null && hoverEle !== null
+            ? `${(hoverDistM / 1000).toFixed(2)} km · ${Math.round(hoverEle)} m`
+            : `${(route.totalDistanceM / 1000).toFixed(1)} km · +${Math.round(route.totalAscentM)} m · Peak ${Math.round(route.maxElevationM)} m`}
         </span>
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
         className="elevation-svg"
-        onClick={handleClick}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onPointerLeave={() => {
+          draggingRef.current = false;
+          setHoverDistM(null);
+        }}
       >
         <defs>
           <linearGradient id="eleFill" x1="0" y1="0" x2="0" y2="1">
@@ -108,8 +205,8 @@ export const ElevationProfile: React.FC<ElevationProfileProps> = ({
             <stop offset="100%" stopColor="#f8fafc" stopOpacity="0.03" />
           </linearGradient>
         </defs>
-        <path d={areaPath} fill="url(#eleFill)" />
-        <path d={linePath} fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth="2.5" />
+        <path d={areaPath} fill="url(#eleFill)" pointerEvents="none" />
+        <path d={linePath} fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth="2.5" pointerEvents="none" />
         {segments.map((seg, i) => (
           <line
             key={i}
@@ -120,8 +217,21 @@ export const ElevationProfile: React.FC<ElevationProfileProps> = ({
             stroke={seg.color}
             strokeWidth="2.4"
             strokeLinecap="round"
+            pointerEvents="none"
           />
         ))}
+        {hoverX !== null && (
+          <line
+            x1={hoverX}
+            y1={padY}
+            x2={hoverX}
+            y2={height - padY}
+            stroke="rgba(56,189,248,0.7)"
+            strokeWidth="1.2"
+            strokeDasharray="2 2"
+            pointerEvents="none"
+          />
+        )}
         <line
           x1={riderX}
           y1={padY}
@@ -129,8 +239,17 @@ export const ElevationProfile: React.FC<ElevationProfileProps> = ({
           y2={height - padY}
           stroke="rgba(255,255,255,0.45)"
           strokeDasharray="3 3"
+          pointerEvents="none"
         />
-        <circle cx={riderX} cy={riderY} r="5" fill="#e11d48" stroke="#ffffff" strokeWidth="2" />
+        <circle
+          cx={riderX}
+          cy={riderY}
+          r="5"
+          fill="#e11d48"
+          stroke="#ffffff"
+          strokeWidth="2"
+          pointerEvents="none"
+        />
       </svg>
     </div>
   );

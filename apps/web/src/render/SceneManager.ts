@@ -298,7 +298,7 @@ export class SceneManager {
 
   public jumpToDistance(distanceM: number): void {
     if (!this.route) return;
-    const clamped = Math.max(0, Math.min(this.route.totalDistanceM - 10, distanceM));
+    const clamped = Math.max(0, Math.min(Math.max(0, this.route.totalDistanceM - 2), distanceM));
     this.physics.reset(clamped, Math.max(3, this.physics.getSpeedMs()));
     this.cameraRig.resetSmoothing();
   }
