@@ -17,6 +17,7 @@
     "dev:api": "dotnet run --project backend/src/AlpenRide.Api/AlpenRide.Api.csproj -c Release",
     "dev:api:node": "npm run start --workspace=@swiss-cycling/api",
     "dev:web": "npm run dev --workspace=@swiss-cycling/web",
+    "start:lan": "powershell -ExecutionPolicy Bypass -File start-lan-host.ps1",
     "test:backend": "dotnet test backend/AlpenRide.sln",
     "clean": "tsc -b --clean"
   },

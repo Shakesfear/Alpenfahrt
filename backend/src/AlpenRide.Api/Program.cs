@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -7,6 +8,8 @@ using AlpenRide.Core;
 using AlpenRide.Geo;
 using AlpenRide.Vector;
 using Microsoft.AspNetCore.Http.Json;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,6 +19,39 @@ if (Environment.GetEnvironmentVariable("CYCLING_DB_PATH") == null && !File.Exist
 {
     var cwdCandidate = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "apps", "api", "data", "cycling-cache.sqlite"));
     if (File.Exists(cwdCandidate)) dbPath = cwdCandidate;
+}
+
+var dataDir = Path.GetDirectoryName(dbPath) ?? Directory.GetCurrentDirectory();
+var lanMode = string.Equals(Environment.GetEnvironmentVariable("LAN_HOST"), "1", StringComparison.OrdinalIgnoreCase)
+    || string.Equals(Environment.GetEnvironmentVariable("LAN_HOST"), "true", StringComparison.OrdinalIgnoreCase);
+var httpPort = int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var parsedHttpPort) ? parsedHttpPort : 3001;
+var httpsPort = int.TryParse(Environment.GetEnvironmentVariable("HTTPS_PORT"), out var parsedHttpsPort) ? parsedHttpsPort : 3443;
+var bindHost = Environment.GetEnvironmentVariable("HOST") ?? (lanMode ? "0.0.0.0" : "127.0.0.1");
+
+LanCertificateBundle? lanCert = null;
+if (lanMode)
+{
+    lanCert = LanCertificateService.EnsureLanCertificate(Path.Combine(dataDir, "certs"));
+    builder.WebHost.ConfigureKestrel(kestrel =>
+    {
+        kestrel.Listen(IPAddress.Any, httpPort);
+        kestrel.Listen(IPAddress.Any, httpsPort, listenOpts =>
+        {
+            listenOpts.UseHttps(lanCert.Certificate);
+        });
+    });
+}
+
+// Resolve production-built static web frontend (apps/web/dist) so one single workstation server hosts UI + API
+string? webDistDir = Environment.GetEnvironmentVariable("WEB_DIST_DIR");
+if (string.IsNullOrWhiteSpace(webDistDir) || !Directory.Exists(webDistDir))
+{
+    var candidates = new[]
+    {
+        Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "apps", "web", "dist")),
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "apps", "web", "dist")),
+    };
+    webDistDir = candidates.FirstOrDefault(d => Directory.Exists(d) && File.Exists(Path.Combine(d, "index.html")));
 }
 
 builder.Services.Configure<JsonOptions>(o =>
@@ -48,6 +84,35 @@ builder.Services.AddSingleton<SwissVectorService>();
 
 var app = builder.Build();
 app.UseCors();
+
+if (!string.IsNullOrWhiteSpace(webDistDir) && Directory.Exists(webDistDir))
+{
+    var fileProvider = new PhysicalFileProvider(webDistDir);
+    var mimeTypes = new FileExtensionContentTypeProvider();
+    mimeTypes.Mappings[".wasm"] = "application/wasm";
+    mimeTypes.Mappings[".glb"] = "model/gltf-binary";
+    mimeTypes.Mappings[".gltf"] = "model/gltf+json";
+    mimeTypes.Mappings[".ktx2"] = "image/ktx2";
+    mimeTypes.Mappings[".terrain"] = "application/octet-stream";
+
+    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = fileProvider,
+        ContentTypeProvider = mimeTypes,
+        OnPrepareResponse = ctx =>
+        {
+            if (ctx.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Context.Response.Headers.CacheControl = "no-cache";
+            }
+            else if (ctx.Context.Request.Path.StartsWithSegments("/assets"))
+            {
+                ctx.Context.Response.Headers.CacheControl = "public, max-age=86400";
+            }
+        },
+    });
+}
 
 var db = app.Services.GetRequiredService<AppDatabase>();
 BundledRoutesSeeder.SeedIfMissing(db);
@@ -90,8 +155,45 @@ app.MapGet("/api/health", (AppDatabase database) => Results.Json(new
     status = "ok",
     service = "AlpenRide.Api (.NET 9 C#)",
     runtime = Environment.Version.ToString(),
+    lanHost = lanMode,
+    servingFrontend = !string.IsNullOrWhiteSpace(webDistDir),
     cache = database.GetCacheStats(),
 }, AlpenJson.Options));
+
+app.MapGet("/api/host-info", () =>
+{
+    var hostname = lanCert?.Hostname ?? Dns.GetHostName();
+    var ips = lanCert?.LanIpv4Addresses ?? LanCertificateService.GetLocalLanIpv4Addresses();
+    var httpsUrls = ips.Select(ip => $"https://{ip}:{httpsPort}").ToList();
+    if (!string.IsNullOrWhiteSpace(hostname))
+    {
+        httpsUrls.Add($"https://{hostname}:{httpsPort}");
+    }
+    return Results.Json(new
+    {
+        hostname,
+        lanMode,
+        httpPort,
+        httpsPort,
+        lanIps = ips,
+        httpsUrls,
+        certDownloadPath = "/api/cert",
+        servingFrontend = !string.IsNullOrWhiteSpace(webDistDir),
+    }, AlpenJson.Options);
+});
+
+app.MapGet("/api/cert", () =>
+{
+    var certFile = lanCert?.CerPath ?? Path.Combine(dataDir, "certs", "alpenride-lan.cer");
+    if (!File.Exists(certFile))
+    {
+        var generated = LanCertificateService.EnsureLanCertificate(Path.Combine(dataDir, "certs"));
+        certFile = generated.CerPath;
+        generated.Certificate.Dispose();
+    }
+    var bytes = File.ReadAllBytes(certFile);
+    return Results.File(bytes, "application/x-x509-ca-cert", "AlpenRide-LAN.cer");
+});
 
 app.MapGet("/api/routes", (AppDatabase database) => Results.Json(new
 {
@@ -448,9 +550,45 @@ app.MapGet("/api/tiles/{layer}/{z:int}/{x:int}/{y:int}", async (
     return Results.File(tile.Value.Data, tile.Value.ContentType);
 });
 
-var port = Environment.GetEnvironmentVariable("PORT") ?? "3001";
-var host = Environment.GetEnvironmentVariable("HOST") ?? "127.0.0.1";
-app.Urls.Add($"http://{host}:{port}");
+if (!string.IsNullOrWhiteSpace(webDistDir) && File.Exists(Path.Combine(webDistDir, "index.html")))
+{
+    var indexHtmlPath = Path.Combine(webDistDir, "index.html");
+    app.MapFallback(async context =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api"))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            await context.Response.WriteAsJsonAsync(new { error = "API endpoint not found" });
+            return;
+        }
+        context.Response.ContentType = "text/html; charset=utf-8";
+        await context.Response.SendFileAsync(indexHtmlPath);
+    });
+}
+
+if (!lanMode)
+{
+    app.Urls.Add($"http://{bindHost}:{httpPort}");
+}
+else if (lanCert != null)
+{
+    Console.WriteLine("======================================================================");
+    Console.WriteLine("  AlpenRide LAN Workstation Host (WebGPU + Web Bluetooth HTTPS Ready)");
+    Console.WriteLine("======================================================================");
+    foreach (var ip in lanCert.LanIpv4Addresses)
+    {
+        Console.WriteLine($"  Laptop URL (HTTPS): https://{ip}:{httpsPort}/");
+    }
+    Console.WriteLine($"  Hostname URL:       https://{lanCert.Hostname}:{httpsPort}/");
+    Console.WriteLine($"  Localhost URL:      https://127.0.0.1:{httpsPort}/");
+    if (lanCert.LanIpv4Addresses.Count > 0)
+    {
+        Console.WriteLine($"  Cert Download:      http://{lanCert.LanIpv4Addresses[0]}:{httpPort}/api/cert");
+    }
+    Console.WriteLine($"  Frontend Static:    {webDistDir ?? "(not built — run npm run build --workspace=@swiss-cycling/web)"}");
+    Console.WriteLine("======================================================================");
+}
+
 app.Run();
 
 public sealed class ImportRouteRequest

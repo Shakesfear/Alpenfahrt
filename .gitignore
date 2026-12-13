@@ -20,6 +20,9 @@ coverage/
 *.sqlite-shm
 *.sqlite-wal
 .cache/
+*.pfx
+*.cer
+apps/api/data/certs/
 
 # Env & OS
 .env
