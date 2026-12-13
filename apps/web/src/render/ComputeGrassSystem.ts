@@ -44,9 +44,9 @@ import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js
 import type { TerrainSystem } from './TerrainSystem.js';
 
 export const COMPUTE_FIELD_SIZE = 64;
-export const COMPUTE_FIELD_HALF_SPAN_M = 68;
-export const MAX_COMPUTE_GRASS = 36_864; // 192 x 192 toroidal GPU grid (~0.71m spacing)
-export const MAX_COMPUTE_FERNS = 4_096;  // 64 x 64 toroidal GPU grid (~1.72m spacing)
+export const COMPUTE_FIELD_HALF_SPAN_M = 60;
+export const MAX_COMPUTE_GRASS = 20_736; // 144 x 144 square toroidal GPU grid (~0.80m spacing)
+export const MAX_COMPUTE_FERNS = 3_136;  // 56 x 56 square toroidal GPU grid (~1.85m spacing)
 
 export interface ComputeGrassBudget {
   grassCount: number;
@@ -56,9 +56,9 @@ export interface ComputeGrassBudget {
 
 export const COMPUTE_GRASS_BUDGETS: Record<GraphicsQuality, ComputeGrassBudget> = {
   low: { grassCount: 0, fernCount: 0, maxDistM: 0 },
-  medium: { grassCount: 12_288, fernCount: 2_048, maxDistM: 46 },
-  high: { grassCount: 24_576, fernCount: 4_096, maxDistM: 58 },
-  ultra: { grassCount: MAX_COMPUTE_GRASS, fernCount: MAX_COMPUTE_FERNS, maxDistM: 66 },
+  medium: { grassCount: 6_400, fernCount: 1_024, maxDistM: 42 },
+  high: { grassCount: 12_544, fernCount: 2_048, maxDistM: 52 },
+  ultra: { grassCount: MAX_COMPUTE_GRASS, fernCount: MAX_COMPUTE_FERNS, maxDistM: 58 },
 };
 
 /**
@@ -164,21 +164,21 @@ export class ComputeGrassSystem {
     this.grassGeom = toInstancedGeometry(grassSrc, this.activeGrassCount);
     this.fernGeom = toInstancedGeometry(fernSrc, this.activeFernCount);
 
-    // Build GPU Compute Shaders for Grass (192x192) & Woodland Ferns (64x64)
+    // Build GPU Compute Shaders for Grass (144x144) & Woodland Ferns (56x56)
     this.grassComputeNode = this.buildComputeKernel(
       this.grassPosScaleAttr,
       this.grassRotTintAttr,
       MAX_COMPUTE_GRASS,
-      192,
-      0.71,
+      144,
+      0.80,
       false,
     );
     this.fernComputeNode = this.buildComputeKernel(
       this.fernPosScaleAttr,
       this.fernRotTintAttr,
       MAX_COMPUTE_FERNS,
-      64,
-      1.72,
+      56,
+      1.85,
       true,
     );
 

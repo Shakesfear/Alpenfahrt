@@ -699,7 +699,7 @@ export class TerrainSystem {
 
       const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = isNear;
-      mesh.castShadow = isNear;
+      mesh.castShadow = false;
       mesh.frustumCulled = true;
       mesh.name = `terrain_${key}`;
 
@@ -788,7 +788,7 @@ export class TerrainSystem {
 
       const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = isNear;
-      mesh.castShadow = isNear;
+      mesh.castShadow = false;
       mesh.frustumCulled = true;
       mesh.name = `terrain_cs_${key}`;
 

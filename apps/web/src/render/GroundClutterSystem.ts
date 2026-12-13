@@ -35,7 +35,7 @@ export function createLushGrassClumpGeometry(): THREE.BufferGeometry {
   const indices: number[] = [];
   let cursor = 0;
 
-  const blades = 11;
+  const blades = 7;
   for (let b = 0; b < blades; b++) {
     const r1 = cHash2(b * 13.7, 4.1);
     const r2 = cHash2(b * 29.3, 9.7);
@@ -53,7 +53,7 @@ export function createLushGrassClumpGeometry(): THREE.BufferGeometry {
 
     const h = 0.22 + r1 * 0.28;
     const lean = 0.11 + r2 * 0.18;
-    const hw = 0.028 + r3 * 0.015;
+    const hw = 0.036 + r3 * 0.018;
 
     const mx = bx + lx * lean * 0.45;
     const mz = bz + lz * lean * 0.45;

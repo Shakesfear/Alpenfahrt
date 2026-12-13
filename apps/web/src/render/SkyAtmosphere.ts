@@ -215,11 +215,11 @@ export class SkyAtmosphere {
     uCloudDaylight: { value: 1.0 },
   };
 
-  private shadowFrustumHalf = 72;
-  private shadowMapSize = 4096;
-  private valleyShadowFrustumHalf = 780;
-  private valleyShadowMapSize = 2048;
-  private useValleyCascade = true;
+  private shadowFrustumHalf = 105;
+  private shadowMapSize = 2048;
+  private valleyShadowFrustumHalf = 0;
+  private valleyShadowMapSize = 0;
+  private useValleyCascade = false;
 
   // Zero-alloc per-frame scratch objects
   private readonly shadowRight = new THREE.Vector3();
@@ -268,23 +268,19 @@ export class SkyAtmosphere {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00025;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.bias = -0.00045;
+    this.sunLight.shadow.normalBias = 0.16;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.valleySunLight = new THREE.DirectionalLight(0xfff1dc, 0.85);
-    this.valleySunLight.castShadow = true;
-    this.valleySunLight.shadow.mapSize.set(this.valleyShadowMapSize, this.valleyShadowMapSize);
+    this.valleySunLight = new THREE.DirectionalLight(0xfff1dc, 0.0);
+    this.valleySunLight.castShadow = false;
+    this.valleySunLight.visible = false;
+    this.valleySunLight.shadow.mapSize.set(1024, 1024);
     this.valleySunLight.shadow.camera.near = 10;
     this.valleySunLight.shadow.camera.far = 2600;
-    const vd = this.valleyShadowFrustumHalf;
-    this.valleySunLight.shadow.camera.left = -vd;
-    this.valleySunLight.shadow.camera.right = vd;
-    this.valleySunLight.shadow.camera.top = vd;
-    this.valleySunLight.shadow.camera.bottom = -vd;
-    this.valleySunLight.shadow.bias = -0.0008;
-    this.valleySunLight.shadow.normalBias = 0.45;
+    this.valleySunLight.shadow.bias = -0.0012;
+    this.valleySunLight.shadow.normalBias = 1.25;
     scene.add(this.valleySunLight);
     scene.add(this.valleySunLight.target);
 
@@ -346,13 +342,9 @@ export class SkyAtmosphere {
     this.sunLight.shadow.camera.far = Math.max(380, frustumHalf * 4.5);
     this.sunLight.shadow.camera.updateProjectionMatrix();
 
-    if (this.sunLight.shadow.mapSize.x !== mapSize) {
-      this.sunLight.shadow.mapSize.set(mapSize, mapSize);
-      if (this.sunLight.shadow.map) {
-        this.sunLight.shadow.map.dispose();
-        this.sunLight.shadow.map = null;
-      }
-    }
+    // Keep shadow map allocation immutable (2048x2048) on WebGPU so switching quality tiers never
+    // destroys a live GPUTexture referenced by cached shadow bindgroups!
+    this.shadowMapSize = this.sunLight.shadow.mapSize.x;
 
     this.useValleyCascade = valleyMapSize > 0 && valleyFrustumHalf > 0;
     this.valleySunLight.castShadow = this.useValleyCascade;

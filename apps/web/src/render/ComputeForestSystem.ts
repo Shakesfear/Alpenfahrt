@@ -42,7 +42,7 @@ import type { TerrainSystem } from './TerrainSystem.js';
 
 export const FOREST_FIELD_SIZE = 80;
 export const FOREST_FIELD_HALF_SPAN_M = 840;
-export const MAX_COMPUTE_FOREST_CLUSTERS = 16_384; // 128 x 128 toroidal GPU grid (5 trees/cluster = 81,920 trees!)
+export const MAX_COMPUTE_FOREST_CLUSTERS = 10_000; // 100 x 100 square toroidal GPU grid (5 trees/cluster = 50,000 trees!)
 export const TREES_PER_GROVE_CLUSTER = 5;
 
 export interface ComputeForestBudget {
@@ -52,9 +52,9 @@ export interface ComputeForestBudget {
 
 export const COMPUTE_FOREST_BUDGETS: Record<GraphicsQuality, ComputeForestBudget> = {
   low: { clusterCount: 0, maxDistM: 0 },
-  medium: { clusterCount: 4_096, maxDistM: 520 },
-  high: { clusterCount: 10_240, maxDistM: 720 },
-  ultra: { clusterCount: MAX_COMPUTE_FOREST_CLUSTERS, maxDistM: 840 },
+  medium: { clusterCount: 2_500, maxDistM: 500 },
+  high: { clusterCount: 6_400, maxDistM: 680 },
+  ultra: { clusterCount: MAX_COMPUTE_FOREST_CLUSTERS, maxDistM: 820 },
 };
 
 const cfHash2 = Fn(([p]: [ReturnType<typeof vec2>]) => {
@@ -157,8 +157,8 @@ export class ComputeForestSystem {
     const posScaleOut = storage(this.posScaleAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
     const rotTintOut = storage(this.rotTintAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
 
-    const gridDim = 128;
-    const spacingM = 12.8;
+    const gridDim = 100;
+    const spacingM = 16.0;
     const spanM = float(gridDim * spacingM);
     const halfSpanM = float(gridDim * spacingM * 0.5);
     const invFieldSpan = float(1.0 / (FOREST_FIELD_HALF_SPAN_M * 2));

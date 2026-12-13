@@ -446,7 +446,7 @@ export class SceneManager {
 
       // Update swisstopo terrain, sweeping volumetric cloud shadows, snowline & wetness
       this.terrain.update(st.lat, st.lon, this.origin);
-      this.nature.snapToTerrain(this.terrain);
+      this.nature.snapToTerrain(this.terrain, false, this.riderVec.x, this.riderVec.z);
       this.roadNetwork.snapToTerrain(this.terrain);
       this.water.snapToTerrain(this.terrain);
       const riderStIdx = Math.max(

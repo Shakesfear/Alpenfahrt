@@ -22,11 +22,11 @@ describe('ComputeForestSystem (Phase W5 Part 2)', () => {
     expect(computeForestLodScale(740, 720)).toBe(0);
   });
 
-  it('scales valley-wide GPU compute forest budgets up to 80,000+ trees on Ultra', () => {
+  it('scales valley-wide GPU compute forest budgets up to 50,000+ trees on Ultra', () => {
     expect(COMPUTE_FOREST_BUDGETS.low.clusterCount).toBe(0);
-    expect(COMPUTE_FOREST_BUDGETS.medium.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThan(15_000);
-    expect(COMPUTE_FOREST_BUDGETS.high.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThan(50_000);
+    expect(COMPUTE_FOREST_BUDGETS.medium.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThan(10_000);
+    expect(COMPUTE_FOREST_BUDGETS.high.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThan(30_000);
     expect(COMPUTE_FOREST_BUDGETS.ultra.clusterCount).toBe(MAX_COMPUTE_FOREST_CLUSTERS);
-    expect(COMPUTE_FOREST_BUDGETS.ultra.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThanOrEqual(80_000);
+    expect(COMPUTE_FOREST_BUDGETS.ultra.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThanOrEqual(50_000);
   });
 });

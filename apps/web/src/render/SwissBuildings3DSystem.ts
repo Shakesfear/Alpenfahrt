@@ -162,10 +162,10 @@ export class SwissBuildings3DSystem {
     // Tune screen-space error & LRU memory budget for crisp village buildings at 60 FPS
     // Note: swisstopo sb3_0 (swissBUILDINGS3D 3.0) nests sub-tilesets 16–20 levels deep before
     // leaf .b3dm files, so maxDepth MUST remain Infinity (default) rather than capping at 16.
-    tiles.errorTarget = 11;
+    tiles.errorTarget = 14;
     tiles.maxDepth = Infinity;
-    tiles.lruCache.minSize = 220;
-    tiles.lruCache.maxSize = 480;
+    tiles.lruCache.minSize = 140;
+    tiles.lruCache.maxSize = 280;
     tiles.downloadQueue.maxJobs = 12;
     tiles.loadSiblings = false;
 
@@ -208,7 +208,7 @@ export class SwissBuildings3DSystem {
             const skirtMesh = new THREE.Mesh(skirtGeom, this.foundationMaterial);
             skirtMesh.name = 'swiss_foundation_plinth';
             skirtMesh.castShadow = false;
-            skirtMesh.receiveShadow = true;
+            skirtMesh.receiveShadow = false;
             skirtMesh.frustumCulled = true;
             foundationMeshes.push({ parent: obj, mesh: skirtMesh });
           }
@@ -256,7 +256,7 @@ export class SwissBuildings3DSystem {
     this.buildingsCamera.fov = camera.fov;
     this.buildingsCamera.aspect = camera.aspect;
     this.buildingsCamera.near = Math.max(0.5, camera.near);
-    this.buildingsCamera.far = 1650;
+    this.buildingsCamera.far = 1250;
     this.buildingsCamera.updateProjectionMatrix();
     this.buildingsCamera.position.copy(camera.position);
     this.buildingsCamera.quaternion.copy(camera.quaternion);

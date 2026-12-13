@@ -230,6 +230,8 @@ export class NatureSystem {
   private boulderInst: THREE.InstancedMesh | null = null;
   private hillsideGrovesVisible = true;
   private lastSnappedTerrainRevision = -1;
+  private lastCompactRiderX = Number.NaN;
+  private lastCompactRiderZ = Number.NaN;
 
   constructor() {
     this.group.name = 'AlpineNatureGroup';
@@ -240,126 +242,154 @@ export class NatureSystem {
     if (this.forestImpostorInst) {
       this.forestImpostorInst.visible = visible;
     }
+    // On WebGPU, ComputeGrassSystem handles roadside grass/ferns on GPU -> hide redundant static CPU grass!
+    if (this.grassInst) {
+      this.grassInst.visible = visible;
+    }
   }
 
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {
     this.group.position.x += delta.x;
     this.group.position.y += delta.y;
     this.group.position.z += delta.z;
+    this.lastCompactRiderX = Number.NaN;
+    this.lastCompactRiderZ = Number.NaN;
   }
 
   /**
-   * Snaps all roadside grass tufts, wildflowers, boulders, and trees directly onto the
-   * exact rendered `swissALTI3D` terrain mesh surface whenever new core/near terrain tiles load.
-   * Instances outside loaded terrain tiles stay hidden (`scale = 0`) so nothing ever floats.
+   * Streams & compacts only the closest active trees, boulders, and (on WebGL2) grass/groves
+   * around the rider onto exact rendered `swissALTI3D` terrain heights (<= 960 instances per mesh,
+   * eliminating millions of wasted off-screen triangles on 60+ km routes and keeping WebGPU UBOs <= 64 KB!).
    */
-  public snapToTerrain(terrain: TerrainSystem, force = false): void {
+  public snapToTerrain(
+    terrain: TerrainSystem,
+    force = false,
+    riderWorldX?: number,
+    riderWorldZ?: number,
+  ): void {
     const rev = terrain.getHeightRevision();
-    if (!force && rev === this.lastSnappedTerrainRevision) return;
+    const hasRider = riderWorldX !== undefined && riderWorldZ !== undefined;
+    const movedFar =
+      hasRider &&
+      (!Number.isFinite(this.lastCompactRiderX) ||
+        (riderWorldX - this.lastCompactRiderX) ** 2 + (riderWorldZ - this.lastCompactRiderZ) ** 2 > 90 * 90);
+    if (!force && rev === this.lastSnappedTerrainRevision && !movedFar) return;
     this.lastSnappedTerrainRevision = rev;
+    if (hasRider) {
+      this.lastCompactRiderX = riderWorldX;
+      this.lastCompactRiderZ = riderWorldZ;
+    }
 
     const gx = this.group.position.x;
     const gy = this.group.position.y;
     const gz = this.group.position.z;
     const dummy = this.snapDummy;
 
-    if (this.grassInst && this.grassList.length > 0) {
-      for (let i = 0; i < this.grassList.length; i++) {
-        const item = this.grassList[i]!;
+    const compactTrees = (
+      list: readonly TreePlacement[],
+      maxCap: number,
+      maxRadiusM: number,
+      yOffset: number,
+      instA: THREE.InstancedMesh | null,
+      instB: THREE.InstancedMesh | null,
+      useTilt: boolean,
+    ) => {
+      if (!instA || list.length === 0) return;
+      const cap = Math.min(maxCap, list.length);
+      const maxR2 = maxRadiusM * maxRadiusM;
+      const rx = hasRider ? riderWorldX - gx : 0;
+      const rz = hasRider ? riderWorldZ - gz : 0;
+
+      // Fast distance pre-filter when rider position is known
+      const hits: Array<{ idx: number; d2: number; groundY: number }> = [];
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i]!;
+        let d2 = 0;
+        if (hasRider) {
+          const dx = item.x - rx;
+          const dz = item.z - rz;
+          d2 = dx * dx + dz * dz;
+          if (d2 > maxR2) continue;
+        }
         const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
         if (groundY !== null) {
-          dummy.position.set(item.x, groundY - gy - 0.06, item.z);
-          dummy.rotation.set(0, item.rot, 0);
-          dummy.scale.set(item.s, item.s, item.s);
-        } else {
-          dummy.position.set(item.x, item.y, item.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0, 0, 0);
+          hits.push({ idx: i, d2, groundY });
         }
-        dummy.updateMatrix();
-        this.grassInst.setMatrixAt(i, dummy.matrix);
       }
-      this.grassInst.instanceMatrix.needsUpdate = true;
+      if (hits.length > cap && hasRider) {
+        hits.sort((a, b) => a.d2 - b.d2);
+      }
+      const count = Math.min(cap, hits.length);
+      for (let slot = 0; slot < count; slot++) {
+        const h = hits[slot]!;
+        const item = list[h.idx]!;
+        dummy.position.set(item.x, h.groundY - gy + yOffset, item.z);
+        dummy.rotation.set(useTilt ? (item.tiltX ?? 0) : 0, item.rot, useTilt ? (item.tiltZ ?? 0) : 0);
+        dummy.scale.set(item.s, item.s, item.s);
+        dummy.updateMatrix();
+        instA.setMatrixAt(slot, dummy.matrix);
+        if (instB) {
+          instB.setMatrixAt(slot, dummy.matrix);
+          instB.setColorAt(slot, item.tint);
+        } else {
+          instA.setColorAt(slot, item.tint);
+        }
+      }
+      instA.count = count;
+      instA.instanceMatrix.needsUpdate = true;
+      if (instB) {
+        instB.count = count;
+        instB.instanceMatrix.needsUpdate = true;
+        if (instB.instanceColor) instB.instanceColor.needsUpdate = true;
+      } else if (instA.instanceColor) {
+        instA.instanceColor.needsUpdate = true;
+      }
+    };
+
+    if (this.grassInst && this.grassInst.visible) {
+      compactTrees(this.grassList, 960, 120, -0.06, this.grassInst, null, false);
     }
 
     if (this.boulderInst && this.boulderList.length > 0) {
+      const cap = Math.min(800, this.boulderList.length);
+      const maxR2 = 380 * 380;
+      const rx = hasRider ? riderWorldX - gx : 0;
+      const rz = hasRider ? riderWorldZ - gz : 0;
+      const hits: Array<{ idx: number; d2: number; groundY: number }> = [];
       for (let i = 0; i < this.boulderList.length; i++) {
         const item = this.boulderList[i]!;
-        const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
-        if (groundY !== null) {
-          dummy.position.set(item.x, groundY - gy - item.s * 0.28, item.z);
-          dummy.rotation.set(item.rx, item.ry, item.rz);
-          dummy.scale.set(item.s, item.s, item.s);
-        } else {
-          dummy.position.set(item.x, item.y, item.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0, 0, 0);
+        let d2 = 0;
+        if (hasRider) {
+          const dx = item.x - rx;
+          const dz = item.z - rz;
+          d2 = dx * dx + dz * dz;
+          if (d2 > maxR2) continue;
         }
-        dummy.updateMatrix();
-        this.boulderInst.setMatrixAt(i, dummy.matrix);
+        const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
+        if (groundY !== null) hits.push({ idx: i, d2, groundY });
       }
+      if (hits.length > cap && hasRider) hits.sort((a, b) => a.d2 - b.d2);
+      const count = Math.min(cap, hits.length);
+      for (let slot = 0; slot < count; slot++) {
+        const h = hits[slot]!;
+        const item = this.boulderList[h.idx]!;
+        dummy.position.set(item.x, h.groundY - gy - item.s * 0.28, item.z);
+        dummy.rotation.set(item.rx, item.ry, item.rz);
+        dummy.scale.set(item.s, item.s, item.s);
+        dummy.updateMatrix();
+        this.boulderInst.setMatrixAt(slot, dummy.matrix);
+        this.boulderInst.setColorAt(slot, item.tint);
+      }
+      this.boulderInst.count = count;
       this.boulderInst.instanceMatrix.needsUpdate = true;
+      if (this.boulderInst.instanceColor) this.boulderInst.instanceColor.needsUpdate = true;
     }
 
-    if (this.spruceTrunkInst && this.spruceCrownInst && this.spruceList.length > 0) {
-      for (let i = 0; i < this.spruceList.length; i++) {
-        const item = this.spruceList[i]!;
-        const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
-        if (groundY !== null) {
-          dummy.position.set(item.x, groundY - gy - 0.38, item.z);
-          dummy.rotation.set(item.tiltX ?? 0, item.rot, item.tiltZ ?? 0);
-          dummy.scale.set(item.s, item.s, item.s);
-        } else {
-          dummy.position.set(item.x, item.y, item.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0, 0, 0);
-        }
-        dummy.updateMatrix();
-        this.spruceTrunkInst.setMatrixAt(i, dummy.matrix);
-        this.spruceCrownInst.setMatrixAt(i, dummy.matrix);
-      }
-      this.spruceTrunkInst.instanceMatrix.needsUpdate = true;
-      this.spruceCrownInst.instanceMatrix.needsUpdate = true;
-    }
+    compactTrees(this.spruceList, 960, 620, -0.38, this.spruceTrunkInst, this.spruceCrownInst, true);
+    compactTrees(this.broadleafList, 960, 620, -0.35, this.broadleafTrunkInst, this.broadleafCrownInst, true);
 
-    if (this.broadleafTrunkInst && this.broadleafCrownInst && this.broadleafList.length > 0) {
-      for (let i = 0; i < this.broadleafList.length; i++) {
-        const item = this.broadleafList[i]!;
-        const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
-        if (groundY !== null) {
-          dummy.position.set(item.x, groundY - gy - 0.35, item.z);
-          dummy.rotation.set(item.tiltX ?? 0, item.rot, item.tiltZ ?? 0);
-          dummy.scale.set(item.s, item.s, item.s);
-        } else {
-          dummy.position.set(item.x, item.y, item.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0, 0, 0);
-        }
-        dummy.updateMatrix();
-        this.broadleafTrunkInst.setMatrixAt(i, dummy.matrix);
-        this.broadleafCrownInst.setMatrixAt(i, dummy.matrix);
-      }
-      this.broadleafTrunkInst.instanceMatrix.needsUpdate = true;
-      this.broadleafCrownInst.instanceMatrix.needsUpdate = true;
-    }
-
-    if (this.forestImpostorInst && this.forestImpostorList.length > 0) {
-      for (let i = 0; i < this.forestImpostorList.length; i++) {
-        const item = this.forestImpostorList[i]!;
-        const groundY = terrain.sampleHeightAt(item.x + gx, item.z + gz);
-        if (groundY !== null) {
-          dummy.position.set(item.x, groundY - gy - 1.4, item.z);
-          dummy.rotation.set(0, item.rot, 0);
-          dummy.scale.set(item.s, item.s, item.s);
-        } else {
-          dummy.position.set(item.x, item.y, item.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(0, 0, 0);
-        }
-        dummy.updateMatrix();
-        this.forestImpostorInst.setMatrixAt(i, dummy.matrix);
-      }
-      this.forestImpostorInst.instanceMatrix.needsUpdate = true;
+    if (this.forestImpostorInst && this.forestImpostorInst.visible) {
+      compactTrees(this.forestImpostorList, 960, 950, -1.4, this.forestImpostorInst, null, false);
     }
   }
 
@@ -679,12 +709,15 @@ export class NatureSystem {
       });
       applyWindSwayTsl(crownMat, this.windUniforms, 0.0022, 1.5, 0.48, 7.2);
 
-      const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, spruceList.length);
-      const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, spruceList.length);
+      const spruceCap = Math.min(960, spruceList.length);
+      const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, spruceCap);
+      const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, spruceCap);
+      trunkInst.count = 0;
+      crownInst.count = 0;
       trunkInst.frustumCulled = false;
       crownInst.frustumCulled = false;
 
-      for (let i = 0; i < spruceList.length; i++) {
+      for (let i = 0; i < spruceCap; i++) {
         const item = spruceList[i]!;
         trunkInst.setMatrixAt(i, dummy.matrix);
         crownInst.setMatrixAt(i, dummy.matrix);
@@ -727,12 +760,15 @@ export class NatureSystem {
       });
       applyWindSwayTsl(crownMat, this.windUniforms, 0.0028, 2.2, 0.56, 5.8);
 
-      const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, broadleafList.length);
-      const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, broadleafList.length);
+      const beechCap = Math.min(960, broadleafList.length);
+      const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, beechCap);
+      const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, beechCap);
+      trunkInst.count = 0;
+      crownInst.count = 0;
       trunkInst.frustumCulled = false;
       crownInst.frustumCulled = false;
 
-      for (let i = 0; i < broadleafList.length; i++) {
+      for (let i = 0; i < beechCap; i++) {
         const item = broadleafList[i]!;
         trunkInst.setMatrixAt(i, dummy.matrix);
         crownInst.setMatrixAt(i, dummy.matrix);
@@ -763,9 +799,12 @@ export class NatureSystem {
       });
       applyWindSwayTsl(grassMat, this.windUniforms, 0.16, 0.05, 0.62, 0.34);
 
-      const grassInst = new THREE.InstancedMesh(grassGeom, grassMat, grassList.length);
+      const grassCap = Math.min(960, grassList.length);
+      const grassInst = new THREE.InstancedMesh(grassGeom, grassMat, grassCap);
+      grassInst.count = 0;
       grassInst.frustumCulled = false;
-      for (let i = 0; i < grassList.length; i++) {
+      grassInst.visible = this.hillsideGrovesVisible;
+      for (let i = 0; i < grassCap; i++) {
         const item = grassList[i]!;
         grassInst.setMatrixAt(i, dummy.matrix);
         grassInst.setColorAt(i, item.tint);
@@ -790,9 +829,11 @@ export class NatureSystem {
       });
       applyWindSwayTsl(impMat, this.windUniforms, 0.0008, 2.0, 0.28, 10.0);
 
-      const impInst = new THREE.InstancedMesh(impGeom, impMat, forestImpostorList.length);
+      const impCap = Math.min(960, forestImpostorList.length);
+      const impInst = new THREE.InstancedMesh(impGeom, impMat, impCap);
+      impInst.count = 0;
       impInst.frustumCulled = false;
-      for (let i = 0; i < forestImpostorList.length; i++) {
+      for (let i = 0; i < impCap; i++) {
         const item = forestImpostorList[i]!;
         impInst.setMatrixAt(i, dummy.matrix);
         impInst.setColorAt(i, item.tint);
@@ -817,9 +858,11 @@ export class NatureSystem {
         metalness: 0.04,
       });
       applyAerialPerspectiveToMaterial(rockMat, 'alpine-boulder');
-      const rockInst = new THREE.InstancedMesh(rockGeom, rockMat, boulderList.length);
+      const rockCap = Math.min(800, boulderList.length);
+      const rockInst = new THREE.InstancedMesh(rockGeom, rockMat, rockCap);
+      rockInst.count = 0;
       rockInst.frustumCulled = false;
-      for (let i = 0; i < boulderList.length; i++) {
+      for (let i = 0; i < rockCap; i++) {
         const item = boulderList[i]!;
         rockInst.setMatrixAt(i, dummy.matrix);
         rockInst.setColorAt(i, item.tint);

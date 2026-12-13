@@ -29,7 +29,7 @@ describe('ComputeGrassSystem (Phase W5)', () => {
 
   it('scales GPU compute instance budgets monotonically across quality tiers', () => {
     expect(COMPUTE_GRASS_BUDGETS.low.grassCount).toBe(0);
-    expect(COMPUTE_GRASS_BUDGETS.medium.grassCount).toBeGreaterThan(10_000);
+    expect(COMPUTE_GRASS_BUDGETS.medium.grassCount).toBeGreaterThan(5_000);
     expect(COMPUTE_GRASS_BUDGETS.high.grassCount).toBeGreaterThan(COMPUTE_GRASS_BUDGETS.medium.grassCount);
     expect(COMPUTE_GRASS_BUDGETS.ultra.grassCount).toBe(MAX_COMPUTE_GRASS);
     expect(COMPUTE_GRASS_BUDGETS.ultra.fernCount).toBe(MAX_COMPUTE_FERNS);

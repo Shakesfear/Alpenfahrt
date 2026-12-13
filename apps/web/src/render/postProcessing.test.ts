@@ -9,7 +9,8 @@ describe('Phase R3 Graphics Quality Presets & GPU Budgets', () => {
     expect(specs[0]!.usePostProcessing).toBe(false);
     expect(specs[1]!.useGtao).toBe(true);
     expect(specs[2]!.useSmaa).toBe(true);
-    expect(specs[2]!.shadowMapSize).toBe(4096);
+    expect(specs[2]!.shadowMapSize).toBeGreaterThanOrEqual(2048);
+    expect(specs[3]!.shadowMapSize).toBeGreaterThanOrEqual(2048);
     expect(specs[3]!.gtaoSamples).toBeGreaterThan(specs[2]!.gtaoSamples);
 
     for (let i = 1; i < specs.length; i++) {
