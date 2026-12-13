@@ -500,6 +500,9 @@ export class SceneManager {
         tel.speedMs,
         tel.cadenceRpm,
         tel.leanAngleRad,
+        tel.powerW,
+        tel.grade,
+        tel.posture,
       );
 
       this.sky.update(
