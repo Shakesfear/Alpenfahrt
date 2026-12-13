@@ -1287,7 +1287,7 @@ export const App: React.FC = () => {
               <input
                 type="range"
                 min={5.5}
-                max={21.5}
+                max={23.5}
                 step={0.25}
                 value={weather.timeOfDayHours}
                 onChange={(e) =>

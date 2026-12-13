@@ -18,7 +18,9 @@ import {
   normalize,
   positionLocal,
   select,
+  sin,
   smoothstep,
+  step,
   uniform,
   uv,
   vec2,
@@ -70,6 +72,71 @@ const skyFbm = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
   return v0.add(v1).add(v2).add(v3);
 });
 
+/**
+ * Evaluates one isotropic cube-face projected star layer with jittered circular pinpoint cores,
+ * realistic blackbody spectral star colors (warm K/M -> pure white A/F -> sapphire O/B),
+ * and subtle elevation-dependent atmospheric scintillation (twinkle).
+ */
+function sampleAlpineStarLayer(
+  cubeUv: ReturnType<typeof vec2>,
+  faceSeed: ReturnType<typeof vec2>,
+  freq: number,
+  threshold: number,
+  baseRadius: number,
+  intensityScale: number,
+  uTime: ReturnType<typeof uniform<number>>,
+  elevH: ReturnType<typeof float>,
+): ReturnType<typeof vec3> {
+  const scaled = cubeUv.mul(freq);
+  const cell = floor(scaled);
+  const local = fract(scaled);
+  const seed = cell.add(faceSeed);
+
+  const prob = skyHash21(seed);
+  const exists = step(threshold, prob);
+
+  // Jitter star center strictly inside [0.22, 0.78] so circular discs never clip on cell borders
+  const jx = skyHash21(seed.add(vec2(19.37, 73.11))).mul(0.56).add(0.22);
+  const jy = skyHash21(seed.add(vec2(81.23, 14.91))).mul(0.56).add(0.22);
+  const magHash = skyHash21(seed.add(vec2(47.61, 29.43)));
+  const tempHash = skyHash21(seed.add(vec2(63.17, 91.57)));
+  const phaseHash = skyHash21(seed.add(vec2(11.83, 55.29)));
+
+  const dist = length(local.sub(vec2(jx, jy)));
+  const mag2 = magHash.mul(magHash);
+  const mag4 = mag2.mul(mag2);
+  const radius = float(baseRadius).mul(float(0.55).add(mag4.mul(0.85)));
+
+  // Sharp astronomical pinpoint core + tight Airy diffraction glint for only the brightest stars
+  const core = float(1.0).sub(smoothstep(radius.mul(0.12), radius, dist));
+  const halo = float(1.0).sub(smoothstep(radius.mul(0.35), radius.mul(1.85), dist)).mul(0.18).mul(mag4);
+
+  // Subtle atmospheric scintillation (slightly livelier near horizon, steadier at zenith)
+  const twinkleAmp = mix(float(0.22), float(0.06), clamp(elevH.mul(2.2), 0.0, 1.0));
+  const twinkleSpeed = mix(float(1.6), float(4.2), phaseHash);
+  const twinkle = float(1.0).sub(twinkleAmp).add(
+    sin(uTime.mul(twinkleSpeed).add(phaseHash.mul(62.83))).mul(0.5).add(0.5).mul(twinkleAmp),
+  );
+
+  // Realistic stellar blackbody color palette: warm gold -> crisp white -> cool sapphire
+  const warmStar = vec3(1.0, 0.82, 0.64);
+  const whiteStar = vec3(0.98, 0.98, 1.0);
+  const blueStar = vec3(0.74, 0.87, 1.0);
+  const starTint = mix(
+    mix(warmStar, whiteStar, smoothstep(0.0, 0.55, tempHash)),
+    blueStar,
+    smoothstep(0.55, 1.0, tempHash),
+  );
+
+  const brightness = exists
+    .mul(core.add(halo))
+    .mul(float(0.28).add(mag2.mul(0.95)))
+    .mul(twinkle)
+    .mul(intensityScale);
+
+  return starTint.mul(brightness);
+}
+
 function createTslSkyMaterial(uniforms: {
   uTopColor: ReturnType<typeof uniform<THREE.Color>>;
   uHorizonColor: ReturnType<typeof uniform<THREE.Color>>;
@@ -116,6 +183,59 @@ function createTslSkyMaterial(uniforms: {
       .mul(float(1.0).sub(uniforms.uCloudCover.mul(0.92)));
     col.addAssign(uniforms.uSunColor.mul(mieWide.add(mieTight).add(sunDisk)));
 
+    // Crisp Alpine Night Sky (rendered BEHIND clouds so night clouds naturally occlude stars & moon!)
+    const nightWeight = clamp(float(1.0).sub(uniforms.uDaylight.mul(3.6)), 0.0, 1.0)
+      .mul(smoothstep(0.015, 0.15, h));
+
+    // Isotropic 6-face cube-map projection on unit sphere (zero horizon stretching & zero pole pinching!)
+    const ad = abs(dir);
+    const isYFace = ad.y.greaterThanEqual(ad.x).and(ad.y.greaterThanEqual(ad.z));
+    const isXFace = ad.x.greaterThanEqual(ad.z);
+    const uvY = dir.xz.div(max(ad.y, float(0.001)));
+    const uvX = dir.zy.div(max(ad.x, float(0.001)));
+    const uvZ = dir.xy.div(max(ad.z, float(0.001)));
+    const cubeUv = select(isYFace, uvY, select(isXFace, uvX, uvZ));
+
+    const faceSeedX = select(
+      isYFace,
+      float(13.0),
+      select(isXFace, select(dir.x.greaterThanEqual(0.0), float(41.0), float(73.0)), select(dir.z.greaterThanEqual(0.0), float(109.0), float(157.0))),
+    );
+    const faceSeed = vec2(faceSeedX, faceSeedX.mul(1.73));
+
+    // Layer 1: Primary bright Swiss alpine stars; Layer 2: Dense fine pinpoint background stars
+    const brightStars = sampleAlpineStarLayer(cubeUv, faceSeed, 86.0, 0.942, 0.072, 1.55, uniforms.uTime, h);
+    const fineStars = sampleAlpineStarLayer(cubeUv, faceSeed.add(vec2(311.0, 197.0)), 196.0, 0.895, 0.078, 0.72, uniforms.uTime, h);
+
+    // Subtle high-altitude Alpine Milky Way band arcing obliquely across the night sky
+    const galPlane = dot(dir, vec3(0.46, 0.56, 0.69));
+    const galCore = float(1.0).sub(smoothstep(0.0, 0.34, abs(galPlane)));
+    const galDust = skyFbm(cubeUv.mul(2.8).add(vec2(4.2, 1.9)));
+    const galRift = smoothstep(0.36, 0.74, skyFbm(cubeUv.mul(5.5).add(vec2(11.3, 6.1))));
+    const milkyWay = vec3(0.20, 0.26, 0.38)
+      .mul(galCore.mul(galCore))
+      .mul(galDust.mul(0.85).add(0.15))
+      .mul(float(1.0).sub(galRift.mul(0.45)))
+      .mul(0.22);
+
+    // Realistic ~0.7 deg Alpine Moon with subtle lunar maria texture & atmospheric halo
+    const moonDir = normalize(vec3(-0.46, 0.42, -0.78));
+    const moonDot = max(dot(dir, moonDir), float(0.0));
+    const m2 = moonDot.mul(moonDot);
+    const m4 = m2.mul(m2);
+    const m16 = m4.mul(m4).mul(m4).mul(m4);
+    const m64 = m16.mul(m16).mul(m16).mul(m16);
+    const moonHalo = m16.mul(0.032).add(m64.mul(0.095));
+    const moonDisc = smoothstep(0.99982, 0.99990, moonDot);
+    const moonMaria = skyFbm(cubeUv.mul(48.0)).mul(0.32).add(0.72);
+    const moonGlareMask = clamp(float(1.0).sub(moonHalo.mul(4.5)).sub(moonDisc), 0.0, 1.0);
+    const moonCol = vec3(0.74, 0.82, 0.95).mul(moonHalo)
+      .add(vec3(0.95, 0.96, 0.98).mul(moonDisc).mul(moonMaria).mul(1.75));
+
+    col.addAssign(
+      brightStars.add(fineStars).add(milkyWay).mul(moonGlareMask).add(moonCol).mul(nightWeight),
+    );
+
     // Multi-layered volumetric-style alpine cumulus clouds
     const aboveHorizon = smoothstep(0.015, 0.14, h);
     const cloudUv = dir.xz.div(max(h, float(0.0)).add(0.16)).mul(0.95);
@@ -153,15 +273,6 @@ function createTslSkyMaterial(uniforms: {
 
     const cloudCol = mix(cloudShadow, cloudBright, selfShadow).add(uniforms.uSunColor.mul(silverLining));
     col.assign(mix(col, cloudCol, cloudMask.mul(float(0.78).add(uniforms.uCloudCover.mul(0.2)))));
-
-    // Crisp alpine night stars when sun is below horizon
-    const nightWeight = clamp(float(1.0).sub(uniforms.uDaylight.mul(4.0)), 0.0, 1.0)
-      .mul(float(1.0).sub(uniforms.uCloudCover))
-      .mul(smoothstep(0.06, 0.18, h));
-    const starGrid = floor(dir.xz.div(max(h, float(0.0)).add(0.25)).mul(180.0));
-    const starVal = skyHash21(starGrid);
-    const starMask = smoothstep(0.9965, 0.9999, starVal).mul(nightWeight);
-    col.addAssign(vec3(0.85, 0.92, 1.0).mul(starMask));
 
     return vec4(col, float(1.0));
   });
@@ -228,11 +339,11 @@ export class SkyAtmosphere {
   private readonly valleySnappedCenter = new THREE.Vector3();
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly dayTopCol = new THREE.Color();
-  private readonly nightTopCol = new THREE.Color(0x040812);
+  private readonly nightTopCol = new THREE.Color(0x02050d);
   private readonly overcastTopCol = new THREE.Color(0x55606b);
   private readonly topColorScratch = new THREE.Color();
   private readonly dayHorizonCol = new THREE.Color();
-  private readonly nightHorizonCol = new THREE.Color(0x0b1322);
+  private readonly nightHorizonCol = new THREE.Color(0x091324);
   private readonly overcastHorizonCol = new THREE.Color(0x838e99);
   private readonly goldenHorizonCol = new THREE.Color(0xf69a55);
   private readonly horizonColorScratch = new THREE.Color();
