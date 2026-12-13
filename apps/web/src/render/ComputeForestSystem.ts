@@ -259,8 +259,9 @@ export class ComputeForestSystem {
   }
 
   /**
-   * One-shot GPU bake of 6x6 (36-view) octahedral impostor atlases from our real 3D
-   * `@dgreenheck/ez-tree` European Oak & Alpine Pine models (~20ms once at startup).
+   * One-shot sequential GPU bake of 8x8 (64-view, 1024x1024 POT) octahedral impostor atlases
+   * from our real 3D `@dgreenheck/ez-tree` European Oak & Alpine Pine models.
+   * Runs sequentially (never concurrent Promise.all on WebGPURenderer!) so render targets never collide.
    */
   public async bakeImpostors(renderer: WebGPURenderer): Promise<void> {
     if (this.bakeStarted) return;
@@ -268,10 +269,8 @@ export class ComputeForestSystem {
     try {
       const pack = await loadSwissBotanicalAssetPack();
       if (!pack) return;
-      const [oakImp, pineImp] = await Promise.all([
-        bakeOctahedralTreeImpostor(renderer, pack.oak, 0x749452),
-        bakeOctahedralTreeImpostor(renderer, pack.pine, 0x4c6e46),
-      ]);
+      const oakImp = await bakeOctahedralTreeImpostor(renderer, pack.oak, 0x749452);
+      const pineImp = await bakeOctahedralTreeImpostor(renderer, pack.pine, 0x4c6e46);
       this.oakImpostor = oakImp;
       this.pineImpostor = pineImp;
       this.uOakQuadSize.value = oakImp.quadSizeM;

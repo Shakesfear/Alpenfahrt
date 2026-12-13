@@ -975,7 +975,8 @@ export class NatureSystem {
       this.disposables.push(rockGeom, rockMat);
       this.group.add(rockInst);
 
-      // Progressively upgrade alpine boulders to real CC0 Poly Haven photogrammetry `rock_07.gltf`!
+      // Progressively upgrade alpine boulders to real CC0 Poly Haven photogrammetry `rock_07.gltf`
+      // using a fresh InstancedMesh (never mutate geometry/material on a live WebGPU InstancedMesh!).
       void loadPolyHavenGltfAsset('/assets/models/rock_07/rock_07.gltf', 2.0, false).then((asset) => {
         if (!asset || this.buildGeneration !== genId || !this.boulderInst) {
           asset?.dispose();
@@ -989,9 +990,18 @@ export class NatureSystem {
           roughness: 0.92,
           metalness: 0.02,
         });
-        this.boulderInst.geometry = asset.geometry;
-        this.boulderInst.material = phMat;
+        const oldBoulder = this.boulderInst;
+        const cap = Math.min(800, this.boulderList.length);
+        const freshInst = new THREE.InstancedMesh(asset.geometry, phMat, cap);
+        freshInst.count = 0;
+        freshInst.frustumCulled = false;
+        freshInst.castShadow = true;
+        freshInst.receiveShadow = true;
+        this.group.remove(oldBoulder);
+        this.group.add(freshInst);
+        this.boulderInst = freshInst;
         this.disposables.push(asset, phMat);
+        this.lastSnappedTerrainRevision = -1;
       });
     }
 
@@ -1000,7 +1010,8 @@ export class NatureSystem {
       this.snapToTerrain(terrain, true);
     }
 
-    // If ez-tree botanical pack wasn't cached yet on initial build, load it asynchronously and upgrade hero trees + bushes!
+    // If ez-tree botanical pack wasn't cached yet on initial build, load it asynchronously and swap in
+    // fresh InstancedMeshes (never mutate .geometry/.material on an already-bound WebGPU InstancedMesh!).
     if (!ezPack) {
       void loadSwissBotanicalAssetPack().then((pack) => {
         if (!pack || this.buildGeneration !== genId) return;
@@ -1025,10 +1036,21 @@ export class NatureSystem {
             metalness: 0.0,
           });
           applyWindSwayTsl(pCrownM, this.windUniforms, 0.0018, 1.8, 0.45, 11.0);
-          this.spruceTrunkInst.geometry = pTrunkG;
-          this.spruceTrunkInst.material = pTrunkM;
-          this.spruceCrownInst.geometry = pCrownG;
-          this.spruceCrownInst.material = pCrownM;
+          const cap = Math.min(420, this.spruceList.length);
+          const newTrunk = new THREE.InstancedMesh(pTrunkG, pTrunkM, cap);
+          const newCrown = new THREE.InstancedMesh(pCrownG, pCrownM, cap);
+          newTrunk.count = 0;
+          newCrown.count = 0;
+          newTrunk.frustumCulled = false;
+          newCrown.frustumCulled = false;
+          newTrunk.castShadow = true;
+          newTrunk.receiveShadow = true;
+          newCrown.castShadow = true;
+          newCrown.receiveShadow = true;
+          this.group.remove(this.spruceTrunkInst, this.spruceCrownInst);
+          this.group.add(newTrunk, newCrown);
+          this.spruceTrunkInst = newTrunk;
+          this.spruceCrownInst = newCrown;
           this.disposables.push(pTrunkG, pTrunkM, pCrownG, pCrownM);
         }
         if (this.broadleafTrunkInst && this.broadleafCrownInst) {
@@ -1052,10 +1074,21 @@ export class NatureSystem {
             metalness: 0.0,
           });
           applyWindSwayTsl(oCrownM, this.windUniforms, 0.0020, 2.4, 0.56, 9.5);
-          this.broadleafTrunkInst.geometry = oTrunkG;
-          this.broadleafTrunkInst.material = oTrunkM;
-          this.broadleafCrownInst.geometry = oCrownG;
-          this.broadleafCrownInst.material = oCrownM;
+          const cap = Math.min(520, this.broadleafList.length);
+          const newTrunk = new THREE.InstancedMesh(oTrunkG, oTrunkM, cap);
+          const newCrown = new THREE.InstancedMesh(oCrownG, oCrownM, cap);
+          newTrunk.count = 0;
+          newCrown.count = 0;
+          newTrunk.frustumCulled = false;
+          newCrown.frustumCulled = false;
+          newTrunk.castShadow = true;
+          newTrunk.receiveShadow = true;
+          newCrown.castShadow = true;
+          newCrown.receiveShadow = true;
+          this.group.remove(this.broadleafTrunkInst, this.broadleafCrownInst);
+          this.group.add(newTrunk, newCrown);
+          this.broadleafTrunkInst = newTrunk;
+          this.broadleafCrownInst = newCrown;
           this.disposables.push(oTrunkG, oTrunkM, oCrownG, oCrownM);
         }
         if (this.bushList.length > 0 && !this.bushTrunkInst) {
@@ -1090,8 +1123,8 @@ export class NatureSystem {
           this.bushCrownInst = bCrownInst;
           this.disposables.push(bTrunkG, bTrunkM, bCrownG, bCrownM);
           this.group.add(bTrunkInst, bCrownInst);
-          this.lastSnappedTerrainRevision = -1;
         }
+        this.lastSnappedTerrainRevision = -1;
       });
     }
   }

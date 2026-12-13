@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { MeshStandardNodeMaterial, type WebGPURenderer } from 'three/webgpu';
 import { waitForTexturesReady, type BotanicalSpeciesAsset } from './botanicalAssetLoader.js';
 
-export const IMPOSTOR_GRID_DIM = 6; // 6 x 6 = 36 hemisphere viewpoints per species
-export const IMPOSTOR_CELL_PX = 256;
-export const IMPOSTOR_ATLAS_PX = IMPOSTOR_GRID_DIM * IMPOSTOR_CELL_PX; // 1536 x 1536 RGBA
+export const IMPOSTOR_GRID_DIM = 8; // 8 x 8 = 64 hemisphere viewpoints per species
+export const IMPOSTOR_CELL_PX = 128;
+export const IMPOSTOR_ATLAS_PX = IMPOSTOR_GRID_DIM * IMPOSTOR_CELL_PX; // Exact 1024 x 1024 Power-Of-Two RGBA!
 
 /**
  * Pure helper (unit-tested): encodes a unit upper-hemisphere direction `(x, y>=0, z)`

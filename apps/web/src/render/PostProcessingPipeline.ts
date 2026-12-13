@@ -141,6 +141,7 @@ export class PostProcessingPipeline {
   private readonly camera: THREE.PerspectiveCamera;
 
   private postProcessing: PostProcessing | null = null;
+  private scenePass: ReturnType<typeof pass> | null = null;
   private quality: GraphicsQuality = 'high';
 
   constructor(
@@ -171,8 +172,7 @@ export class PostProcessingPipeline {
   }
 
   public render(): void {
-    const spec = GRAPHICS_QUALITY_PRESETS[this.quality];
-    if (!spec.usePostProcessing || !this.postProcessing) {
+    if (!this.postProcessing) {
       this.renderer.render(this.scene, this.camera);
       return;
     }
@@ -180,37 +180,48 @@ export class PostProcessingPipeline {
   }
 
   private rebuild(): void {
-    this.disposePipeline();
-
     const spec = GRAPHICS_QUALITY_PRESETS[this.quality];
-    if (!spec.usePostProcessing) return;
 
-    const post = new PostProcessing(this.renderer);
-
-    // Single-pass MRT captures scene color, view-space normals, hardware depth, and SSR mask in ONE pass!
-    // Using a consistent 3-target MRT layout across Med/High/Ultra avoids Three.js 0.174 WebGPU RenderPipeline
-    // cache-key collisions when toggling Ultra SSR at runtime (WebGPUBackend.getRenderCacheKey omits target count).
-    const scenePass = pass(this.scene, this.camera);
-    if (spec.useGtao) {
-      // Mask SSR strictly to smooth reflective surfaces (alpine lakes & wet puddles), early-discarding 95%+ of pixels!
+    // Allocate the single 3-target MRT scenePass ONCE and reuse it across ALL quality tiers
+    // (Low, Med, High, Ultra). Keeping a single consistent 3-target MRT layout prevents Three.js
+    // 0.174 WebGPU's targets[1] CreateRenderPipeline crash on Low <-> Med switches AND prevents
+    // destroying live scenePass GPUTextures (Invalid TextureView) while toggling quality!
+    if (!this.scenePass) {
+      const sp = pass(this.scene, this.camera);
       const ssrMaskNode = step(0.02, metalness).mul(float(1.0).sub(smoothstep(0.08, 0.30, roughness)));
-      scenePass.setMRT(
+      sp.setMRT(
         mrt({
           output,
           normal: normalView,
           ssrMask: ssrMaskNode,
         }),
       );
+      this.scenePass = sp;
     }
 
+    if (!this.postProcessing) {
+      this.postProcessing = new PostProcessing(this.renderer);
+    }
+
+    const scenePass = this.scenePass;
     const sceneColorTex = scenePass.getTextureNode('output');
+    const sceneNormal = scenePass.getTextureNode('normal');
+    const sceneSsrMask = scenePass.getTextureNode('ssrMask');
+
     // Guard HDR buffer against NaN/Inf before SSR, bloom, or grading
     let colorRgb: ReturnType<typeof vec3> = vec3(clamp(sceneColorTex.rgb, vec3(0.0), vec3(24.0)));
+
+    // Low tier: zero post-processing overhead (direct passthrough while keeping 3-target MRT live)
+    if (!spec.usePostProcessing) {
+      colorRgb = vec3(colorRgb.add(sceneNormal.r.mul(0.0)).add(sceneSsrMask.r.mul(0.0)));
+      this.postProcessing.outputNode = vec4(colorRgb, sceneColorTex.a);
+      this.postProcessing.needsUpdate = true;
+      return;
+    }
 
     // 1. Half-resolution Ground-Truth Ambient Occlusion (4x faster than full-res!)
     if (spec.useGtao) {
       const sceneDepth = scenePass.getTextureNode('depth');
-      const sceneNormal = scenePass.getTextureNode('normal');
       const aoPass = ao(sceneDepth, sceneNormal, this.camera);
       aoPass.resolutionScale = spec.gtaoResolutionScale;
       aoPass.samples.value = spec.gtaoSamples;
@@ -253,7 +264,6 @@ export class PostProcessingPipeline {
       colorRgb = vec3(colorRgb.mul(aoFactor));
 
       // 1b. Ultra-Only Half-Res Screen-Space Reflections on Alpine Lakes & Wet Rain Puddles
-      const sceneSsrMask = scenePass.getTextureNode('ssrMask');
       if (spec.useSsr) {
         const ssrPass = ssr(sceneColorTex, sceneDepth, sceneNormal, sceneSsrMask, this.camera);
         ssrPass.resolutionScale = 0.5;
@@ -264,10 +274,11 @@ export class PostProcessingPipeline {
         const ssrAlpha = clamp(ssrPass.a, 0.0, 0.62);
         colorRgb = vec3(mix(colorRgb, ssrCol, ssrAlpha));
       } else {
-        // Keep the 3rd MRT target live on Med/High so PassNode doesn't prune it (fixes Three.js 0.174
-        // WebGPU RenderPipeline 2-vs-3 target mismatch when switching High <-> Ultra at runtime).
+        // Keep the 3rd MRT target live on Med/High so PassNode doesn't prune it
         colorRgb = vec3(colorRgb.add(sceneSsrMask.r.mul(0.0)));
       }
+    } else {
+      colorRgb = vec3(colorRgb.add(sceneNormal.r.mul(0.0)).add(sceneSsrMask.r.mul(0.0)));
     }
 
     // 2. Selective HDR Bloom (only glints > 1.22 luminance: wet sun reflections, reflectors, tunnel lamps)
@@ -287,15 +298,20 @@ export class PostProcessingPipeline {
     colorRgb = vec3(colorRgb.mul(vig));
 
     const gradedNode = vec4(colorRgb, sceneColorTex.a);
-    post.outputNode = spec.useSmaa ? smaa(gradedNode) : gradedNode;
-    this.postProcessing = post;
+    this.postProcessing.outputNode = spec.useSmaa ? smaa(gradedNode) : gradedNode;
+    this.postProcessing.needsUpdate = true;
   }
 
   private disposePipeline(): void {
     if (this.postProcessing) {
-      this.postProcessing.dispose();
+      try {
+        this.postProcessing.dispose();
+      } catch {
+        // Ignore Three.js 0.174 teardown race
+      }
       this.postProcessing = null;
     }
+    this.scenePass = null;
   }
 
   public dispose(): void {
