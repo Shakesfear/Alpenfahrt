@@ -587,6 +587,7 @@ export class SceneManager {
         st.structure,
         this.weather,
         this.origin.getOrigin().elevation,
+        this.rightVec,
       );
 
       const isCovered = st.structure === 'tunnel' || st.structure === 'gallery';

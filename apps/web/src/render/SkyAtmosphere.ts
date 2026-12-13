@@ -6,6 +6,7 @@ import {
 } from 'three/webgpu';
 import {
   abs,
+  cameraPosition,
   clamp,
   dot,
   float,
@@ -15,8 +16,10 @@ import {
   length,
   max,
   mix,
+  normalWorld,
   normalize,
   positionLocal,
+  positionWorld,
   select,
   sin,
   smoothstep,
@@ -352,7 +355,6 @@ export class SkyAtmosphere {
   private readonly sunBaseCol = new THREE.Color(0xfff5e2);
   private readonly sunGoldenCol = new THREE.Color(0xff893b);
   private readonly sunColorScratch = new THREE.Color();
-  private readonly headlightOffset = new THREE.Vector3(0, 0.15, 0);
 
   constructor(scene: THREE.Scene, renderer: WebGPURenderer) {
     this.scene = scene;
@@ -405,24 +407,32 @@ export class SkyAtmosphere {
     scene.add(this.headlight);
     scene.add(this.headlight.target);
 
-    const beamLen = 19.0;
-    const beamGeom = new THREE.ConeGeometry(3.4, beamLen, 20, 1, true);
-    // Shift cone apex to origin and orient cone along +Z (for lookAt alignment)
+    const beamLen = 14.0;
+    // Open frustum from handlebar lens (r=0.06m) to road beam (r=1.55m) with smooth outward radial normals
+    const beamGeom = new THREE.CylinderGeometry(0.06, 1.55, beamLen, 32, 1, true);
     beamGeom.translate(0, -beamLen * 0.5, 0);
     beamGeom.rotateX(-Math.PI / 2);
+    beamGeom.computeVertexNormals();
     const beamMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       fog: false,
     });
-    // Smooth longitudinal falloff (bright near bike -> soft fade at 19m) + soft edge fade
-    const longFade = smoothstep(0.02, 0.16, float(1.0).sub(uv().y)).mul(
-      float(1.0).sub(smoothstep(0.18, 1.0, float(1.0).sub(uv().y))),
+    // Cubic view-angle Fresnel edge fade + near-camera fade + smooth longitudinal falloff (zero hard cone edges!)
+    const beamToCam = cameraPosition.sub(positionWorld);
+    const beamCamDist = length(beamToCam);
+    const beamViewDir = beamToCam.div(max(beamCamDist, float(0.001)));
+    const beamNdv = clamp(abs(dot(normalize(normalWorld), beamViewDir)), 0.0, 1.0);
+    const edgeSoft = beamNdv.mul(beamNdv).mul(beamNdv);
+    const nearCamFade = smoothstep(2.0, 4.8, beamCamDist);
+    const distAlong = float(1.0).sub(uv().y);
+    const longFade = smoothstep(0.03, 0.24, distAlong).mul(
+      float(1.0).sub(smoothstep(0.30, 1.0, distAlong)),
     );
-    beamMat.colorNode = vec3(1.0, 0.95, 0.82);
-    beamMat.opacityNode = longFade.mul(this.headlightBeamOpacityU);
+    beamMat.colorNode = vec3(1.0, 0.95, 0.84);
+    beamMat.opacityNode = longFade.mul(edgeSoft).mul(nearCamFade).mul(this.headlightBeamOpacityU);
     this.headlightBeamMesh = new THREE.Mesh(beamGeom, beamMat);
     this.headlightBeamMesh.visible = false;
     this.headlightBeamMesh.frustumCulled = false;
@@ -513,6 +523,7 @@ export class SkyAtmosphere {
     structure: StructureType,
     weather: WeatherState,
     originElevationM?: number,
+    riderRight?: THREE.Vector3,
   ): void {
     this.skyMesh.position.copy(riderLocalPos);
 
@@ -628,28 +639,33 @@ export class SkyAtmosphere {
     this.hemiLight.intensity = inTunnel ? 0.18 : 0.18 + daylight * (0.56 - overcast * 0.14);
     this.hemiLight.color.copy(this.horizonColorScratch);
 
-    // Bike headlight + volumetric atmospheric beam cone (visible in night, fog, rain, or tunnels)
+    // Bike headlight + soft volumetric atmospheric beam cone aligned to right-lane bike handlebars
+    const laneOffX = riderRight ? riderRight.x * 0.65 : 0;
+    const laneOffZ = riderRight ? riderRight.z * 0.65 : 0;
     const needHeadlight = inTunnel || daylight < 0.35;
     this.headlight.intensity = needHeadlight ? (inTunnel ? 48 : (1 - daylight) * 58) : 0;
-    this.headlight.position.set(riderLocalPos.x, riderLocalPos.y + 1.05, riderLocalPos.z);
+    this.headlight.position.set(
+      riderLocalPos.x + laneOffX + riderForward.x * 0.55,
+      riderLocalPos.y + 0.92,
+      riderLocalPos.z + laneOffZ + riderForward.z * 0.55,
+    );
     this.headlight.target.position
-      .copy(riderLocalPos)
-      .addScaledVector(riderForward, 28)
-      .add(this.headlightOffset);
+      .set(riderLocalPos.x + laneOffX, riderLocalPos.y + 0.08, riderLocalPos.z + laneOffZ)
+      .addScaledVector(riderForward, 24);
     this.headlight.target.updateMatrixWorld();
 
     const beamStrength = needHeadlight
       ? Math.min(
-          0.11,
-          (inTunnel ? 0.055 : (1 - daylight) * 0.048) +
-            weather.fogDensity * 0.05 +
-            Math.min(0.035, weather.precipitationMmH * 0.004),
+          0.085,
+          (inTunnel ? 0.032 : (1 - daylight) * 0.024) +
+            weather.fogDensity * 0.045 +
+            Math.min(0.032, weather.precipitationMmH * 0.0035),
         )
       : 0;
     this.headlightBeamMesh.visible = beamStrength > 0.008;
     if (this.headlightBeamMesh.visible) {
       this.headlightBeamOpacityU.value = beamStrength;
-      this.headlightBeamMesh.position.copy(this.headlight.position).addScaledVector(riderForward, 0.65);
+      this.headlightBeamMesh.position.copy(this.headlight.position);
       this.headlightBeamMesh.lookAt(this.headlight.target.position);
     }
 
