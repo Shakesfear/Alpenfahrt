@@ -94,18 +94,18 @@ function createOctahedralGroveInstancedGeometry(
 ): THREE.InstancedBufferGeometry {
   const trees = isBroadleaf
     ? [
-        { ox: 0.0, oz: 0.0, scale: 1.12, rotOff: 0.0 },
-        { ox: -7.2, oz: 4.1, scale: 0.96, rotOff: 1.3 },
-        { ox: 6.9, oz: -3.9, scale: 1.04, rotOff: 2.6 },
-        { ox: -4.4, oz: -6.4, scale: 0.90, rotOff: 3.9 },
-        { ox: 5.2, oz: 6.1, scale: 0.98, rotOff: 5.1 },
+        { ox: 0.0, oz: 0.0, wScale: 1.24, hScale: 1.12, rotOff: 0.0, mirror: 0 },
+        { ox: -7.6, oz: 4.3, wScale: 1.14, hScale: 0.92, rotOff: 1.3, mirror: 1 },
+        { ox: 7.2, oz: -4.1, wScale: 1.18, hScale: 1.04, rotOff: 2.6, mirror: 0 },
+        { ox: -4.8, oz: -6.8, wScale: 1.06, hScale: 0.84, rotOff: 3.9, mirror: 1 },
+        { ox: 5.4, oz: 6.4, wScale: 1.12, hScale: 0.96, rotOff: 5.1, mirror: 0 },
       ]
     : [
-        { ox: 0.0, oz: 0.0, scale: 1.16, rotOff: 0.0 },
-        { ox: -5.6, oz: 3.4, scale: 0.94, rotOff: 1.2 },
-        { ox: 5.5, oz: -3.1, scale: 1.02, rotOff: 2.5 },
-        { ox: -3.6, oz: -5.1, scale: 0.88, rotOff: 3.8 },
-        { ox: 4.2, oz: 4.8, scale: 0.96, rotOff: 5.0 },
+        { ox: 0.0, oz: 0.0, wScale: 1.16, hScale: 1.18, rotOff: 0.0, mirror: 0 },
+        { ox: -5.8, oz: 3.6, wScale: 1.02, hScale: 0.92, rotOff: 1.2, mirror: 1 },
+        { ox: 5.6, oz: -3.3, wScale: 1.08, hScale: 1.04, rotOff: 2.5, mirror: 0 },
+        { ox: -3.8, oz: -5.4, wScale: 0.96, hScale: 0.86, rotOff: 3.8, mirror: 1 },
+        { ox: 4.4, oz: 5.1, wScale: 1.04, hScale: 0.98, rotOff: 5.0, mirror: 0 },
       ];
 
   const positions: number[] = [];
@@ -125,11 +125,12 @@ function createOctahedralGroveInstancedGeometry(
   for (let i = 0; i < trees.length; i++) {
     const t = trees[i]!;
     for (let c = 0; c < 4; c++) {
-      const [cx, cy, u, v] = quadCorners[c]!;
-      positions.push(t.ox, 0, t.oz);
+      const [cx, cy, rawU, v] = quadCorners[c]!;
+      const u = t.mirror ? 1 - rawU : rawU;
+      positions.push(t.ox, t.wScale, t.oz);
       normals.push(0, 1, 0);
       uvs.push(u, v);
-      corners.push(cx, cy, t.scale, t.rotOff);
+      corners.push(cx, cy, t.hScale, t.rotOff);
     }
     indices.push(cursor, cursor + 1, cursor + 2, cursor, cursor + 2, cursor + 3);
     cursor += 4;
@@ -146,8 +147,8 @@ function createOctahedralGroveInstancedGeometry(
 }
 
 function createTransparentPlaceholderTexture(): THREE.DataTexture {
-  const tex = new THREE.DataTexture(new Uint8Array([34, 54, 24, 0]), 1, 1, THREE.RGBAFormat);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  const tex = new THREE.DataTexture(new Uint8Array([22, 38, 16, 0]), 1, 1, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -268,8 +269,8 @@ export class ComputeForestSystem {
       const pack = await loadSwissBotanicalAssetPack();
       if (!pack) return;
       const [oakImp, pineImp] = await Promise.all([
-        bakeOctahedralTreeImpostor(renderer, pack.oak, 0xd8e5c4),
-        bakeOctahedralTreeImpostor(renderer, pack.pine, 0xc8dac0),
+        bakeOctahedralTreeImpostor(renderer, pack.oak, 0x749452),
+        bakeOctahedralTreeImpostor(renderer, pack.pine, 0x4c6e46),
       ]);
       this.oakImpostor = oakImp;
       this.pineImpostor = pineImp;
@@ -351,10 +352,10 @@ export class ComputeForestSystem {
       const c01 = fieldIn.element(i01);
       const c11 = fieldIn.element(i11);
 
-      // Exact bilinear swissALTI3D ground height, sunk 1.4m into hillside to prevent downhill root gaps
+      // Exact bilinear swissALTI3D ground height, sunk 2.4m into hillside so lush crowns hug slopes without bare trunks!
       const h0 = mix(c00.x, c10.x, tx);
       const h1 = mix(c01.x, c11.x, tx);
-      const wy = mix(h0, h1, tz).sub(1.4);
+      const wy = mix(h0, h1, tz).sub(2.4);
 
       // Hard-reject any cell touching road/building/water (-2.0), while preserving crisp woodland edges (>0.30 avg)
       const minMask = min(min(c00.y, c10.y), min(c01.y, c11.y));
@@ -422,7 +423,8 @@ export class ComputeForestSystem {
     const aCorner = attribute('aCorner', 'vec4');
 
     const clusterScale = instPS.w;
-    const treeScale = clusterScale.mul(aCorner.z);
+    const widthScale = clusterScale.mul(positionLocal.y);
+    const heightScale = clusterScale.mul(aCorner.z);
     const yaw = instRT.x;
     const cy = cos(yaw);
     const sy = sin(yaw);
@@ -435,7 +437,7 @@ export class ComputeForestSystem {
 
     const treeCenterW = vec3(
       instPS.x.add(rotOffX),
-      instPS.y.add(uCenterY.mul(treeScale)),
+      instPS.y.add(uCenterY.mul(heightScale)),
       instPS.z.add(rotOffZ),
     );
 
@@ -454,11 +456,12 @@ export class ComputeForestSystem {
     );
     const billUp = normalize(cross(toCamDir, billRight));
 
-    const quadWorldSize = uQuadSize.mul(treeScale);
+    const quadWorldW = uQuadSize.mul(widthScale);
+    const quadWorldH = uQuadSize.mul(heightScale);
     const swayAmt = max(float(0.0), aCorner.y.add(0.4)).mul(clusterScale);
     const worldPos = treeCenterW
-      .add(billRight.mul(aCorner.x.mul(quadWorldSize)))
-      .add(billUp.mul(aCorner.y.mul(quadWorldSize)))
+      .add(billRight.mul(aCorner.x.mul(quadWorldW)))
+      .add(billUp.mul(aCorner.y.mul(quadWorldH)))
       .add(vec3(instRT.y.mul(swayAmt), float(0.0), instRT.z.mul(swayAmt)));
 
     mat.positionNode = worldPos;
@@ -496,9 +499,9 @@ export class ComputeForestSystem {
     const fragDist = length(positionWorld.sub(this.uCamPos));
     const alphaBoost = mix(float(1.15), float(2.55), smoothstep(140.0, 950.0, fragDist));
 
-    // Natural per-grove hue & brightness modulation matching Swiss Mittelland & Alpine forests
-    const tintDark = isBroadleaf ? vec3(0.68, 0.80, 0.56) : vec3(0.60, 0.74, 0.58);
-    const tintSun = isBroadleaf ? vec3(1.06, 1.12, 0.82) : vec3(0.92, 1.04, 0.84);
+    // Rich, deep authentic Swiss woodland greens (calibrated for linear baked impostors -> zero pale washout!)
+    const tintDark = isBroadleaf ? vec3(0.46, 0.62, 0.34) : vec3(0.36, 0.52, 0.36);
+    const tintSun = isBroadleaf ? vec3(0.88, 1.00, 0.58) : vec3(0.72, 0.88, 0.60);
     mat.colorNode = impSample.rgb.mul(mix(tintDark, tintSun, vTint));
     mat.opacityNode = clamp(impSample.a.mul(alphaBoost), 0.0, 1.0);
 

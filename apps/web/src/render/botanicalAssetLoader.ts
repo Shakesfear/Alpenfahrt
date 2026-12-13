@@ -212,29 +212,34 @@ export function loadSwissBotanicalAssetPack(): Promise<SwissBotanicalAssetPack |
 
   cachedPackPromise = import('@dgreenheck/ez-tree')
     .then(({ Tree }) => {
-      // 1. European Oak / Beech (~11.5m base height, lush full summer canopy, ~2.8k tris)
+      // 1. European Oak / Beech (~11.5m base height, low-branching lush full summer canopy — no bare lollipop stilts!)
       const oak = buildEzTreeSpecies(Tree, 'Oak Medium', 11.5, (t) => {
         t.options.seed = 35729;
+        t.options.branch.start[1] = 0.22;
+        t.options.branch.children[0] = 8;
         t.options.branch.sections[0] = 6;
         t.options.branch.sections[1] = 4;
         t.options.branch.sections[2] = 2;
         t.options.branch.segments[0] = 6;
         t.options.branch.segments[1] = 4;
         t.options.branch.segments[2] = 3;
-        t.options.leaves.count = 24;
-        t.options.leaves.size = 6.2;
+        t.options.leaves.start = 0.08;
+        t.options.leaves.count = 28;
+        t.options.leaves.size = 6.8;
       });
 
-      // 2. Swiss Alpine Spruce / Pine (~13.5m base height, lush dense evergreen boughs, ~2.8k tris)
+      // 2. Swiss Alpine Spruce / Pine (~13.5m base height, full low-sweeping evergreen boughs)
       const pine = buildEzTreeSpecies(Tree, 'Pine Medium', 13.5, (t) => {
         t.options.seed = 13977;
-        t.options.branch.children[0] = 38;
+        t.options.branch.start[1] = 0.12;
+        t.options.branch.children[0] = 42;
         t.options.branch.sections[0] = 8;
         t.options.branch.sections[1] = 4;
         t.options.branch.segments[0] = 6;
         t.options.branch.segments[1] = 4;
-        t.options.leaves.count = 22;
-        t.options.leaves.size = 4.6;
+        t.options.leaves.start = 0.05;
+        t.options.leaves.count = 24;
+        t.options.leaves.size = 5.0;
       });
 
       // 3. Roadside Broadleaf Hedgerow Bush (~3.2m base height, dense leafy bank wall, ~1.4k tris)

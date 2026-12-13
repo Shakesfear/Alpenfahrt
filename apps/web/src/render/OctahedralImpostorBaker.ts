@@ -66,34 +66,35 @@ export async function bakeOctahedralTreeImpostor(
     depthBuffer: true,
     generateMipmaps: true,
   });
-  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  // Linear RenderTarget: WebGPU outputs linear lighting directly into RenderTarget (no double sRGB gamma washout!)
+  rt.texture.colorSpace = THREE.NoColorSpace;
   rt.texture.wrapS = THREE.ClampToEdgeWrapping;
   rt.texture.wrapT = THREE.ClampToEdgeWrapping;
 
   const bakeScene = new THREE.Scene();
 
-  // Crisp neutral Swiss daylight studio rig so baked trees have rich volumetric canopy shading
-  const sun = new THREE.DirectionalLight(0xfff6e5, 3.1);
-  sun.position.set(18, 28, 16);
+  // Balanced low-intensity studio rig so baked linear colors stay rich & deep when lit by the live scene sun
+  const sun = new THREE.DirectionalLight(0xfff5e2, 1.35);
+  sun.position.set(18, 30, 14);
   bakeScene.add(sun);
 
-  const fill = new THREE.HemisphereLight(0xbbe0ff, 0x2d3c1e, 1.05);
+  const fill = new THREE.HemisphereLight(0x88b4dc, 0x162410, 0.58);
   bakeScene.add(fill);
 
   const trunkMat = new MeshStandardNodeMaterial({
     map: species.barkMap,
     normalMap: species.barkNormalMap,
-    color: 0xc8beb4,
-    roughness: 0.94,
+    color: 0x3e3024, // Deep shaded forest bark — never pale grey stilts on distant hillsides!
+    roughness: 0.96,
     metalness: 0.0,
   });
   const leafMat = new MeshStandardNodeMaterial({
     map: species.leafMap,
     color: tintHex,
     vertexColors: true,
-    alphaTest: 0.36,
+    alphaTest: 0.30,
     side: THREE.DoubleSide,
-    roughness: 0.84,
+    roughness: 0.88,
     metalness: 0.0,
   });
 
@@ -127,7 +128,7 @@ export async function bakeOctahedralTreeImpostor(
   rt.scissorTest = false;
   rt.viewport.set(0, 0, IMPOSTOR_ATLAS_PX, IMPOSTOR_ATLAS_PX);
   rt.scissor.set(0, 0, IMPOSTOR_ATLAS_PX, IMPOSTOR_ATLAS_PX);
-  renderer.setClearColor(0x223618, 0.0); // Forest-green RGB bleed with alpha=0 prevents mipmap fringes!
+  renderer.setClearColor(0x162610, 0.0); // Deep forest-green RGB bleed with alpha=0 prevents pale mipmap halos!
 
   // Guaranteed full-atlas WebGPU clear pass (renders an empty scene with autoClear=true)
   const clearScene = new THREE.Scene();
