@@ -68,12 +68,16 @@ namespace
         }
     }
 
-    inline UInstancedStaticMeshComponent* MakeFoliageISM(AActor* Owner, USceneComponent* Root, const TCHAR* Name, bool bCastShadow)
+    inline UInstancedStaticMeshComponent* MakeFoliageISM(
+        AActor* Owner, USceneComponent* Root, const TCHAR* Name, bool bCastShadow, int32 EndCullCm)
     {
         UInstancedStaticMeshComponent* Comp = Owner->CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
         Comp->SetupAttachment(Root);
         Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Comp->SetCastShadow(bCastShadow);
+        Comp->bAffectDistanceFieldLighting = false;
+        Comp->bDisallowNanite = true; // Allows Poly Haven glTF translucent leaf/needle/grass materials to render cleanly!
+        Comp->SetCullDistances(0, EndCullCm);
         return Comp;
     }
 }
@@ -101,19 +105,19 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     SideRoadsMesh->bUseAsyncCooking = false;
     SideRoadsMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
-    FirTreesA = MakeFoliageISM(this, Root, TEXT("FirTreesA"), true);
-    FirTreesB = MakeFoliageISM(this, Root, TEXT("FirTreesB"), true);
-    PineTreesA = MakeFoliageISM(this, Root, TEXT("PineTreesA"), true);
-    PineTreesB = MakeFoliageISM(this, Root, TEXT("PineTreesB"), true);
-    BroadleafTrees = MakeFoliageISM(this, Root, TEXT("BroadleafTrees"), true);
-    RoadsideShrubs = MakeFoliageISM(this, Root, TEXT("RoadsideShrubs"), true);
-    ForestFerns = MakeFoliageISM(this, Root, TEXT("ForestFerns"), false);
-    GrassClumps = MakeFoliageISM(this, Root, TEXT("GrassClumps"), false);
-    AlpineRocks = MakeFoliageISM(this, Root, TEXT("AlpineRocks"), true);
+    FirTreesA = MakeFoliageISM(this, Root, TEXT("FirTreesA"), true, 48000);
+    FirTreesB = MakeFoliageISM(this, Root, TEXT("FirTreesB"), true, 48000);
+    PineTreesA = MakeFoliageISM(this, Root, TEXT("PineTreesA"), true, 48000);
+    PineTreesB = MakeFoliageISM(this, Root, TEXT("PineTreesB"), true, 48000);
+    BroadleafTrees = MakeFoliageISM(this, Root, TEXT("BroadleafTrees"), true, 38000);
+    RoadsideShrubs = MakeFoliageISM(this, Root, TEXT("RoadsideShrubs"), false, 18000);
+    ForestFerns = MakeFoliageISM(this, Root, TEXT("ForestFerns"), false, 12000);
+    GrassClumps = MakeFoliageISM(this, Root, TEXT("GrassClumps"), false, 11000);
+    AlpineRocks = MakeFoliageISM(this, Root, TEXT("AlpineRocks"), true, 25000);
 
-    RoadsideBollards = MakeFoliageISM(this, Root, TEXT("SwissBollards"), true);
-    GuardrailPosts = MakeFoliageISM(this, Root, TEXT("GuardrailPosts"), true);
-    GuardrailBeams = MakeFoliageISM(this, Root, TEXT("GuardrailBeams"), true);
+    RoadsideBollards = MakeFoliageISM(this, Root, TEXT("SwissBollards"), false, 28000);
+    GuardrailPosts = MakeFoliageISM(this, Root, TEXT("GuardrailPosts"), false, 25000);
+    GuardrailBeams = MakeFoliageISM(this, Root, TEXT("GuardrailBeams"), false, 25000);
 }
 
 FVector AAlpenRideRoadBuilderActor::Wgs84ToUnrealCm(
@@ -697,13 +701,13 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
     if (!World || !Georef || PendingItems.Num() == 0) return;
 
     const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
-    constexpr double MaxRadiusSq = 55000.0 * 55000.0; // Stream & ground real 3D trees/foliage within 550m of rider!
+    constexpr double MaxRadiusSq = 38000.0 * 38000.0; // Stream & ground real 3D trees/foliage within 380m of rider
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
     int32 PlacedThisBatch = 0;
-    constexpr int32 MaxPerBatch = 160; // Keep frame time locked smoothly at 90-120 FPS
+    constexpr int32 MaxPerBatch = 28; // Ultra-light per tick so frame rate stays locked at 90-120 FPS!
 
     for (FPendingFoliageItem& Item : PendingItems)
     {
