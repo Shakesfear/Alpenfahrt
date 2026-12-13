@@ -11,6 +11,7 @@ import {
   normalView,
   output,
   pass,
+  perspectiveDepthToViewZ,
   roughness,
   screenUV,
   smoothstep,
@@ -219,10 +220,36 @@ export class PostProcessingPipeline {
       aoPass.distanceFallOff.value = 0.85;
 
       const aoTex = aoPass.getTextureNode();
-      const aoFinal = spec.useDenoise
+      // Fast 5-tap cross blur on half-res GTAO removes Three.js GTAONode's 5x5 magic-square pattern
+      // cleanly without DenoiseNode's buggy 48-fetch diagonal mat2!
+      const aoTexel = vec2(float(1.0), float(1.0)).div(max(aoPass.resolution, vec2(float(1.0), float(1.0))));
+      const aoBlurred = aoTex
+        .sample(screenUV)
+        .r.mul(0.28)
+        .add(aoTex.sample(screenUV.add(vec2(aoTexel.x, float(0.0)))).r.mul(0.18))
+        .add(aoTex.sample(screenUV.sub(vec2(aoTexel.x, float(0.0)))).r.mul(0.18))
+        .add(aoTex.sample(screenUV.add(vec2(float(0.0), aoTexel.y))).r.mul(0.18))
+        .add(aoTex.sample(screenUV.sub(vec2(float(0.0), aoTexel.y))).r.mul(0.18));
+
+      const aoRaw = spec.useDenoise
         ? denoise(aoTex, sceneDepth, sceneNormal, this.camera).r
-        : aoTex.r;
-      const aoFactor = mix(float(1.0), clamp(aoFinal, 0.25, 1.0), float(spec.gtaoBlendIntensity));
+        : aoBlurred;
+
+      // Fade screen-space GTAO smoothly to 0 beyond 38..95m where 24-bit depth quantization causes
+      // periodic vertical banding across distant forests, valley towns, and mountain ridges!
+      const linearDistM = float(0.0).sub(
+        perspectiveDepthToViewZ(
+          sceneDepth.r,
+          float(this.camera.near),
+          float(this.camera.far),
+        ),
+      );
+      const aoDistFade = float(1.0).sub(smoothstep(38.0, 95.0, linearDistM));
+      const aoFactor = mix(
+        float(1.0),
+        clamp(aoRaw, 0.30, 1.0),
+        float(spec.gtaoBlendIntensity).mul(aoDistFade),
+      );
       colorRgb = vec3(colorRgb.mul(aoFactor));
 
       // 1b. Ultra-Only Half-Res Screen-Space Reflections on Alpine Lakes & Wet Rain Puddles
