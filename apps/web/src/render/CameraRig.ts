@@ -862,17 +862,11 @@ export class CameraRig {
     const desiredLook = this.desiredLookScratch;
 
     if (this.mode === 'cockpit') {
-      // Cyclist eye level (rises gently when standing out of saddle, drops subtly in aero tuck!)
-      const eyeHeight =
-        1.42 +
-        pose.standWeight * 0.14 -
-        pose.dropsWeight * 0.11 +
-        Math.sin(pose.crankAngle * 2.0) * (0.004 + pose.standWeight * 0.012) * (1 - pose.coastWeight);
-      const lateralSway = pose.pelvisPos.x * 0.35;
+      // Rock-steady cyclist eye level (zero pedaling bob, zero lateral sway, zero rocking!)
       desiredPos
         .copy(riderPos)
-        .addScaledVector(right, 0.65 + lateralSway);
-      desiredPos.y += eyeHeight;
+        .addScaledVector(right, 0.65);
+      desiredPos.y += 1.42;
       desiredLook.copy(desiredPos).addScaledVector(forward, 32);
       desiredLook.y -= 0.35;
     } else if (this.mode === 'chase') {
@@ -913,9 +907,9 @@ export class CameraRig {
     this.camera.position.copy(this.smoothCamPos);
     this.camera.lookAt(this.smoothLookAt);
 
-    // Subtle realistic corner banking roll in first-person cockpit
+    // Subtle smooth corner banking roll in first-person cockpit (no pedal-stroke roll!)
     if (this.mode === 'cockpit') {
-      this.camera.rotateZ(-leanAngleRad * 0.42 - pose.bikeRockRad * 0.15);
+      this.camera.rotateZ(-leanAngleRad * 0.32);
     }
   }
 }
