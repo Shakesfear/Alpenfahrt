@@ -10,9 +10,10 @@ class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 
 /**
- * Builds the Swiss Alpine Pass Road Corridor (crowned asphalt, Via Tremola cobblestone, gravel,
- * battered dry-stone retaining walls, and sculpted valley terrain slopes) in exact local Swiss
- * ENU coordinates (1 UE unit = 1 cm) with rich vertex-colored / Lumen-lit PBR materials.
+ * Builds the Swiss Alpine Pass Road Corridor (crowned asphalt, crisp white/yellow Swiss lane
+ * markings, Via Tremola cobblestone, gravel, stone embankments, W-beam guardrails, retro-reflective
+ * bollards, single-valued carved alpine heightfield terrain with meadow/granite/snow biomes,
+ * boulders, and multi-tiered spruce forests) in exact local Swiss ENU coordinates (1 UE unit = 1 cm).
  */
 UCLASS()
 class ALPENRIDEUE5_API AAlpenRideRoadBuilderActor : public AActor
@@ -25,6 +26,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UProceduralMeshComponent> RoadMesh;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TObjectPtr<UProceduralMeshComponent> RoadMarkingsMesh;
+
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Terrain")
     TObjectPtr<UProceduralMeshComponent> TerrainMesh;
 
@@ -34,8 +38,17 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Nature")
     TObjectPtr<UInstancedStaticMeshComponent> PineCanopies;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Nature")
+    TObjectPtr<UInstancedStaticMeshComponent> AlpineRocks;
+
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UInstancedStaticMeshComponent> RoadsideBollards;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TObjectPtr<UInstancedStaticMeshComponent> GuardrailPosts;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TObjectPtr<UInstancedStaticMeshComponent> GuardrailBeams;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> AsphaltMaterial;
@@ -50,7 +63,19 @@ public:
     TObjectPtr<UMaterialInterface> RetainingWallMaterial;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
-    TObjectPtr<UMaterialInterface> AlpineTerrainMaterial;
+    TObjectPtr<UMaterialInterface> WhitePaintMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> YellowPaintMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> MeadowTerrainMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> GraniteTerrainMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> SnowTerrainMaterial;
 
     static FVector Wgs84ToUnrealCm(
         double Lat, double Lon, double EleM,

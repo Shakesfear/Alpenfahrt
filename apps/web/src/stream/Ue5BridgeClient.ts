@@ -75,6 +75,7 @@ export class Ue5BridgeClient {
   private simWs: WebSocket | null = null;
   private psWs: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
+  private remoteTracks: MediaStreamTrack[] = [];
   private reconnectTimer: number | null = null;
   private statsTimer: number | null = null;
   private lastBytesReceived = 0;
@@ -283,8 +284,15 @@ export class Ue5BridgeClient {
     this.pc = pc;
 
     pc.ontrack = (ev) => {
-      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
-      this.onMediaStream(stream);
+      // UE 5.9 Pixel Streaming 2 sends video and audio in separate MediaStreams
+      // (pixelstreaming_video_stream_id vs pixelstreaming_audio_stream_id).
+      // Merge tracks into a single MediaStream so the audio track never overwrites the video track!
+      this.remoteTracks = this.remoteTracks.filter((t) => t.id !== ev.track.id && t.kind !== ev.track.kind);
+      this.remoteTracks.push(ev.track);
+      const hasVideo = this.remoteTracks.some((t) => t.kind === 'video');
+      if (hasVideo) {
+        this.onMediaStream(new MediaStream(this.remoteTracks));
+      }
     };
 
     pc.onicecandidate = (ev) => {
@@ -354,6 +362,7 @@ export class Ue5BridgeClient {
       }
       this.pc = null;
     }
+    this.remoteTracks = [];
     this.onMediaStream(null);
   }
 

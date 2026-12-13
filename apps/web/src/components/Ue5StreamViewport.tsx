@@ -42,7 +42,7 @@ export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
         <div className="ue5-waiting-card glass-panel">
           <div className="ue5-waiting-title">UE5 RTX 5090 Workstation Stream</div>
           <div className="ue5-waiting-sub">
-            Waiting for Unreal Engine 5.5 Pixel Streaming 2 on workstation...
+            Waiting for Unreal Engine 5.9 Pixel Streaming 2 on workstation...
           </div>
           <div className="ue5-status-grid">
             <div className="ue5-status-row">

@@ -17,6 +17,7 @@ public class AlpenRideUE5 : ModuleRules
             "Json",
             "JsonUtilities",
             "ProceduralMeshComponent",
+            "CesiumRuntime",
             "RHI"
         });
     }

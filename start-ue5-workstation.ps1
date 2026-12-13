@@ -50,7 +50,8 @@ if (-not $Ue5Root) {
 
 $BuildBat = Join-Path $Ue5Root 'Engine\Build\BatchFiles\Build.bat'
 $UProject = Join-Path $RepoRoot 'ue5\AlpenRideUE5\AlpenRideUE5.uproject'
-$Ue5Exe = Join-Path $RepoRoot 'ue5\AlpenRideUE5\Binaries\Win64\AlpenRideUE5.exe'
+$Ue5EditorDll = Join-Path $RepoRoot 'ue5\AlpenRideUE5\Binaries\Win64\UnrealEditor-AlpenRideUE5.dll'
+$Ue5EditorCmd = Join-Path $Ue5Root 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 
 # 2. Ensure production web app & C# API Release build are ready
 $DistIndex = Join-Path $RepoRoot 'apps\web\dist\index.html'
@@ -66,10 +67,10 @@ if ($RebuildWeb -or -not (Test-Path $ApiDll)) {
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-# 3. Compile standalone Win64 AlpenRideUE5.exe on first run (or when -RebuildUe5 is passed)
-if ($RebuildUe5 -or -not (Test-Path $Ue5Exe)) {
-  Write-Host "[AlpenRide UE5] Compiling AlpenRideUE5.exe with $Ue5Root..." -ForegroundColor Cyan
-  & $BuildBat AlpenRideUE5 Win64 Development "-Project=$UProject" -WaitMutex
+# 3. Compile AlpenRideUE5Editor C++ module on first run (or when -RebuildUe5 is passed)
+if ($RebuildUe5 -or -not (Test-Path $Ue5EditorDll)) {
+  Write-Host "[AlpenRide UE5] Compiling AlpenRideUE5Editor module with $Ue5Root..." -ForegroundColor Cyan
+  & $BuildBat AlpenRideUE5Editor Win64 Development "-Project=$UProject" -WaitMutex
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -99,21 +100,24 @@ Write-Host '  On your trainer laptop, open https://192.168.1.103:3443/ and click
 Write-Host ''
 
 $ueArgs = @(
+  $UProject,
   '/Engine/Maps/Entry',
+  '-game',
   "-ResX=$ResX",
   "-ResY=$ResY",
   '-ForceRes',
   '-PixelStreamingConnectionURL=ws://127.0.0.1:3001/ws/ps/streamer',
   "-PixelStreamingEncoderCodec=$Codec",
   '-AllowPixelStreamingCommands',
-  '-log'
+  '-stdout',
+  '-FullStdOutLogOutput'
 )
 if (-not $ShowWindow) {
   $ueArgs += '-RenderOffScreen'
 }
 
 try {
-  & $Ue5Exe @ueArgs
+  & $Ue5EditorCmd @ueArgs
 } finally {
   if ($apiProc -and -not $apiProc.HasExited) {
     Stop-Process -Id $apiProc.Id -Force -ErrorAction SilentlyContinue

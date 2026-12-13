@@ -12,6 +12,10 @@
   ],
   "Plugins": [
     {
+      "Name": "CesiumForUnreal",
+      "Enabled": true
+    },
+    {
       "Name": "PixelStreaming2",
       "Enabled": true
     },
