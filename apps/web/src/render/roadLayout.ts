@@ -257,3 +257,147 @@ export function computeClimbMilestones(route: RoutePackage): ClimbMilestone[] {
 
   return milestones;
 }
+
+export interface JunctionRoadRun {
+  widthM: number;
+  pointsLV95: readonly (readonly [number, number])[];
+}
+
+function closestPointOnSegment2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { dist: number; cx: number; cy: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return { dist: Math.hypot(px - ax, py - ay), cx: ax, cy: ay };
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  const cx = ax + dx * t;
+  const cy = ay + dy * t;
+  return { dist: Math.hypot(px - cx, py - cy), cx, cy };
+}
+
+/**
+ * Pure geometric fork & junction access detector:
+ * Given densified route stations, their ENU right vectors `(east, north)` and the filtered
+ * surrounding road runs (all forks, Y-junctions, T-junctions & side streets), returns the exact
+ * set of station indices on the Left (`-1`) and Right (`+1`) sides where a branching road connects
+ * so ALL roadside obstructions (curbs, retaining skirts, guardrails, bollards, fences, posts, signs)
+ * are cleanly cut open with zero blockage across the junction mouth!
+ */
+export function computeJunctionOpenSides(
+  stations: readonly RouteStation[],
+  rightsENU: readonly { east: number; north: number }[],
+  surroundingRuns: readonly JunctionRoadRun[],
+): Record<-1 | 1, Set<number>> {
+  const openSide: Record<-1 | 1, Set<number>> = {
+    [-1]: new Set<number>(),
+    [1]: new Set<number>(),
+  };
+  if (stations.length < 2 || surroundingRuns.length === 0) return openSide;
+
+  const CELL_M = 28;
+  interface SegRec {
+    ax: number;
+    ay: number;
+    bx: number;
+    by: number;
+    halfW: number;
+  }
+  const grid = new Map<string, SegRec[]>();
+
+  for (let r = 0; r < surroundingRuns.length; r++) {
+    const run = surroundingRuns[r]!;
+    const pts = run.pointsLV95;
+    const halfW = Math.max(1.8, run.widthM * 0.5);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i]!;
+      const b = pts[i + 1]!;
+      const seg: SegRec = { ax: a[0], ay: a[1], bx: b[0], by: b[1], halfW };
+      const minCx = Math.floor((Math.min(a[0], b[0]) - 12) / CELL_M);
+      const maxCx = Math.floor((Math.max(a[0], b[0]) + 12) / CELL_M);
+      const minCy = Math.floor((Math.min(a[1], b[1]) - 12) / CELL_M);
+      const maxCy = Math.floor((Math.max(a[1], b[1]) + 12) / CELL_M);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const key = `${cx}:${cy}`;
+          let list = grid.get(key);
+          if (!list) {
+            list = [];
+            grid.set(key, list);
+          }
+          list.push(seg);
+        }
+      }
+    }
+  }
+
+  const avgStepM = Math.max(
+    1.5,
+    (stations[stations.length - 1]!.distanceM - stations[0]!.distanceM) /
+      Math.max(1, stations.length - 1),
+  );
+
+  for (let i = 0; i < stations.length; i++) {
+    const s = stations[i]!;
+    const r = rightsENU[i];
+    if (!r) continue;
+
+    const hw = s.roadWidthM * 0.5;
+    const cx = Math.floor(s.east / CELL_M);
+    const cy = Math.floor(s.north / CELL_M);
+
+    // Gather unique nearby segments in a 3x3 neighborhood (~84m)
+    const candidates: SegRec[] = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const list = grid.get(`${cx + dx}:${cy + dy}`);
+        if (list) {
+          for (let k = 0; k < list.length; k++) candidates.push(list[k]!);
+        }
+      }
+    }
+    if (candidates.length === 0) continue;
+
+    for (const side of [-1, 1] as const) {
+      const se = r.east * side;
+      const sn = r.north * side;
+      // Probe both the immediate roadside edge (hw + 2.4m) and outer junction throat (hw + 5.2m)
+      const p1E = s.east + se * (hw + 2.4);
+      const p1N = s.north + sn * (hw + 2.4);
+      const p2E = s.east + se * (hw + 5.2);
+      const p2N = s.north + sn * (hw + 5.2);
+
+      let hitHalfW = 0;
+      for (let k = 0; k < candidates.length; k++) {
+        const seg = candidates[k]!;
+        const c1 = closestPointOnSegment2D(p1E, p1N, seg.ax, seg.ay, seg.bx, seg.by);
+        const c2 = closestPointOnSegment2D(p2E, p2N, seg.ax, seg.ay, seg.bx, seg.by);
+        // Require the matched point to genuinely extend onto THIS side of the road (never bleed across centerline!)
+        const proj1 = (c1.cx - s.east) * se + (c1.cy - s.north) * sn;
+        const proj2 = (c2.cx - s.east) * se + (c2.cy - s.north) * sn;
+        const hit1 = c1.dist <= seg.halfW + 2.0 && proj1 > hw * 0.45;
+        const hit2 = c2.dist <= seg.halfW + 1.8 && proj2 > hw * 0.65;
+        if (hit1 || hit2) {
+          if (seg.halfW > hitHalfW) hitHalfW = seg.halfW;
+        }
+      }
+
+      if (hitHalfW > 0) {
+        // Flare the junction opening generously so curbs, walls & tapered guardrail terminals clear the fork completely
+        const padStations = Math.max(2, Math.ceil((hitHalfW + 3.6) / avgStepM));
+        const lo = Math.max(0, i - padStations);
+        const hi = Math.min(stations.length - 1, i + padStations);
+        for (let m = lo; m <= hi; m++) {
+          openSide[side].add(m);
+        }
+      }
+    }
+  }
+
+  return openSide;
+}

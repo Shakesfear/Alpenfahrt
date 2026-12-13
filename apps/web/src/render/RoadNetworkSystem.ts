@@ -377,7 +377,7 @@ export class RoadNetworkSystem {
       // Smooth continuous weight for at-grade junction & fork blending (avoids hard height jumps near overpasses!)
       const dEle = Math.abs(ep.routeLocalY - (hC - gy));
       const gradeWeight =
-        dEle <= 1.8 ? 1.0 : dEle >= 3.6 ? 0.0 : 1.0 - (dEle - 1.8) / (3.6 - 1.8);
+        dEle <= 2.4 ? 1.0 : dEle >= 4.2 ? 0.0 : 1.0 - (dEle - 2.4) / (4.2 - 2.4);
 
       if (gradeWeight > 0.001) {
         // Seat intersecting roads 1.5 cm under active route so route markings & yellow bike line stay crisp at junctions

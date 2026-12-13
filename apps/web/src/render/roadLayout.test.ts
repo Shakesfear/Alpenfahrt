@@ -4,6 +4,7 @@ import {
   buildContinuousGuardrailRuns,
   computeBarrierPlacements,
   computeClimbMilestones,
+  computeJunctionOpenSides,
   findStructureRuns,
 } from './roadLayout.js';
 
@@ -121,5 +122,42 @@ describe('Week 4 Road Corridor Layout Heuristics', () => {
       { startIndex: 2, endIndex: 8 },
       { startIndex: 12, endIndex: 18 },
     ]);
+  });
+
+  it('opens the exact road side at forks and T-junctions while keeping the opposite side closed', () => {
+    const stations: RouteStation[] = [];
+    const rightsENU: Array<{ east: number; north: number }> = [];
+    // Straight Northbound road from north=1200000 to 1200100 (spacing 2.5m)
+    for (let i = 0; i <= 40; i++) {
+      stations.push(
+        makeStation({
+          distanceM: i * 2.5,
+          east: 2_665_000,
+          north: 1_200_000 + i * 2.5,
+          roadWidthM: 6,
+        }),
+      );
+      rightsENU.push({ east: 1, north: 0 }); // Facing North -> Right (+1) is East, Left (-1) is West
+    }
+
+    // Side road branching OFF to the LEFT (West) at north = 1200050 (station index 20)
+    const leftFork = {
+      widthM: 6.0,
+      pointsLV95: [
+        [2_665_000, 1_200_050],
+        [2_664_950, 1_200_065],
+      ] as const,
+    };
+
+    const open = computeJunctionOpenSides(stations, rightsENU, [leftFork]);
+    // Left side (-1) MUST be cleared right across the fork mouth (station 20 +/- padding)
+    expect(open[-1].has(20)).toBe(true);
+    expect(open[-1].has(19)).toBe(true);
+    expect(open[-1].has(21)).toBe(true);
+    // Far from the fork on the left side stays closed
+    expect(open[-1].has(2)).toBe(false);
+    expect(open[-1].has(38)).toBe(false);
+    // Opposite (Right / +1) side has no fork and stays completely closed
+    expect(open[1].size).toBe(0);
   });
 });

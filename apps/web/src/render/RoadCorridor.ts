@@ -5,8 +5,10 @@ import {
   buildContinuousGuardrailRuns,
   computeBarrierPlacements,
   computeClimbMilestones,
+  computeJunctionOpenSides,
   findStructureRuns,
 } from './roadLayout.js';
+import { filterSurroundingRoadPolylines } from './RoadNetworkSystem.js';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import {
   createKmMilestoneSignTexture,
@@ -244,6 +246,20 @@ export class RoadCorridor {
       }
     }
 
+    // Detect every road fork, Y-junction, T-junction & side street per side so NOTHING blocks access!
+    const rightsENU = rights.map((r) => ({ east: r.x, north: -r.z }));
+    const surroundingRoadRuns =
+      landcoverMask && landcoverMask.getRoadPolylines().length > 0
+        ? filterSurroundingRoadPolylines(landcoverMask.getRoadPolylines(), route)
+        : [];
+    const junctionOpenSide = computeJunctionOpenSides(stations, rightsENU, surroundingRoadRuns);
+
+    // Combine building-abutting & junction-opening exclusions for barriers, railings & props
+    const barrierBlockedSide: Record<-1 | 1, Set<number>> = {
+      [-1]: new Set<number>([...buildingNearSide[-1], ...junctionOpenSide[-1]]),
+      [1]: new Set<number>([...buildingNearSide[1], ...junctionOpenSide[1]]),
+    };
+
     // 1. Crowned multi-surface road deck (asphalt, cobblestone, gravel, concrete, wood)
     for (const surf of ALL_SURFACES) {
       this.buildCrownedSurfaceMesh(
@@ -255,12 +271,13 @@ export class RoadCorridor {
       );
     }
 
-    // 2. Urban granite curbs (in towns) / gravel shoulders (rural) + 18m grounded retaining walls
+    // 2. Urban granite curbs (in towns) / gravel shoulders (rural) + 18m grounded retaining walls (cut open at all forks!)
     this.buildRoadShouldersAndSkirts(
       stations,
       centers,
       rights,
       isUrban,
+      junctionOpenSide,
       this.materials.surfaces.gravel,
       this.materials.bridgeConcrete,
       this.materials.retainingWall,
@@ -272,7 +289,7 @@ export class RoadCorridor {
       centers,
       rights,
       forwards,
-      buildingNearSide,
+      barrierBlockedSide,
       this.materials.bridgeConcrete,
       this.materials.guardrailSteel,
     );
@@ -287,23 +304,23 @@ export class RoadCorridor {
       this.materials.bridgeConcrete,
     );
 
-    // 5. Continuous Curved W-Beam Steel Guardrails (with tapered ends) & Tremola Granite Parapets
+    // 5. Continuous Curved W-Beam Steel Guardrails (with tapered ends) & Tremola Granite Parapets (cut at forks!)
     const guardrailBySide = this.buildBarriers(
       stations,
       centers,
       rights,
       forwards,
-      buildingNearSide,
+      barrierBlockedSide,
       this.materials.guardrailSteel,
     );
 
-    // 6. Authentic Multi-Part Swiss Leitpfosten (rural roads only — suppressed in dense towns)
-    this.buildSwissLeitpfosten(stations, centers, rights, forwards, isUrban);
+    // 6. Authentic Multi-Part Swiss Leitpfosten (suppressed in dense towns & at road junctions/forks!)
+    this.buildSwissLeitpfosten(stations, centers, rights, forwards, isUrban, junctionOpenSide);
 
-    // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards (mapped to densified stations)
-    this.buildClimbSigns(route, centers, rights, forwards, subdivPerSeg);
+    // 7. Authentic Swiss Pass Summit Sign & Km-to-Summit Climb Boards (never blocking a road fork!)
+    this.buildClimbSigns(route, centers, rights, forwards, subdivPerSeg, junctionOpenSide);
 
-    // 8. Swiss High-Alpine Snow Poles (>1750m) & Open-Meadow Pasture Fences (never in towns!)
+    // 8. Swiss High-Alpine Snow Poles (>1750m) & Open-Meadow Pasture Fences (never blocking a road fork!)
     this.buildAlpineSnowPolesAndFences(
       stations,
       centers,
@@ -311,6 +328,7 @@ export class RoadCorridor {
       forwards,
       isUrban,
       guardrailBySide,
+      junctionOpenSide,
       landcoverMask,
     );
   }
@@ -385,6 +403,7 @@ export class RoadCorridor {
     centers: THREE.Vector3[],
     rights: THREE.Vector3[],
     isUrban: Uint8Array,
+    junctionOpenSide: Record<-1 | 1, Set<number>>,
     gravelMat: THREE.Material,
     curbMat: THREE.Material,
     wallMat: THREE.Material,
@@ -431,7 +450,11 @@ export class RoadCorridor {
       const u1 = s1.distanceM * 0.16;
       const urban = isUrban[i] === 1;
 
-      for (const side of [-1, 1]) {
+      for (const side of [-1, 1] as const) {
+        // Cut curbs, gravel shoulders & retaining walls cleanly across every fork / T-junction mouth!
+        if (junctionOpenSide[side].has(i) || junctionOpenSide[side].has(i + 1)) {
+          continue;
+        }
         const edgeW = urban ? urbanCurbW : ruralShoulderW;
         const edgeDrop = urban ? urbanCurbDrop : ruralShoulderDrop;
 
@@ -977,6 +1000,8 @@ export class RoadCorridor {
       if (p.kind === 'guardrail') {
         rawBySide.get(p.side)!.add(p.stationIndex);
       } else {
+        // Never place granite parapet blocks across a road fork / driveway / abutting building!
+        if (buildingNearSide[p.side].has(p.stationIndex)) continue;
         const s = stations[p.stationIndex]!;
         if (s.distanceM - lastGraniteDist < 4.5) continue;
         lastGraniteDist = s.distanceM;
@@ -1158,6 +1183,7 @@ export class RoadCorridor {
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
     isUrban: Uint8Array,
+    junctionOpenSide: Record<-1 | 1, Set<number>>,
   ): void {
     const bodyMatrices: THREE.Matrix4[] = [];
     const capMatrices: THREE.Matrix4[] = [];
@@ -1178,7 +1204,8 @@ export class RoadCorridor {
       const offset = s.roadWidthM * 0.5 + 0.52;
       const yaw = Math.atan2(f.x, f.z);
 
-      for (const side of [-1, 1]) {
+      for (const side of [-1, 1] as const) {
+        if (junctionOpenSide[side].has(i)) continue;
         const px = c.x + r.x * offset * side;
         const pz = c.z + r.z * offset * side;
 
@@ -1237,6 +1264,7 @@ export class RoadCorridor {
     rights: THREE.Vector3[],
     forwards: THREE.Vector3[],
     subdivPerSeg = 1,
+    junctionOpenSide?: Record<-1 | 1, Set<number>>,
   ): void {
     const milestones = computeClimbMilestones(route);
     if (milestones.length === 0) return;
@@ -1257,9 +1285,13 @@ export class RoadCorridor {
       const f = forwards[denseIdx]!;
 
       const isSummit = ms.kind === 'summit';
+      const rightBlocked = Boolean(junctionOpenSide?.[1].has(denseIdx));
+      const leftBlocked = Boolean(junctionOpenSide?.[-1].has(denseIdx));
+      if (rightBlocked && leftBlocked && !isSummit) continue;
+      const signSide: -1 | 1 = rightBlocked && !leftBlocked ? -1 : 1;
       const offset = s.roadWidthM * 0.5 + 1.35;
-      const sx = c.x + r.x * offset;
-      const sz = c.z + r.z * offset;
+      const sx = c.x + r.x * offset * signSide;
+      const sz = c.z + r.z * offset * signSide;
       const yaw = Math.atan2(-f.x, -f.z); // Face oncoming rider
 
       const signGroup = new THREE.Group();
@@ -1311,6 +1343,7 @@ export class RoadCorridor {
     forwards: THREE.Vector3[],
     isUrban: Uint8Array,
     guardrailBySide: Map<-1 | 1, Set<number>>,
+    junctionOpenSide: Record<-1 | 1, Set<number>>,
     landcoverMask?: SwissLandcoverMask,
   ): void {
     const snowPoleMatrices: THREE.Matrix4[] = [];
@@ -1339,8 +1372,9 @@ export class RoadCorridor {
 
       // Iconic yellow Swiss Wanderweg hiking trail signposts along rural trailheads & alpine passes
       if (isUrban[i] === 0 && s.distanceM - lastWanderDist >= 680) {
-        lastWanderDist = s.distanceM;
         const side: -1 | 1 = (Math.floor(s.distanceM / 680) % 2 === 0 ? 1 : -1);
+        if (junctionOpenSide[side].has(i)) continue;
+        lastWanderDist = s.distanceM;
         const wOff = s.roadWidthM * 0.5 + 1.45;
         const wx = c.x + r.x * wOff * side;
         const wz = c.z + r.z * wOff * side;
@@ -1375,7 +1409,8 @@ export class RoadCorridor {
       if (s.elevationM >= 1750 && s.distanceM - lastPoleDist >= 48) {
         lastPoleDist = s.distanceM;
         const offset = s.roadWidthM * 0.5 + 0.95;
-        for (const side of [-1, 1]) {
+        for (const side of [-1, 1] as const) {
+          if (junctionOpenSide[side].has(i)) continue;
           const px = c.x + r.x * offset * side;
           const pz = c.z + r.z * offset * side;
 
@@ -1402,7 +1437,12 @@ export class RoadCorridor {
         Math.floor(s.distanceM / 180) % 3 === 1
       ) {
         const side: -1 | 1 = Math.floor(s.distanceM / 180) % 2 === 0 ? 1 : -1;
-        if (guardrailBySide.get(side)?.has(i) || guardrailBySide.get(side)?.has(i + 1)) {
+        if (
+          junctionOpenSide[side].has(i) ||
+          junctionOpenSide[side].has(i + 1) ||
+          guardrailBySide.get(side)?.has(i) ||
+          guardrailBySide.get(side)?.has(i + 1)
+        ) {
           continue;
         }
         const fOff = s.roadWidthM * 0.5 + 3.2;

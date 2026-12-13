@@ -876,12 +876,12 @@ export class CameraRig {
       desiredLook.copy(desiredPos).addScaledVector(forward, 32);
       desiredLook.y -= 0.35;
     } else if (this.mode === 'chase') {
-      // Dynamic pro broadcast chase camera framing the full articulated cyclist & Swiss panorama
+      // Dynamic pro broadcast chase camera kept cleanly inside narrow Swiss village streets on tight curves
       desiredPos
         .copy(riderPos)
-        .addScaledVector(forward, -3.75)
-        .addScaledVector(right, 0.88);
-      desiredPos.y += 1.82;
+        .addScaledVector(forward, -3.25)
+        .addScaledVector(right, 0.58);
+      desiredPos.y += 1.78;
       desiredLook
         .copy(riderPos)
         .addScaledVector(forward, 12.0)
