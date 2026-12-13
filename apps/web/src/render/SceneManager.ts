@@ -31,6 +31,7 @@ import {
 } from './PostProcessingPipeline.js';
 import { RoadCorridor } from './RoadCorridor.js';
 import { RoadNetworkSystem } from './RoadNetworkSystem.js';
+import { safeCall } from './safeDispose.js';
 import { SkyAtmosphere } from './SkyAtmosphere.js';
 import { SwissBuildings3DSystem } from './SwissBuildings3DSystem.js';
 import { SwissLandcoverMask } from './SwissLandcoverMask.js';
@@ -200,13 +201,15 @@ export class SceneManager {
     // Keep rider within 1.2 km of FloatingOrigin so Earth curvature (<0.11m) & LV95/ECEF alignment stay sub-decimeter
     this.origin = new FloatingOrigin(route.originLV95, 1200);
     this.physics.reset(0, 2.5);
-    this.terrain.clear();
+    safeCall(() => this.terrain.clear());
     this.terrain.setRoute(route);
+    safeCall(() => this.road.clear());
     this.road.build(route, this.origin);
-    this.roadNetwork.clear();
-    this.buildings.clear();
-    this.swissBuildings3d.clear();
-    this.water.clear();
+    safeCall(() => this.roadNetwork.clear());
+    safeCall(() => this.buildings.clear());
+    safeCall(() => this.swissBuildings3d.clear());
+    safeCall(() => this.water.clear());
+    safeCall(() => this.nature.clear());
     this.nature.buildForRoute(route, this.origin);
     this.groundClutter.setRoute(route);
     this.computeGrass.setRoute(route);

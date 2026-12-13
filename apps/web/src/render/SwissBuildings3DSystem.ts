@@ -15,6 +15,7 @@ import {
   createSwissFoundationMaterial,
   type SwissBuildingsTslUniforms,
 } from './swissBuildingsTsl.js';
+import { safeDispose } from './safeDispose.js';
 
 // swisstopo 3D Tiles (`swissBUILDINGS3D`) store orthometric LN02 heights (m ü. M.) directly on WGS84
 const SWISS_GEOID_OFFSET_M = 0.0;
@@ -299,19 +300,19 @@ export class SwissBuildings3DSystem {
   public clear(): void {
     if (this.tilesRenderer) {
       this.group.remove(this.tilesRenderer.group);
-      this.tilesRenderer.dispose();
+      safeDispose(this.tilesRenderer);
       this.tilesRenderer = null;
     }
     if (this.dracoLoader) {
-      this.dracoLoader.dispose();
+      safeDispose(this.dracoLoader);
       this.dracoLoader = null;
     }
     if (this.sharedMaterial) {
-      this.sharedMaterial.dispose();
+      safeDispose(this.sharedMaterial);
       this.sharedMaterial = null;
     }
     if (this.foundationMaterial) {
-      this.foundationMaterial.dispose();
+      safeDispose(this.foundationMaterial);
       this.foundationMaterial = null;
     }
     this.loadedTilesCount = 0;

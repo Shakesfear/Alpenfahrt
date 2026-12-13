@@ -212,7 +212,7 @@ export function loadSwissBotanicalAssetPack(): Promise<SwissBotanicalAssetPack |
 
   cachedPackPromise = import('@dgreenheck/ez-tree')
     .then(({ Tree }) => {
-      // 1. European Oak / Beech (~11.5m base height, lush wide crown, ~2.2k tris)
+      // 1. European Oak / Beech (~11.5m base height, lush full summer canopy, ~2.8k tris)
       const oak = buildEzTreeSpecies(Tree, 'Oak Medium', 11.5, (t) => {
         t.options.seed = 35729;
         t.options.branch.sections[0] = 6;
@@ -221,11 +221,11 @@ export function loadSwissBotanicalAssetPack(): Promise<SwissBotanicalAssetPack |
         t.options.branch.segments[0] = 6;
         t.options.branch.segments[1] = 4;
         t.options.branch.segments[2] = 3;
-        t.options.leaves.count = 16;
-        t.options.leaves.size = 3.1;
+        t.options.leaves.count = 24;
+        t.options.leaves.size = 6.2;
       });
 
-      // 2. Swiss Alpine Spruce / Pine (~13.5m base height, feathery tiered boughs, ~2.4k tris)
+      // 2. Swiss Alpine Spruce / Pine (~13.5m base height, lush dense evergreen boughs, ~2.8k tris)
       const pine = buildEzTreeSpecies(Tree, 'Pine Medium', 13.5, (t) => {
         t.options.seed = 13977;
         t.options.branch.children[0] = 38;
@@ -233,19 +233,19 @@ export function loadSwissBotanicalAssetPack(): Promise<SwissBotanicalAssetPack |
         t.options.branch.sections[1] = 4;
         t.options.branch.segments[0] = 6;
         t.options.branch.segments[1] = 4;
-        t.options.leaves.count = 14;
-        t.options.leaves.size = 2.35;
+        t.options.leaves.count = 22;
+        t.options.leaves.size = 4.6;
       });
 
-      // 3. Roadside Broadleaf Hedgerow Bush (~3.2m base height, dense leafy bank wall, ~1.2k tris)
+      // 3. Roadside Broadleaf Hedgerow Bush (~3.2m base height, dense leafy bank wall, ~1.4k tris)
       const bush = buildEzTreeSpecies(Tree, 'Bush 1', 3.2, (t) => {
         t.options.seed = 44123;
         t.options.branch.sections[0] = 4;
         t.options.branch.sections[1] = 3;
         t.options.branch.segments[0] = 5;
         t.options.branch.segments[1] = 3;
-        t.options.leaves.count = 14;
-        t.options.leaves.size = 2.6;
+        t.options.leaves.count = 20;
+        t.options.leaves.size = 4.2;
       });
 
       const allTextures = [...oak.textures, ...pine.textures, ...bush.textures];

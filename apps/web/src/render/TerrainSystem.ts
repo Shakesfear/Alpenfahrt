@@ -37,6 +37,7 @@ import {
 } from './quantizedMesh.js';
 import { TileHeightIndex } from './terrainHeightIndex.js';
 import { createSwissTerrainPbrSuite, type SwissTerrainPbrSuite } from './terrainMaterials.js';
+import { safeDispose } from './safeDispose.js';
 
 interface TerrainLayerJson {
   tiles?: string[];
@@ -888,9 +889,9 @@ export class TerrainSystem {
 
   private disposeTile(tile: LoadedTerrainTile): void {
     this.group.remove(tile.mesh);
-    tile.mesh.geometry.dispose();
-    if (tile.texture) tile.texture.dispose();
-    (tile.mesh.material as THREE.Material).dispose();
+    safeDispose(tile.mesh.geometry);
+    if (tile.texture) safeDispose(tile.texture);
+    safeDispose(tile.mesh.material as THREE.Material);
   }
 }
 

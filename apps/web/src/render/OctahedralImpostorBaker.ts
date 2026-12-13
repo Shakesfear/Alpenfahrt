@@ -110,13 +110,13 @@ export async function bakeOctahedralTreeImpostor(
   const sz = new THREE.Vector3();
   bb.getSize(sz);
   const centerY = (bb.min.y + bb.max.y) * 0.5;
-  const maxSpan = Math.max(sz.x, sz.y, sz.z) * 1.06;
+  const maxSpan = Math.max(sz.x, sz.y, sz.z) * 1.14;
   const halfExt = maxSpan * 0.5;
 
   const orthoCam = new THREE.OrthographicCamera(-halfExt, halfExt, halfExt, -halfExt, 0.5, 120);
   const centerVec = new THREE.Vector3(0, centerY, 0);
 
-  // Save current renderer state so baking is 100% transparent to the live pipeline
+  // Save current renderer state (no setPixelRatio call needed: RenderTarget uses rt.viewport/rt.scissor directly!)
   const prevTarget = renderer.getRenderTarget();
   const prevAutoClear = renderer.autoClear;
   const prevClearColor = new THREE.Color();
@@ -124,13 +124,18 @@ export async function bakeOctahedralTreeImpostor(
   const prevClearAlpha = renderer.getClearAlpha();
 
   renderer.setRenderTarget(rt);
-  renderer.autoClear = false;
-  renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, IMPOSTOR_ATLAS_PX, IMPOSTOR_ATLAS_PX);
-  renderer.setClearColor(0x223618, 0.0); // Green RGB bleed prevents dark/white mipmap fringes around leaf cutouts!
-  renderer.clear(true, true, false);
+  rt.scissorTest = false;
+  rt.viewport.set(0, 0, IMPOSTOR_ATLAS_PX, IMPOSTOR_ATLAS_PX);
+  rt.scissor.set(0, 0, IMPOSTOR_ATLAS_PX, IMPOSTOR_ATLAS_PX);
+  renderer.setClearColor(0x223618, 0.0); // Forest-green RGB bleed with alpha=0 prevents mipmap fringes!
 
-  renderer.setScissorTest(true);
+  // Guaranteed full-atlas WebGPU clear pass (renders an empty scene with autoClear=true)
+  const clearScene = new THREE.Scene();
+  renderer.autoClear = true;
+  renderer.render(clearScene, orthoCam);
+
+  renderer.autoClear = false;
+  rt.scissorTest = true;
   const dist = Math.max(28, maxSpan * 2.2);
 
   for (let row = 0; row < IMPOSTOR_GRID_DIM; row++) {
@@ -157,15 +162,16 @@ export async function bakeOctahedralTreeImpostor(
 
       const xPx = col * IMPOSTOR_CELL_PX;
       const yPx = row * IMPOSTOR_CELL_PX;
-      renderer.setViewport(xPx, yPx, IMPOSTOR_CELL_PX, IMPOSTOR_CELL_PX);
-      renderer.setScissor(xPx, yPx, IMPOSTOR_CELL_PX, IMPOSTOR_CELL_PX);
-      renderer.clear(false, true, false);
+      rt.viewport.set(xPx, yPx, IMPOSTOR_CELL_PX, IMPOSTOR_CELL_PX);
+      rt.scissor.set(xPx, yPx, IMPOSTOR_CELL_PX, IMPOSTOR_CELL_PX);
+      renderer.clearDepth();
       renderer.render(bakeScene, orthoCam);
     }
   }
 
-  // Restore renderer state completely
-  renderer.setScissorTest(false);
+  // Restore RenderTarget & renderer state completely
+  rt.scissorTest = false;
+  rt.viewport.set(0, 0, IMPOSTOR_ATLAS_PX, IMPOSTOR_ATLAS_PX);
   renderer.setRenderTarget(prevTarget);
   renderer.autoClear = prevAutoClear;
   renderer.setClearColor(prevClearColor, prevClearAlpha);

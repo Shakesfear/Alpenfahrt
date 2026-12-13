@@ -292,7 +292,7 @@ export class ComputeForestSystem {
     const rotTintOut = storage(this.rotTintAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
 
     const gridDim = 100;
-    const spacingM = 28.0;
+    const spacingM = 24.0;
     const spanM = float(gridDim * spacingM);
     const halfSpanM = float(gridDim * spacingM * 0.5);
     const invFieldSpan = float(1.0 / (FOREST_FIELD_HALF_SPAN_M * 2));
@@ -320,8 +320,8 @@ export class ComputeForestSystem {
       const r3 = cfHash2(cellKey.add(vec2(83.1, 17.9)));
       const rSpecies = cfHash2(cellKey.add(vec2(141.7, 9.3)));
 
-      const wx = baseX.add(r1.sub(0.5).mul(spacingM * 0.84));
-      const wz = baseZ.add(r2.sub(0.5).mul(spacingM * 0.84));
+      const wx = baseX.add(r1.sub(0.5).mul(spacingM * 0.94));
+      const wz = baseZ.add(r2.sub(0.5).mul(spacingM * 0.94));
 
       const u = wx.sub(this.uFieldOriginXZ.x).add(FOREST_FIELD_HALF_SPAN_M).mul(invFieldSpan);
       const v = wz.sub(this.uFieldOriginXZ.y).add(FOREST_FIELD_HALF_SPAN_M).mul(invFieldSpan);
@@ -408,7 +408,7 @@ export class ComputeForestSystem {
     isBroadleaf: boolean,
   ): { material: MeshStandardNodeMaterial; texNode: ReturnType<typeof texture> } {
     const mat = new MeshStandardNodeMaterial({
-      alphaTest: 0.38,
+      alphaTest: 0.30,
       side: THREE.DoubleSide,
       roughness: 0.94,
       metalness: 0.0,
@@ -492,11 +492,15 @@ export class ComputeForestSystem {
     const texNode = texture(this.placeholderTex, vAtlasUv);
     const impSample = texNode;
 
+    // Distance-compensated mipmap alpha preservation so distant foliage stays lush and never thins to bare trunks!
+    const fragDist = length(positionWorld.sub(this.uCamPos));
+    const alphaBoost = mix(float(1.15), float(2.55), smoothstep(140.0, 950.0, fragDist));
+
     // Natural per-grove hue & brightness modulation matching Swiss Mittelland & Alpine forests
-    const tintDark = isBroadleaf ? vec3(0.68, 0.80, 0.58) : vec3(0.62, 0.74, 0.60);
-    const tintSun = isBroadleaf ? vec3(1.06, 1.12, 0.84) : vec3(0.92, 1.04, 0.86);
+    const tintDark = isBroadleaf ? vec3(0.68, 0.80, 0.56) : vec3(0.60, 0.74, 0.58);
+    const tintSun = isBroadleaf ? vec3(1.06, 1.12, 0.82) : vec3(0.92, 1.04, 0.84);
     mat.colorNode = impSample.rgb.mul(mix(tintDark, tintSun, vTint));
-    mat.opacityNode = impSample.a;
+    mat.opacityNode = clamp(impSample.a.mul(alphaBoost), 0.0, 1.0);
 
     // Subtle sunlit ridge foliage translucency
     const viewDir = normalize(positionWorld.sub(this.uCamPos).add(vec3(0.0, 0.0001, 0.0)));

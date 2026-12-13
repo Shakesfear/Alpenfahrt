@@ -16,6 +16,7 @@ import {
   createSwissPassSignTexture,
   type RoadMaterialSuite,
 } from './roadMaterials.js';
+import { safeDispose } from './safeDispose.js';
 
 const ALL_SURFACES: SurfaceType[] = [
   'asphalt',
@@ -1698,11 +1699,11 @@ export class RoadCorridor {
     for (const pl of this.tunnelPointLights) pl.intensity = 0;
     this.tunnelLightAnchors.length = 0;
 
-    for (const d of this.disposables) d.dispose();
+    for (const d of this.disposables) safeDispose(d);
     this.disposables.length = 0;
 
     if (this.materials) {
-      this.materials.dispose();
+      safeDispose(this.materials);
       this.materials = null;
     }
   }

@@ -8,6 +8,7 @@ import {
 } from './roadMaterials.js';
 import type { RoadNetworkPolyline } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
+import { safeDispose } from './safeDispose.js';
 
 interface SliceEndpoint {
   cx: number;
@@ -492,16 +493,16 @@ export class RoadNetworkSystem {
   public clear(): void {
     if (this.majorMesh) {
       this.group.remove(this.majorMesh);
-      this.majorMesh.geometry.dispose();
+      safeDispose(this.majorMesh.geometry);
       this.majorMesh = null;
     }
     if (this.minorMesh) {
       this.group.remove(this.minorMesh);
-      this.minorMesh.geometry.dispose();
+      safeDispose(this.minorMesh.geometry);
       this.minorMesh = null;
     }
     if (this.materials) {
-      this.materials.dispose();
+      safeDispose(this.materials);
       this.materials = null;
     }
     this.majorSegs = [];

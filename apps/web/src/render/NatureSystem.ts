@@ -18,6 +18,7 @@ import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
+import { safeDispose } from './safeDispose.js';
 import {
   applyAerialPerspectiveToMaterial,
   SHARED_AERIAL_UNIFORMS,
@@ -1099,7 +1100,7 @@ export class NatureSystem {
     while (this.group.children.length > 0) {
       this.group.remove(this.group.children[0]!);
     }
-    for (const d of this.disposables) d.dispose();
+    for (const d of this.disposables) safeDispose(d);
     this.disposables.length = 0;
     this.spruceList = [];
     this.broadleafList = [];

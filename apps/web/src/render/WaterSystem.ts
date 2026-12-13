@@ -25,6 +25,7 @@ import type { WaterPolygonLV95 } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 import { resolveWaterBodyHeight } from './waterGeometry.js';
 import { SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
+import { safeDispose } from './safeDispose.js';
 
 const wWaveTsl = Fn(([p, t]: [ReturnType<typeof vec2>, ReturnType<typeof float>]) => {
   const a = sin(p.x.mul(0.42).add(p.y.mul(0.31)).add(t.mul(1.35)));
@@ -435,11 +436,11 @@ export class WaterSystem {
     this.lastSnappedTerrainRevision = -1;
     if (this.mesh) {
       this.group.remove(this.mesh);
-      this.mesh.geometry.dispose();
+      safeDispose(this.mesh.geometry);
       this.mesh = null;
     }
     if (this.material) {
-      this.material.dispose();
+      safeDispose(this.material);
       this.material = null;
     }
   }
