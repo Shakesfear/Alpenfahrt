@@ -92,4 +92,46 @@ describe('filterSurroundingRoadPolylines (Junction & Surrounding Road Network)',
     expect(runs[0]!.isMajor).toBe(false);
     expect(runs[0]!.pointsLV95.length).toBeGreaterThan(10);
   });
+
+  it('builds surrounding road meshes with strictly upward (+Y) front-facing normals', async () => {
+    const THREE = await import('three');
+    const { FloatingOrigin } = await import('@swiss-cycling/geo');
+    const { RoadNetworkSystem } = await import('./RoadNetworkSystem.js');
+
+    const crossStreet: RoadNetworkPolyline = {
+      roadClass: 'primary',
+      widthM: 6.8,
+      isMajor: true,
+      pointsLV95: [
+        [2_664_950, 1_260_050],
+        [2_665_050, 1_260_050],
+      ],
+    };
+
+    const origin = new FloatingOrigin(route.originLV95, 1200);
+    const sys = new RoadNetworkSystem();
+    const fakeTerrain = {
+      getHeightRevision: () => 1,
+      sampleHeightAt: () => 0,
+    };
+    const dummyMat = new THREE.MeshBasicMaterial();
+    const dummySuite = {
+      major: dummyMat as never,
+      minor: dummyMat as never,
+      uniforms: { uWetness: { value: 0 }, uRainIntensity: { value: 0 }, uTime: { value: 0 } } as never,
+      dispose: () => dummyMat.dispose(),
+    };
+    sys.buildFromPolylines([crossStreet], route, origin, fakeTerrain as never, dummySuite);
+
+    expect(sys.getSegmentCounts().major).toBeGreaterThan(10);
+    const mesh = sys.group.children[0] as import('three').Mesh;
+    const norm = mesh.geometry.getAttribute('normal');
+    expect(norm.count).toBeGreaterThan(0);
+    let upwardCount = 0;
+    for (let i = 0; i < norm.count; i++) {
+      if (norm.getY(i) > 0.5) upwardCount++;
+    }
+    expect(upwardCount).toBe(norm.count);
+    sys.dispose();
+  });
 });

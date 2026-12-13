@@ -58,7 +58,11 @@ public static class SwissVectorTileProcessor
         ["secondary"] = 3,
         ["tertiary"] = 4,
         ["minor"] = 5,
+        ["residential"] = 5,
+        ["unclassified"] = 5,
+        ["living_street"] = 5,
         ["service"] = 6,
+        ["track"] = 6,
     };
 
     public static ProcessedVectorTile ProcessTile(ReadOnlySpan<byte> pbfData, int tileX, int tileY)
@@ -139,7 +143,7 @@ public static class SwissVectorTileProcessor
             }
             foreach (var r in t.RoadPolylines)
             {
-                if (allRoads.Count >= 4000) break;
+                if (allRoads.Count >= 24000) break;
                 allRoads.Add(r);
             }
         }

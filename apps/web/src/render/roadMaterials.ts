@@ -856,8 +856,9 @@ function buildNetworkAsphaltMaterial(
     roughness: netRough,
     metalness: 0.04,
     polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
+    // Pull surrounding roads cleanly ABOVE terrain (+2/+3/+5) while staying BELOW the active route (-2/-4) at junctions!
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
   });
   applyWetRoadTsl(mat, albedo, null, netRough, uniforms, isMajor ? 0.9 : 0.65);
   disposables.push(mat);

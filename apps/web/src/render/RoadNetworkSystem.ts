@@ -38,7 +38,8 @@ export interface FilteredRoadRun {
 }
 
 const OUTER_CORRIDOR_CELL_M = 250;
-const RESAMPLE_STEP_M = 7.0;
+const OUTER_CORRIDOR_CELL_RADIUS = 2; // ~500-750m surrounding street & valley road coverage
+const RESAMPLE_STEP_M = 6.0;
 
 /**
  * Pure geometry filter: resamples MVT road polylines near the route and trims ONLY
@@ -58,8 +59,8 @@ export function filterSurroundingRoadPolylines(
     const s = route.stations[i]!;
     const cx = Math.floor(s.east / OUTER_CORRIDOR_CELL_M);
     const cy = Math.floor(s.north / OUTER_CORRIDOR_CELL_M);
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -OUTER_CORRIDOR_CELL_RADIUS; dx <= OUTER_CORRIDOR_CELL_RADIUS; dx++) {
+      for (let dy = -OUTER_CORRIDOR_CELL_RADIUS; dy <= OUTER_CORRIDOR_CELL_RADIUS; dy++) {
         nearCells.add(`${cx + dx}:${cy + dy}`);
       }
     }
@@ -124,12 +125,15 @@ export function filterSurroundingRoadPolylines(
       const qA = carver.queryNearest(ptA[0], ptA[1]);
       const qB = carver.queryNearest(ptB[0], ptB[1]);
 
-      const closeA = qA !== null && qA.dist < qA.halfWidthM + 2.4;
-      const closeB = qB !== null && qB.dist < qB.halfWidthM + 2.4;
+      const closeA = qA !== null && qA.dist < qA.halfWidthM + 2.2;
+      const closeB = qB !== null && qB.dist < qB.halfWidthM + 2.2;
       const alignA = qA !== null ? Math.abs(ux * qA.tanE + uy * qA.tanN) : 0;
       const alignB = qB !== null ? Math.abs(ux * qB.tanE + uy * qB.tanN) : 0;
 
-      const isParallelOverlap = closeA && closeB && alignA > 0.78 && alignB > 0.78;
+      // Trim ONLY segments running nearly parallel directly on top of the active route.
+      // Forks, Y-junctions, T-junctions & cross streets diverge (align <= 0.80) or leave the corridor
+      // and stay connected right into the junction centerline!
+      const isParallelOverlap = closeA && closeB && alignA > 0.80 && alignB > 0.80;
       if (isParallelOverlap) {
         flushRun();
       } else {
@@ -161,6 +165,10 @@ export class RoadNetworkSystem {
     this.group.name = 'SwissRoadNetworkGroup';
   }
 
+  public getSegmentCounts(): { major: number; minor: number } {
+    return { major: this.majorSegs.length, minor: this.minorSegs.length };
+  }
+
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {
     this.group.position.x += delta.x;
     this.group.position.y += delta.y;
@@ -179,6 +187,7 @@ export class RoadNetworkSystem {
     route: RoutePackage,
     origin: FloatingOrigin,
     terrain?: TerrainSystem,
+    materialsOverride?: NetworkRoadMaterialSuite,
   ): void {
     this.clear();
     this.group.position.set(0, 0, 0);
@@ -186,7 +195,7 @@ export class RoadNetworkSystem {
     const runs = filterSurroundingRoadPolylines(polylines, route);
     if (runs.length === 0) return;
 
-    this.materials = createNetworkRoadMaterialSuite();
+    this.materials = materialsOverride ?? createNetworkRoadMaterialSuite();
     const carver = new RouteCorridorCarver(route);
     const origEle = origin.getOrigin().elevation;
 
@@ -308,12 +317,13 @@ export class RoadNetworkSystem {
           0.0, sB.vCoord, 0.12, sB.vCoord, 0.88, sB.vCoord, 1.0, sB.vCoord,
         );
 
+        // Upward (+Y) right-handed CCW winding: (b - a) x (c - a) = right x forward = +Y!
         for (let strip = 0; strip < 3; strip++) {
           const a = vertOffset + strip;
           const b = vertOffset + strip + 1;
           const c = vertOffset + 4 + strip;
           const d = vertOffset + 4 + strip + 1;
-          indices.push(a, c, b, b, c, d);
+          indices.push(a, b, c, b, d, c);
         }
 
         segs.push({ vertOffset, a: sA.ep, b: sB.ep });
@@ -357,32 +367,33 @@ export class RoadNetworkSystem {
     const hL = terrain.sampleHeightAt(ep.lx + gx, ep.lz + gz) ?? hC;
     const hR = terrain.sampleHeightAt(ep.rx + gx, ep.rz + gz) ?? hC;
 
-    // Limit extreme cross-slope tilt across a single road width
-    const baseC = hC - gy + 0.05;
-    let leftY = Math.max(baseC - 0.65, Math.min(baseC + 0.65, hL - gy + 0.05));
-    let rightY = Math.max(baseC - 0.65, Math.min(baseC + 0.65, hR - gy + 0.05));
-    let apronDrop = 0.24;
+    // Clear convex swissALTI3D terrain triangles cleanly (+0.14m crown) while limiting cross-slope tilt
+    const baseC = Math.max(hC, (hL + hR) * 0.5) - gy + 0.14;
+    let leftY = Math.max(baseC - 0.55, Math.min(baseC + 0.55, Math.max(hL, hC) - gy + 0.14));
+    let rightY = Math.max(baseC - 0.55, Math.min(baseC + 0.55, Math.max(hR, hC) - gy + 0.14));
+    let apronDrop = 0.36;
 
-    if (ep.routeDistM < 16.0) {
-      // Smooth continuous weight for at-grade junction blending (avoids hard height jumps near overpasses!)
+    if (ep.routeDistM < 18.0) {
+      // Smooth continuous weight for at-grade junction & fork blending (avoids hard height jumps near overpasses!)
       const dEle = Math.abs(ep.routeLocalY - (hC - gy));
       const gradeWeight =
-        dEle <= 1.5 ? 1.0 : dEle >= 3.2 ? 0.0 : 1.0 - (dEle - 1.5) / (3.2 - 1.5);
+        dEle <= 1.8 ? 1.0 : dEle >= 3.6 ? 0.0 : 1.0 - (dEle - 1.8) / (3.6 - 1.8);
 
       if (gradeWeight > 0.001) {
-        const junctionY = ep.routeLocalY + 0.01;
+        // Seat intersecting roads 1.5 cm under active route so route markings & yellow bike line stay crisp at junctions
+        const junctionY = ep.routeLocalY - 0.015;
         const distBlend =
-          ep.routeDistM <= 6.5
+          ep.routeDistM <= 7.5
             ? 1.0
             : 1.0 -
               (() => {
-                const u = (ep.routeDistM - 6.5) / (16.0 - 6.5);
+                const u = (ep.routeDistM - 7.5) / (18.0 - 7.5);
                 return u * u * (3 - 2 * u);
               })();
         const w = gradeWeight * distBlend;
         leftY = leftY + (junctionY - leftY) * w;
         rightY = rightY + (junctionY - rightY) * w;
-        apronDrop = apronDrop + (0.05 - apronDrop) * w;
+        apronDrop = apronDrop + (0.08 - apronDrop) * w;
       }
     }
 
