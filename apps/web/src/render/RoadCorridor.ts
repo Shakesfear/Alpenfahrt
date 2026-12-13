@@ -221,7 +221,8 @@ export class RoadCorridor {
           // Right vector in ENU: (+X = East, -Z = North), so north offset = -r.z
           const re = r.x * side;
           const rn = -r.z * side;
-          for (const off of [hw + 3.5, hw + 9.0, hw + 17.0]) {
+          // Probe up to 34m off-road so suburban Swiss avenues with front gardens get paved Trottoir sidewalks!
+          for (const off of [hw + 4.0, hw + 11.0, hw + 21.0, hw + 34.0]) {
             const sampleLat = s.lat + (rn * off) / 111320;
             const sampleLon = s.lon + (re * off) / (111320 * cosLat);
             const bits = landcoverMask.sampleAtLatLon(sampleLat, sampleLon);
@@ -271,7 +272,7 @@ export class RoadCorridor {
       );
     }
 
-    // 2. Urban granite curbs (in towns) / gravel shoulders (rural) + 18m grounded retaining walls (cut open at all forks!)
+    // 2. Urban granite curbs + paved Swiss Trottoir sidewalks (in towns) / gravel shoulders (rural) + retaining walls (cut open at all forks!)
     this.buildRoadShouldersAndSkirts(
       stations,
       centers,
@@ -279,7 +280,7 @@ export class RoadCorridor {
       isUrban,
       junctionOpenSide,
       this.materials.surfaces.gravel,
-      this.materials.bridgeConcrete,
+      this.materials.sidewalk,
       this.materials.retainingWall,
     );
 
@@ -330,6 +331,17 @@ export class RoadCorridor {
       guardrailBySide,
       junctionOpenSide,
       landcoverMask,
+    );
+
+    // 9. Slim Galvanized Swiss Urban Street Lamps (Strassenlaternen) along paved village sidewalks!
+    this.buildSwissStreetLamps(
+      stations,
+      centers,
+      rights,
+      forwards,
+      isUrban,
+      barrierBlockedSide,
+      this.materials.guardrailSteel,
     );
   }
 
@@ -425,9 +437,9 @@ export class RoadCorridor {
 
     const ruralShoulderW = 0.85;
     const ruralShoulderDrop = 0.24;
-    const urbanCurbW = 0.45;
-    const urbanCurbLip = 0.08;
-    const urbanCurbDrop = 0.16;
+    const urbanCurbW = 1.48; // 0.14m raised Swiss Randstein granite curb + 1.34m paved Trottoir sidewalk!
+    const urbanCurbLip = 0.11;
+    const urbanCurbDrop = 0.18;
     // Deep 18m battered dry-stone retaining skirt anchors cleanly into steep hillsides & viaducts
     // (completely eliminates floating retaining walls with hollow sky/valley gaps underneath!)
     const skirtDropM = 18.0;
@@ -473,30 +485,42 @@ export class RoadCorridor {
         const shOut1z = c1.z + r1.z * (hw1 + edgeW) * side;
 
         if (urban) {
-          // Crisp Swiss urban granite curb (slight raised curb face + flat top + outer drop)
-          const lip0x = c0.x + r0.x * (hw0 + 0.08) * side;
+          // Authentic Swiss urban Randstein granite curb (0.14m lip) + 1.34m paved Trottoir pedestrian sidewalk
+          const lip0x = c0.x + r0.x * (hw0 + 0.10) * side;
           const lip0y = c0.y + urbanCurbLip;
-          const lip0z = c0.z + r0.z * (hw0 + 0.08) * side;
-          const lip1x = c1.x + r1.x * (hw1 + 0.08) * side;
+          const lip0z = c0.z + r0.z * (hw0 + 0.10) * side;
+          const lip1x = c1.x + r1.x * (hw1 + 0.10) * side;
           const lip1y = c1.y + urbanCurbLip;
-          const lip1z = c1.z + r1.z * (hw1 + 0.08) * side;
+          const lip1z = c1.z + r1.z * (hw1 + 0.10) * side;
 
           const top0x = c0.x + r0.x * (hw0 + edgeW) * side;
-          const top0y = c0.y + urbanCurbLip - 0.02;
+          const top0y = c0.y + urbanCurbLip + 0.025;
           const top0z = c0.z + r0.z * (hw0 + edgeW) * side;
           const top1x = c1.x + r1.x * (hw1 + edgeW) * side;
-          const top1y = c1.y + urbanCurbLip - 0.02;
+          const top1y = c1.y + urbanCurbLip + 0.025;
           const top1z = c1.z + r1.z * (hw1 + edgeW) * side;
 
-          // Inner curb riser + curb top + outer lip down to retaining skirt
-          const pts = [
-            [shIn0x, shIn0y, shIn0z, lip0x, lip0y, lip0z, shIn1x, shIn1y, shIn1z, lip1x, lip1y, lip1z],
-            [lip0x, lip0y, lip0z, top0x, top0y, top0z, lip1x, lip1y, lip1z, top1x, top1y, top1z],
-            [top0x, top0y, top0z, shOut0x, shOut0y, shOut0z, top1x, top1y, top1z, shOut1x, shOut1y, shOut1z],
+          // Inner curb riser (u: 0..0.14) + paved Trottoir deck (u: 0.14..1.0) + outer drop down to skirt
+          const quads = [
+            {
+              pts: [shIn0x, shIn0y, shIn0z, lip0x, lip0y, lip0z, shIn1x, shIn1y, shIn1z, lip1x, lip1y, lip1z],
+              uA: 0.0,
+              uB: 0.14,
+            },
+            {
+              pts: [lip0x, lip0y, lip0z, top0x, top0y, top0z, lip1x, lip1y, lip1z, top1x, top1y, top1z],
+              uA: 0.14,
+              uB: 1.0,
+            },
+            {
+              pts: [top0x, top0y, top0z, shOut0x, shOut0y, shOut0z, top1x, top1y, top1z, shOut1x, shOut1y, shOut1z],
+              uA: 0.85,
+              uB: 1.0,
+            },
           ] as const;
-          for (const q of pts) {
-            curbPos.push(...q);
-            curbUvs.push(0, u0, 1, u0, 0, u1, 1, u1);
+          for (const q of quads) {
+            curbPos.push(...q.pts);
+            curbUvs.push(q.uA, u0, q.uB, u0, q.uA, u1, q.uB, u1);
             if (side > 0) {
               curbIdx.push(curbCursor, curbCursor + 1, curbCursor + 2, curbCursor + 1, curbCursor + 3, curbCursor + 2);
             } else {
@@ -1553,6 +1577,114 @@ export class RoadCorridor {
       this.disposables.push(wPoleGeom, wPoleMat, wBladeGeom, wBladeMat, wTipGeom, wTipMat);
       this.group.add(wPoleInst, wBladeInst, wTipInst);
     }
+  }
+
+  /**
+   * Emits slim galvanized Swiss urban street lamps (Strassenlaternen) along paved village
+   * Trottoir sidewalks (~36m spacing, never blocking forks/junctions or abutting walls).
+   */
+  private buildSwissStreetLamps(
+    stations: RoutePackage['stations'],
+    centers: THREE.Vector3[],
+    rights: THREE.Vector3[],
+    forwards: THREE.Vector3[],
+    isUrban: Uint8Array,
+    barrierBlockedSide: Record<-1 | 1, Set<number>>,
+    steelMat: THREE.Material,
+  ): void {
+    const poleMatrices: THREE.Matrix4[] = [];
+    const armMatrices: THREE.Matrix4[] = [];
+    const headMatrices: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
+    const poleH = 6.2;
+    const armLen = 1.15;
+    let lastDist = -100;
+
+    for (let i = 0; i < stations.length; i++) {
+      const s = stations[i]!;
+      if (isUrban[i] !== 1 || s.sharedRoad || s.structure === 'tunnel' || s.structure === 'bridge') {
+        continue;
+      }
+      if (s.distanceM - lastDist < 36) continue;
+
+      // Prefer right sidewalk (classic Swiss Strassenlaternen layout); fall back to left if blocked
+      let side: -1 | 1 | null = null;
+      if (!barrierBlockedSide[1].has(i)) side = 1;
+      else if (!barrierBlockedSide[-1].has(i)) side = -1;
+      if (side === null) continue;
+
+      lastDist = s.distanceM;
+      const c = centers[i]!;
+      const r = rights[i]!;
+      const f = forwards[i]!;
+      const latOff = s.roadWidthM * 0.5 + 1.32;
+      const px = c.x + r.x * latOff * side;
+      const pz = c.z + r.z * latOff * side;
+      const baseY = c.y + 0.12;
+
+      // Vertical tapered galvanized steel pole
+      dummy.position.set(px, baseY + poleH * 0.5, pz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poleMatrices.push(dummy.matrix.clone());
+
+      // Cantilever arm reaching inward over the road edge
+      const inwardX = -r.x * side;
+      const inwardZ = -r.z * side;
+      const yawIn = Math.atan2(inwardX, inwardZ);
+      dummy.position.set(
+        px + inwardX * (armLen * 0.5),
+        baseY + poleH - 0.08,
+        pz + inwardZ * (armLen * 0.5),
+      );
+      dummy.rotation.set(0, yawIn, 0);
+      dummy.updateMatrix();
+      armMatrices.push(dummy.matrix.clone());
+
+      // Slim LED luminaire head tilted slightly toward tarmac
+      dummy.position.set(
+        px + inwardX * (armLen + 0.08),
+        baseY + poleH - 0.14,
+        pz + inwardZ * (armLen + 0.08),
+      );
+      dummy.rotation.set(0, Math.atan2(f.x, f.z), 0);
+      dummy.updateMatrix();
+      headMatrices.push(dummy.matrix.clone());
+
+      if (poleMatrices.length >= 960) break;
+    }
+
+    if (poleMatrices.length === 0) return;
+
+    const poleGeom = new THREE.CylinderGeometry(0.055, 0.085, poleH, 7);
+    const armGeom = new THREE.BoxGeometry(0.065, 0.065, armLen);
+    const headGeom = new THREE.BoxGeometry(0.24, 0.08, 0.44);
+    const headMat = new THREE.MeshStandardMaterial({
+      color: 0xd8dee6,
+      emissive: new THREE.Color(0xfff4d4),
+      emissiveIntensity: 0.15,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+
+    const poleInst = new THREE.InstancedMesh(poleGeom, steelMat, poleMatrices.length);
+    const armInst = new THREE.InstancedMesh(armGeom, steelMat, armMatrices.length);
+    const headInst = new THREE.InstancedMesh(headGeom, headMat, headMatrices.length);
+
+    for (let i = 0; i < poleMatrices.length; i++) {
+      poleInst.setMatrixAt(i, poleMatrices[i]!);
+      armInst.setMatrixAt(i, armMatrices[i]!);
+      headInst.setMatrixAt(i, headMatrices[i]!);
+    }
+    poleInst.instanceMatrix.needsUpdate = true;
+    armInst.instanceMatrix.needsUpdate = true;
+    headInst.instanceMatrix.needsUpdate = true;
+    poleInst.castShadow = true;
+    armInst.castShadow = true;
+
+    this.disposables.push(poleGeom, armGeom, headGeom, headMat);
+    this.group.add(poleInst, armInst, headInst);
   }
 
   public clear(): void {

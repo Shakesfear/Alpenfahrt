@@ -40,6 +40,7 @@ export interface WetRoadUniforms {
 
 export interface RoadMaterialSuite {
   surfaces: Record<SurfaceType, MeshStandardNodeMaterial>;
+  sidewalk: MeshStandardNodeMaterial;
   retainingWall: MeshStandardNodeMaterial;
   tunnelLining: THREE.MeshStandardMaterial;
   bridgeConcrete: THREE.MeshStandardMaterial;
@@ -300,11 +301,12 @@ function buildAsphaltPbr(
         Math.min(0.95, 0.88 - wear * 0.18 + (fine - 0.5) * 0.08 + (patch - 0.5) * 0.05),
       );
 
-      const baseShade = 54 + (coarse - 0.5) * 12 + (fine - 0.5) * 16 + (patch - 0.5) * 8 - wear * 8;
+      // Sun-bleached Swiss SMA-11 warm light-grey asphalt (realistic sunlit tarmac with dark tire tracks!)
+      const baseShade = 102 + (coarse - 0.5) * 14 + (fine - 0.5) * 18 + (patch - 0.5) * 10 - wear * 11;
       const idx = (y * size + x) * 4;
-      d[idx] = Math.max(12, Math.min(255, baseShade));
-      d[idx + 1] = Math.max(14, Math.min(255, baseShade + 2));
-      d[idx + 2] = Math.max(17, Math.min(255, baseShade + 5));
+      d[idx] = Math.max(24, Math.min(255, baseShade + 2));
+      d[idx + 1] = Math.max(24, Math.min(255, baseShade + 2));
+      d[idx + 2] = Math.max(26, Math.min(255, baseShade + 4));
       d[idx + 3] = 255;
     }
   }
@@ -330,12 +332,15 @@ function buildAsphaltPbr(
     ctx.putImageData(imgCur, rx, ry);
   };
 
-  paintWeatheredRect(22, 0, 10, size, 240, 243, 246, 0.90);
-  paintWeatheredRect(size - 32, 0, 10, size, 240, 243, 246, 0.90);
-  paintWeatheredRect(size / 2 - 4, 32, 8, 176, 236, 239, 243, 0.84);
-  paintWeatheredRect(size / 2 - 4, 288, 8, 176, 236, 239, 243, 0.84);
-  for (let y = 16; y < size; y += 64) {
-    paintWeatheredRect(size - 44, y, 4, 28, 245, 196, 24, 0.74);
+  // Authentic Swiss terracotta-red painted cycling lane accent (Radstreifen) inside right dashed yellow line
+  paintWeatheredRect(size - 56, 0, 32, size, 198, 92, 86, 0.56);
+
+  paintWeatheredRect(20, 0, 10, size, 246, 248, 250, 0.92);
+  paintWeatheredRect(size - 26, 0, 10, size, 246, 248, 250, 0.92);
+  paintWeatheredRect(size / 2 - 4, 32, 8, 176, 244, 246, 249, 0.88);
+  paintWeatheredRect(size / 2 - 4, 288, 8, 176, 244, 246, 249, 0.88);
+  for (let y = 14; y < size; y += 64) {
+    paintWeatheredRect(size - 60, y, 5, 30, 248, 200, 32, 0.86);
   }
 
   const albedo = new THREE.CanvasTexture(canvas);
@@ -651,6 +656,69 @@ function buildRetainingWallPbr(
   return mat;
 }
 
+function buildSidewalkPbr(
+  uniforms: WetRoadUniforms,
+  disposables: Array<{ dispose: () => void }>,
+): MeshStandardNodeMaterial {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+
+  // u in [0..0.18]: Swiss light-grey granite Randstein curb stones; [0.18..1.0]: smooth paved Trottoir asphalt
+  for (let y = 0; y < size; y++) {
+    const vNorm = y / size;
+    for (let x = 0; x < size; x++) {
+      const uNorm = x / size;
+      const idx = y * size + x;
+      const fine = hash2(x, y);
+      const coarse = valueNoise2D(uNorm * 16, vNorm * 16);
+
+      if (uNorm < 0.18) {
+        // Granite Randstein curb blocks (1m joints along road)
+        const joint = y % 64 < 3 ? 0.55 : 1.0;
+        const seam = uNorm > 0.155 ? 0.68 : 1.0;
+        const s = (166 + (coarse - 0.5) * 18 + (fine - 0.5) * 14) * joint * seam;
+        height[idx] = 0.82 * joint * seam;
+        d[idx * 4] = Math.max(30, Math.min(255, s + 2));
+        d[idx * 4 + 1] = Math.max(30, Math.min(255, s + 1));
+        d[idx * 4 + 2] = Math.max(30, Math.min(255, s - 2));
+      } else {
+        // Fine-aggregate sunlit warm-grey Swiss Trottoir pedestrian pavement
+        const s = 132 + (coarse - 0.5) * 12 + (fine - 0.5) * 12;
+        height[idx] = 0.55 + (fine - 0.5) * 0.12;
+        d[idx * 4] = Math.max(30, Math.min(255, s + 3));
+        d[idx * 4 + 1] = Math.max(30, Math.min(255, s + 2));
+        d[idx * 4 + 2] = Math.max(30, Math.min(255, s));
+      }
+      d[idx * 4 + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const albedo = new THREE.CanvasTexture(canvas);
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.wrapS = THREE.ClampToEdgeWrapping;
+  albedo.wrapT = THREE.RepeatWrapping;
+  albedo.anisotropy = 8;
+  const normalMap = heightfieldToNormalTexture(height, size, 1.1);
+  disposables.push(albedo, normalMap);
+
+  const mat = new MeshStandardNodeMaterial({
+    normalMap,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  applyWetRoadTsl(mat, albedo, null, 0.86, uniforms, 0.65);
+  disposables.push(mat);
+  return mat;
+}
+
 export function createRoadMaterialSuite(): RoadMaterialSuite {
   const disposables: Array<{ dispose: () => void }> = [];
   const uniforms: WetRoadUniforms = {
@@ -664,6 +732,7 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
   const gravel = buildGravelPbr(uniforms, disposables);
   const concrete = buildSimpleSurfacePbr('concrete', uniforms, disposables);
   const wood = buildSimpleSurfacePbr('wood', uniforms, disposables);
+  const sidewalk = buildSidewalkPbr(uniforms, disposables);
   const retainingWall = buildRetainingWallPbr(disposables);
 
   const tunnelLining = new THREE.MeshStandardMaterial({
@@ -690,6 +759,7 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
 
   return {
     surfaces: { asphalt, cobblestone, gravel, concrete, wood },
+    sidewalk,
     retainingWall,
     tunnelLining,
     bridgeConcrete,
@@ -814,12 +884,12 @@ function buildNetworkAsphaltMaterial(
         d[idx + 1] = Math.max(22, Math.min(255, s + 6));
         d[idx + 2] = Math.max(18, Math.min(255, s - 6));
       } else {
-        // Clean Swiss SMA-11 asphalt matching our primary road deck
-        const base = isMajor ? 53 : 59;
-        const s = base + (coarse - 0.5) * 12 + (fine - 0.5) * 15;
-        d[idx] = Math.max(18, Math.min(255, s));
-        d[idx + 1] = Math.max(20, Math.min(255, s + 2));
-        d[idx + 2] = Math.max(22, Math.min(255, s + 5));
+        // Sun-bleached Swiss SMA-11 asphalt matching our primary road deck
+        const base = isMajor ? 98 : 106;
+        const s = base + (coarse - 0.5) * 14 + (fine - 0.5) * 16;
+        d[idx] = Math.max(22, Math.min(255, s + 2));
+        d[idx + 1] = Math.max(22, Math.min(255, s + 2));
+        d[idx + 2] = Math.max(24, Math.min(255, s + 4));
       }
       d[idx + 3] = 255;
     }

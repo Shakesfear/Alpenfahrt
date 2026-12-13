@@ -35,14 +35,17 @@ import {
 import { FloatingOrigin, lv95ToWGS84 } from '@swiss-cycling/geo';
 import type { RoutePackage } from '@swiss-cycling/shared';
 import { SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
-import { createDenseForestGroveGeometry } from './botanicalTrees.js';
+import {
+  createBroadleafForestGroveGeometry,
+  createDenseForestGroveGeometry,
+} from './botanicalTrees.js';
 import type { GraphicsQuality } from './PostProcessingPipeline.js';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 
-export const FOREST_FIELD_SIZE = 80;
-export const FOREST_FIELD_HALF_SPAN_M = 840;
-export const MAX_COMPUTE_FOREST_CLUSTERS = 10_000; // 100 x 100 square toroidal GPU grid (5 trees/cluster = 50,000 trees!)
+export const FOREST_FIELD_SIZE = 96;
+export const FOREST_FIELD_HALF_SPAN_M = 1380;
+export const MAX_COMPUTE_FOREST_CLUSTERS = 10_000; // 100 x 100 square toroidal GPU grid (5+ trees/cluster = 50,000+ trees!)
 export const TREES_PER_GROVE_CLUSTER = 5;
 
 export interface ComputeForestBudget {
@@ -52,13 +55,24 @@ export interface ComputeForestBudget {
 
 export const COMPUTE_FOREST_BUDGETS: Record<GraphicsQuality, ComputeForestBudget> = {
   low: { clusterCount: 0, maxDistM: 0 },
-  medium: { clusterCount: 2_500, maxDistM: 500 },
-  high: { clusterCount: 6_400, maxDistM: 680 },
-  ultra: { clusterCount: MAX_COMPUTE_FOREST_CLUSTERS, maxDistM: 820 },
+  medium: { clusterCount: 3_600, maxDistM: 880 },
+  high: { clusterCount: 6_400, maxDistM: 1220 },
+  ultra: { clusterCount: MAX_COMPUTE_FOREST_CLUSTERS, maxDistM: 1340 },
 };
 
 const cfHash2 = Fn(([p]: [ReturnType<typeof vec2>]) => {
   return fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
+});
+
+const cfValueNoise = Fn(([p]: [ReturnType<typeof vec2>]) => {
+  const i = floor(p);
+  const f = fract(p);
+  const u = f.mul(f).mul(float(3.0).sub(f.mul(2.0)));
+  return mix(
+    mix(cfHash2(i), cfHash2(i.add(vec2(1.0, 0.0))), u.x),
+    mix(cfHash2(i.add(vec2(0.0, 1.0))), cfHash2(i.add(vec2(1.0, 1.0))), u.x),
+    u.y,
+  );
 });
 
 function toInstancedForestGeometry(
@@ -104,11 +118,16 @@ export class ComputeForestSystem {
   private readonly fieldAttr = new StorageBufferAttribute(this.fieldData, 4);
 
   private readonly posScaleAttr = new StorageBufferAttribute(MAX_COMPUTE_FOREST_CLUSTERS, 4);
+  private readonly posScaleBroadleafAttr = new StorageBufferAttribute(MAX_COMPUTE_FOREST_CLUSTERS, 4);
   private readonly rotTintAttr = new StorageBufferAttribute(MAX_COMPUTE_FOREST_CLUSTERS, 4);
 
   private readonly groveGeom: THREE.InstancedBufferGeometry;
   private readonly groveMat: MeshStandardNodeMaterial;
   private readonly groveMesh: THREE.Mesh;
+
+  private readonly broadleafGroveGeom: THREE.InstancedBufferGeometry;
+  private readonly broadleafGroveMat: MeshStandardNodeMaterial;
+  private readonly broadleafGroveMesh: THREE.Mesh;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly forestComputeNode: any;
@@ -121,8 +140,8 @@ export class ComputeForestSystem {
   private readonly uTime = uniform(0.0);
   private readonly uWindStrength = uniform(2.0);
   private readonly uWindDir = uniform(new THREE.Vector2(1, 0));
-  private readonly uMaxDist = uniform(720.0);
-  private readonly uActiveClusters = uniform(10_240);
+  private readonly uMaxDist = uniform(1480.0);
+  private readonly uActiveClusters = uniform(6_400);
 
   private route: RoutePackage | null = null;
   private routeSpatialHash = new Map<string, Array<{ e: number; n: number }>>();
@@ -140,25 +159,35 @@ export class ComputeForestSystem {
     const groveSrc = createDenseForestGroveGeometry();
     this.groveGeom = toInstancedForestGeometry(groveSrc, this.activeClusterCount);
 
+    const broadleafSrc = createBroadleafForestGroveGeometry();
+    this.broadleafGroveGeom = toInstancedForestGeometry(broadleafSrc, this.activeClusterCount);
+
     this.forestComputeNode = this.buildComputeKernel();
-    this.groveMat = this.buildForestMaterial();
+    this.groveMat = this.buildForestMaterial(this.posScaleAttr, false);
+    this.broadleafGroveMat = this.buildForestMaterial(this.posScaleBroadleafAttr, true);
 
     this.groveMesh = new THREE.Mesh(this.groveGeom, this.groveMat);
     this.groveMesh.frustumCulled = false;
     this.groveMesh.castShadow = false;
     this.groveMesh.receiveShadow = true;
 
-    this.group.add(this.groveMesh);
+    this.broadleafGroveMesh = new THREE.Mesh(this.broadleafGroveGeom, this.broadleafGroveMat);
+    this.broadleafGroveMesh.frustumCulled = false;
+    this.broadleafGroveMesh.castShadow = false;
+    this.broadleafGroveMesh.receiveShadow = true;
+
+    this.group.add(this.groveMesh, this.broadleafGroveMesh);
     this.setQuality('high');
   }
 
   private buildComputeKernel() {
     const fieldIn = storage(this.fieldAttr, 'vec4', FOREST_FIELD_SIZE * FOREST_FIELD_SIZE).toReadOnly();
-    const posScaleOut = storage(this.posScaleAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
+    const posScaleConiferOut = storage(this.posScaleAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
+    const posScaleBroadleafOut = storage(this.posScaleBroadleafAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
     const rotTintOut = storage(this.rotTintAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
 
     const gridDim = 100;
-    const spacingM = 16.0;
+    const spacingM = 22.0;
     const spanM = float(gridDim * spacingM);
     const halfSpanM = float(gridDim * spacingM * 0.5);
     const invFieldSpan = float(1.0 / (FOREST_FIELD_HALF_SPAN_M * 2));
@@ -184,9 +213,10 @@ export class ComputeForestSystem {
       const r1 = cfHash2(cellKey);
       const r2 = cfHash2(cellKey.add(vec2(23.7, 51.3)));
       const r3 = cfHash2(cellKey.add(vec2(83.1, 17.9)));
+      const rSpecies = cfHash2(cellKey.add(vec2(141.7, 9.3)));
 
-      const wx = baseX.add(r1.sub(0.5).mul(spacingM * 0.85));
-      const wz = baseZ.add(r2.sub(0.5).mul(spacingM * 0.85));
+      const wx = baseX.add(r1.sub(0.5).mul(spacingM * 0.84));
+      const wz = baseZ.add(r2.sub(0.5).mul(spacingM * 0.84));
 
       const u = wx.sub(this.uFieldOriginXZ.x).add(FOREST_FIELD_HALF_SPAN_M).mul(invFieldSpan);
       const v = wz.sub(this.uFieldOriginXZ.y).add(FOREST_FIELD_HALF_SPAN_M).mul(invFieldSpan);
@@ -215,30 +245,37 @@ export class ComputeForestSystem {
       const c01 = fieldIn.element(i01);
       const c11 = fieldIn.element(i11);
 
-      // Exact bilinear swissALTI3D ground height, sunk 1.6m into hillside to prevent downhill root gaps
+      // Exact bilinear swissALTI3D ground height, sunk 1.8m into hillside to prevent downhill root gaps
       const h0 = mix(c00.x, c10.x, tx);
       const h1 = mix(c01.x, c11.x, tx);
-      const wy = mix(h0, h1, tz).sub(1.6);
+      const wy = mix(h0, h1, tz).sub(1.8);
 
-      // Strict 4-corner forest mask check so valley forests never spill onto roads, lakes, or villages
-      const minAllow = min(min(c00.y, c10.y), min(c01.y, c11.y));
-      const isForested = minAllow.greaterThan(0.5);
+      // Hard-reject any cell touching road/building/water (-2.0), while preserving crisp woodland edges (>0.32 avg)
+      const minMask = min(min(c00.y, c10.y), min(c01.y, c11.y));
+      const avgMask = c00.y.add(c10.y).add(c01.y).add(c11.y).mul(0.25);
+      const isForested = minMask.greaterThan(-0.5).and(avgMask.greaterThan(0.32));
 
       // GPU Frustum Cone + Hero-to-Grove LOD Distance Culling
       const toInst = vec3(wx.sub(this.uCamPos.x), wy.sub(this.uCamPos.y), wz.sub(this.uCamPos.z));
       const camDist = length(toInst);
       const dirToInst = toInst.div(max(camDist, float(0.001)));
       const facing = dot(dirToInst, normalize(this.uCamForward));
-      const inCone = facing.greaterThan(0.24);
+      const inCone = facing.greaterThan(0.22);
 
-      // Smooth fade-in beyond hero corridor (56..86m) and smooth horizon fade-out near maxDist
-      const nearMorph = smoothstep(56.0, 88.0, camDist);
-      const farFade = float(1.0).sub(smoothstep(this.uMaxDist.mul(0.76), this.uMaxDist, camDist));
+      // Smooth fade-in past hero roadside trees (44..72m) and smooth horizon fade-out near maxDist (1.5km+)
+      const nearMorph = smoothstep(44.0, 72.0, camDist);
+      const farFade = float(1.0).sub(smoothstep(this.uMaxDist.mul(0.78), this.uMaxDist, camDist));
       const lodMult = nearMorph.mul(farFade);
 
-      const baseScale = float(0.72).add(r3.mul(0.52));
+      // Realistic Swiss tree crown proportions (never giant marshmallow spheres!)
+      const baseScale = float(0.76).add(r3.mul(0.46));
       const valid = inBounds.and(isForested).and(inCone).and(lodMult.greaterThan(0.03));
-      const finalScale = select(valid, baseScale.mul(lodMult), float(0.0));
+
+      const broadleafProb = c00.z.add(c10.z).add(c01.z).add(c11.z).mul(0.25);
+      const isBroadleaf = rSpecies.lessThan(broadleafProb);
+
+      const coniferScale = select(valid.and(isBroadleaf.not()), baseScale.mul(lodMult).mul(1.08), float(0.0));
+      const broadleafScale = select(valid.and(isBroadleaf), baseScale.mul(lodMult).mul(0.96), float(0.0));
 
       // Gentle alpine canopy wind sway
       const gustPhase = this.uTime.mul(float(0.85).add(this.uWindStrength.mul(0.08)))
@@ -249,21 +286,25 @@ export class ComputeForestSystem {
       const swayZ = this.uWindDir.y.mul(sway);
 
       const yaw = r1.mul(6.2831853);
-      const tintVal = clamp(r3.mul(0.65).add(c00.w.mul(0.35)), 0.0, 1.0);
+      const tintVal = clamp(r3.mul(0.68).add(c00.w.mul(0.32)), 0.0, 1.0);
 
-      posScaleOut.element(idx).assign(vec4(wx, wy, wz, finalScale));
+      posScaleConiferOut.element(idx).assign(vec4(wx, wy, wz, coniferScale));
+      posScaleBroadleafOut.element(idx).assign(vec4(wx, wy, wz, broadleafScale));
       rotTintOut.element(idx).assign(vec4(yaw, swayX, swayZ, tintVal));
     })().compute(MAX_COMPUTE_FOREST_CLUSTERS);
   }
 
-  private buildForestMaterial(): MeshStandardNodeMaterial {
+  private buildForestMaterial(
+    posScaleSource: StorageBufferAttribute,
+    isBroadleaf: boolean,
+  ): MeshStandardNodeMaterial {
     const mat = new MeshStandardNodeMaterial({
       vertexColors: true,
-      roughness: 0.94,
+      roughness: isBroadleaf ? 0.88 : 0.94,
       metalness: 0.0,
     });
 
-    const posScaleRead = storage(this.posScaleAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS).toReadOnly();
+    const posScaleRead = storage(posScaleSource, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS).toReadOnly();
     const rotTintRead = storage(this.rotTintAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS).toReadOnly();
 
     const instPS = posScaleRead.element(instanceIndex);
@@ -288,18 +329,39 @@ export class ComputeForestSystem {
 
     mat.positionNode = vec3(worldX, worldY, worldZ);
 
-    // Deep authentic dark-emerald Swiss alpine spruce palette (matches SWISSIMAGE conifer tone!)
-    const vTint = varying(instRT.w, 'vCfTint');
-    const deepSpruce = vec3(0.065, 0.135, 0.068);
-    const sunlitPine = vec3(0.125, 0.215, 0.095);
-    mat.colorNode = vertexColor().rgb.mul(mix(deepSpruce, sunlitPine, vTint));
+    const vTint = varying(instRT.w, isBroadleaf ? 'vCfBroadleafTint' : 'vCfTint');
+    // Multi-scale world-space dappled leaf-cluster texture so hillside canopies look leafy & textured, never smooth!
+    const pMacro = positionWorld.xz.mul(0.24).add(vec2(positionWorld.y.mul(0.19), positionWorld.y.mul(-0.14)));
+    const pClump = positionWorld.xz.mul(0.78).add(vec2(positionWorld.y.mul(0.62), positionWorld.y.mul(0.51)));
+    const pLeaf = positionWorld.xz.mul(2.45).add(vec2(positionWorld.y.mul(1.85), positionWorld.y.mul(-1.65)));
+    const nMacro = cfValueNoise(pMacro);
+    const nClump = cfValueNoise(pClump);
+    const nLeaf = cfValueNoise(pLeaf);
+    const dapple = nMacro.mul(0.38).add(nClump.mul(0.38)).add(nLeaf.mul(0.24));
+    // Deep dark leaf-pocket crevices -> bright sunlit outer leaf sprays
+    const leafContrast = float(0.42).add(smoothstep(0.22, 0.80, dapple).mul(0.88));
 
-    // Subtle sunlit needle-tip translucency on mountain ridges
+    if (isBroadleaf) {
+      // Rich deep Swiss Mittelland beech/oak woodland palette (matches real Siggiberg summer forest!)
+      const deepCanopy = vec3(0.048, 0.125, 0.040);
+      const sunlitLeaf = vec3(0.165, 0.285, 0.082);
+      const warmTip = vec3(0.230, 0.340, 0.095);
+      const baseLeaf = mix(deepCanopy, sunlitLeaf, clamp(vTint.mul(0.65).add(nMacro.mul(0.35)), 0.0, 1.0));
+      const finalLeaf = mix(baseLeaf, warmTip, smoothstep(0.66, 0.92, dapple).mul(0.45));
+      mat.colorNode = vertexColor().rgb.mul(finalLeaf).mul(leafContrast);
+    } else {
+      // Deep authentic dark-emerald Swiss alpine spruce palette with fine needle-bough shading
+      const deepSpruce = vec3(0.042, 0.105, 0.048);
+      const sunlitPine = vec3(0.098, 0.185, 0.076);
+      mat.colorNode = vertexColor().rgb.mul(mix(deepSpruce, sunlitPine, vTint)).mul(float(0.58).add(dapple.mul(0.68)));
+    }
+
+    // Sunlit leaf/needle translucency on mountain ridges
     const viewDir = normalize(positionWorld.sub(this.uCamPos).add(vec3(0.0, 0.0001, 0.0)));
     const backLight = max(dot(viewDir, normalize(SHARED_AERIAL_UNIFORMS.uAtmoSunDir)), float(0.0));
     const sssPow = backLight.mul(backLight).mul(backLight);
     mat.emissiveNode = SHARED_AERIAL_UNIFORMS.uAtmoSunColor
-      .mul(vec3(0.05, 0.09, 0.02))
+      .mul(isBroadleaf ? vec3(0.085, 0.145, 0.025) : vec3(0.05, 0.09, 0.02))
       .mul(sssPow)
       .mul(SHARED_AERIAL_UNIFORMS.uAtmoDaylight);
 
@@ -313,7 +375,9 @@ export class ComputeForestSystem {
     this.uActiveClusters.value = budget.clusterCount;
     this.uMaxDist.value = budget.maxDistM;
     this.groveGeom.instanceCount = Math.max(1, budget.clusterCount);
+    this.broadleafGroveGeom.instanceCount = Math.max(1, budget.clusterCount);
     this.groveMesh.visible = budget.clusterCount > 0;
+    this.broadleafGroveMesh.visible = budget.clusterCount > 0;
   }
 
   public getQuality(): GraphicsQuality {
@@ -416,7 +480,7 @@ export class ComputeForestSystem {
     const stepM = (FOREST_FIELD_HALF_SPAN_M * 2) / (FOREST_FIELD_SIZE - 1);
     const hasMask = maskCount > 0;
     const data = this.fieldData;
-    const routeClearSq = 74 * 74;
+    const routeClearSq = 24 * 24;
     let validCells = 0;
 
     for (let iz = 0; iz < FOREST_FIELD_SIZE; iz++) {
@@ -431,7 +495,7 @@ export class ComputeForestSystem {
         const h = terrain.sampleHeightAt(localX, localZ);
         if (h === null) {
           data[outIdx] = 0;
-          data[outIdx + 1] = 0;
+          data[outIdx + 1] = -2.0;
           data[outIdx + 2] = 0;
           data[outIdx + 3] = 0;
           continue;
@@ -439,43 +503,54 @@ export class ComputeForestSystem {
 
         validCells++;
         const absEle = orig.elevation + h;
+        // +1.0 = forest, 0.0 = open meadow, -2.0 = hard-blocked (road/building/water/cliff/route)
         let allow = 0.0;
 
-        // Alpine treeline cap (~2050m) & strict clearance from every road / switchback arm (74m)
-        if (absEle <= 2050 && !this.isTooCloseToAnyRouteStation(worldEast, worldNorth, routeClearSq)) {
-          if (hasMask) {
-            const wgs = lv95ToWGS84({ east: worldEast, north: worldNorth, elevation: absEle });
-            const bits = landcoverMask.sampleAtLatLon(wgs.lat, wgs.lon);
-            if (bits !== null) {
-              const blocked =
-                (bits &
-                  (LANDCOVER_BITS.ROAD |
-                    LANDCOVER_BITS.WATER |
-                    LANDCOVER_BITS.BUILDING |
-                    LANDCOVER_BITS.ROCK_SCREE)) !==
-                0;
-              if (!blocked && (bits & LANDCOVER_BITS.FOREST) !== 0) {
-                allow = 1.0;
-              }
+        if (absEle > 2050 || this.isTooCloseToAnyRouteStation(worldEast, worldNorth, routeClearSq)) {
+          allow = -2.0;
+        } else if (hasMask) {
+          const wgs = lv95ToWGS84({ east: worldEast, north: worldNorth, elevation: absEle });
+          const bits = landcoverMask.sampleAtLatLon(wgs.lat, wgs.lon);
+          if (bits !== null) {
+            const blocked =
+              (bits &
+                (LANDCOVER_BITS.ROAD |
+                  LANDCOVER_BITS.WATER |
+                  LANDCOVER_BITS.BUILDING |
+                  LANDCOVER_BITS.ROCK_SCREE)) !==
+              0;
+            if (blocked) {
+              allow = -2.0;
+            } else if ((bits & LANDCOVER_BITS.FOREST) !== 0) {
+              allow = 1.0;
             }
           }
         }
 
-        // Skip sheer cliff faces (> 42 deg)
-        let slope = 0;
+        // Skip sheer cliff faces (> 44 deg)
         if (allow > 0) {
-          const hE = terrain.sampleHeightAt(localX + 4.0, localZ);
-          const hN = terrain.sampleHeightAt(localX, localZ + 4.0);
+          const hE = terrain.sampleHeightAt(localX + 6.0, localZ);
+          const hN = terrain.sampleHeightAt(localX, localZ + 6.0);
           if (hE !== null && hN !== null) {
-            slope = Math.min(1, Math.hypot((hE - h) / 4.0, (hN - h) / 4.0));
-            if (slope > 0.90) allow = 0.0;
+            const slope = Math.min(1, Math.hypot((hE - h) / 6.0, (hN - h) / 6.0));
+            if (slope > 0.96) allow = -2.0;
           }
         }
 
-        const altTint = Math.max(0, Math.min(1, (absEle - 500) / 1400));
+        // Elevation-driven Swiss forest composition:
+        // Mittelland (<820m) = 78% lush European Beech/Oak broadleaf + 22% spruce
+        // Pre-Alps (820..1350m) = smooth mix -> High Alps (>1350m) = 96% dark conifer
+        const broadleafProb =
+          absEle <= 820
+            ? 0.78
+            : absEle >= 1350
+              ? 0.04
+              : 0.78 - ((absEle - 820) / (1350 - 820)) * 0.74;
+
+        const altTint = Math.max(0, Math.min(1, (absEle - 380) / 1100));
         data[outIdx] = h;
         data[outIdx + 1] = allow;
-        data[outIdx + 2] = slope;
+        data[outIdx + 2] = broadleafProb;
         data[outIdx + 3] = altTint;
       }
     }
@@ -512,5 +587,7 @@ export class ComputeForestSystem {
   public dispose(): void {
     this.groveGeom.dispose();
     this.groveMat.dispose();
+    this.broadleafGroveGeom.dispose();
+    this.broadleafGroveMat.dispose();
   }
 }

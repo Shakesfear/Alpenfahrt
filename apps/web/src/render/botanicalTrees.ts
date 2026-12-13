@@ -150,10 +150,10 @@ export function createBotanicalTreeTextures(): BotanicalTreeTextures {
       bCtx.translate(lx, ly);
       bCtx.rotate(leafRot);
 
-      const bright = layer * 0.32 + r3 * 0.25;
-      const cr = Math.round(42 + bright * 68);
-      const cg = Math.round(78 + bright * 88);
-      const cb = Math.round(28 + bright * 34);
+      const bright = layer * 0.34 + r3 * 0.28;
+      const cr = Math.round(48 + bright * 82);
+      const cg = Math.round(88 + bright * 102);
+      const cb = Math.round(24 + bright * 34);
       bCtx.fillStyle = `rgb(${cr},${cg},${cb})`;
 
       // Ovate pointed beech leaf silhouette
@@ -687,6 +687,105 @@ export function createDenseForestGroveGeometry(): THREE.BufferGeometry {
         const next = (k + 1) % sides;
         indices.push(apexIdx, ringStart + next, ringStart + k);
       }
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geom.setIndex(indices);
+  return geom;
+}
+
+/**
+ * Dense 9-crown irregular European Beech / Oak / Maple broadleaf woodland cluster
+ * for Swiss Mittelland & lower alpine hillsides (45m - 1,350m).
+ * Uses compact, realistic individual crown diameters (6-9m, NEVER giant balloon spheres!)
+ * with jagged organic foliage silhouettes and deep dark interior shadows.
+ */
+export function createBroadleafForestGroveGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  let cursor = 0;
+
+  const crowns = [
+    { ox: 0.0, oz: 0.0, baseY: 3.2, h: 15.2, r: 4.5 },
+    { ox: -5.4, oz: 2.8, baseY: 2.6, h: 13.4, r: 4.0 },
+    { ox: 5.2, oz: -2.4, baseY: 2.8, h: 14.0, r: 4.2 },
+    { ox: -3.2, oz: -5.0, baseY: 2.4, h: 12.2, r: 3.7 },
+    { ox: 3.8, oz: 4.8, baseY: 2.5, h: 12.8, r: 3.9 },
+    { ox: -8.2, oz: -2.2, baseY: 2.2, h: 11.6, r: 3.5 },
+    { ox: 8.0, oz: 2.6, baseY: 2.3, h: 12.4, r: 3.6 },
+    { ox: -0.8, oz: 7.4, baseY: 2.2, h: 11.8, r: 3.6 },
+    { ox: 1.2, oz: -7.6, baseY: 2.4, h: 12.6, r: 3.8 },
+  ];
+
+  const sides = 7;
+  for (let ci = 0; ci < crowns.length; ci++) {
+    const cr = crowns[ci]!;
+    const domeH = cr.h - cr.baseY;
+    const midY = cr.baseY + domeH * 0.48;
+    const upperY = cr.baseY + domeH * 0.82;
+    const topY = cr.h;
+    const rotOff = ci * 1.37;
+
+    // 3 rings (deep dark understory -> jagged wide leafy shoulder -> uneven sunlit upper tuft) + apex
+    const ringDefs = [
+      { y: cr.baseY * 0.45, rScale: 0.68, ao: 0.24, ny: -0.25 },
+      { y: midY, rScale: 1.06, ao: 0.62, ny: 0.32 },
+      { y: upperY, rScale: 0.64, ao: 0.94, ny: 0.76 },
+    ];
+
+    const ringStarts: number[] = [];
+    for (let ri = 0; ri < ringDefs.length; ri++) {
+      const rd = ringDefs[ri]!;
+      ringStarts.push(cursor);
+      for (let k = 0; k < sides; k++) {
+        const ang = rotOff + (k / sides) * Math.PI * 2 + ri * 0.45;
+        // Strong alternating in/out leafy bough lobes so silhouettes read as organic foliage, never smooth balls!
+        const jagged = k % 2 === 0 ? 1.16 : 0.78;
+        const lobe = jagged * (0.86 + bHash(ci * 37 + ri * 17 + k * 11) * 0.30);
+        const yBumps = (bHash(ci * 53 + ri * 29 + k * 19) - 0.5) * domeH * 0.26;
+        const rad = cr.r * rd.rScale * lobe;
+        const cx = Math.cos(ang);
+        const cz = Math.sin(ang);
+        const nLen = Math.hypot(cx, rd.ny, cz);
+        positions.push(cr.ox + cx * rad, rd.y + yBumps, cr.oz + cz * rad);
+        normals.push(cx / nLen, rd.ny / nLen, cz / nLen);
+        uvs.push(k / sides, ri / 3);
+        const vAo = rd.ao * (0.76 + bHash(ci * 13 + k * 23) * 0.38);
+        colors.push(vAo, vAo, vAo);
+        cursor++;
+      }
+    }
+
+    const apexIdx = cursor;
+    positions.push(cr.ox + (bHash(ci * 71) - 0.5) * 1.1, topY, cr.oz + (bHash(ci * 97) - 0.5) * 1.1);
+    normals.push(0, 1, 0);
+    uvs.push(0.5, 1);
+    colors.push(1.12, 1.12, 1.12);
+    cursor++;
+
+    // Connect ring 0 -> ring 1 -> ring 2 (outward CCW winding in Y-up right-handed coords)
+    for (let ri = 0; ri < 2; ri++) {
+      const a0 = ringStarts[ri]!;
+      const b0 = ringStarts[ri + 1]!;
+      for (let k = 0; k < sides; k++) {
+        const next = (k + 1) % sides;
+        indices.push(a0 + k, b0 + next, a0 + next);
+        indices.push(a0 + k, b0 + k, b0 + next);
+      }
+    }
+    // Cap ring 2 -> apex (outward CCW winding)
+    const topRing = ringStarts[2]!;
+    for (let k = 0; k < sides; k++) {
+      const next = (k + 1) % sides;
+      indices.push(apexIdx, topRing + next, topRing + k);
     }
   }
 

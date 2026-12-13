@@ -91,13 +91,10 @@ function createTslSkyMaterial(uniforms: {
     const sunDir = normalize(uniforms.uSunDir);
     const h = dir.y;
 
-    // Upper sky Rayleigh gradient (NaN-safe explicit products)
+    // Upper sky Rayleigh gradient (vivid Swiss summer cerulean -> bright pale-azure horizon)
     const invH = float(1.0).sub(clamp(h, 0.0, 1.0));
     const horizonCurve = invH.mul(invH).mul(invH);
-    const zenithBoost = smoothstep(0.35, 0.95, h);
-    const upperCol = mix(uniforms.uTopColor, uniforms.uHorizonColor, horizonCurve).mul(
-      mix(float(1.0), float(0.86), zenithBoost.mul(uniforms.uDaylight)),
-    );
+    const upperCol = mix(uniforms.uTopColor, uniforms.uHorizonColor, horizonCurve);
 
     // Below-horizon ground reflection gradient
     const gT = clamp(h.negate().mul(3.5), 0.0, 1.0);
@@ -127,9 +124,12 @@ function createTslSkyMaterial(uniforms: {
     const detailCloud = skyFbm(cloudUv.mul(2.6).sub(drift.mul(1.4)));
     const density = baseCloud.mul(0.72).add(detailCloud.mul(0.28));
 
-    const coverage = clamp(float(0.18).add(uniforms.uCloudCover.mul(0.72)), 0.12, 0.92);
+    const coverage = clamp(uniforms.uCloudCover.mul(0.86), 0.0, 0.92);
     const threshold = float(1.0).sub(coverage);
-    const cloudMask = smoothstep(threshold.sub(0.12), threshold.add(0.22), density).mul(aboveHorizon);
+    const cloudPresence = smoothstep(0.06, 0.24, uniforms.uCloudCover);
+    const cloudMask = smoothstep(threshold.sub(0.10), threshold.add(0.20), density)
+      .mul(aboveHorizon)
+      .mul(cloudPresence);
 
     // Directional cloud self-shadowing toward sun
     const sunStep = sunDir.xz.mul(0.12).div(max(h, float(0.0)).add(0.25));
@@ -284,7 +284,7 @@ export class SkyAtmosphere {
     scene.add(this.valleySunLight);
     scene.add(this.valleySunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0xb2d4f4, 0x3f4f38, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0xaad6ff, 0x4b5c34, 0.65);
     scene.add(this.hemiLight);
 
     // 4. Bike Headlight for tunnels & alpine night rides
@@ -396,13 +396,14 @@ export class SkyAtmosphere {
     const daylight = THREE.MathUtils.clamp((this.sunDir.y + 0.08) / 0.34, 0, 1);
     const golden = THREE.MathUtils.clamp(1.0 - Math.abs(this.sunDir.y - 0.11) * 5.2, 0, 1);
     const overcast = weather.cloudCover;
+    const skyGrey = Math.max(0, (overcast - 0.20) / 0.80);
 
-    this.dayTopCol.setHex(0x144b96).lerp(this.overcastTopCol, overcast * 0.85);
+    this.dayTopCol.setHex(0x1f68d4).lerp(this.overcastTopCol, skyGrey * 0.86);
     this.topColorScratch.copy(this.nightTopCol).lerp(this.dayTopCol, daylight);
 
     this.dayHorizonCol
-      .setHex(0xb8d7ef)
-      .lerp(this.overcastHorizonCol, overcast * 0.82)
+      .setHex(0xbbe1fd)
+      .lerp(this.overcastHorizonCol, skyGrey * 0.82)
       .lerp(this.goldenHorizonCol, golden * (1 - overcast * 0.55) * 0.72);
     this.horizonColorScratch.copy(this.nightHorizonCol).lerp(this.dayHorizonCol, daylight);
 
@@ -431,15 +432,15 @@ export class SkyAtmosphere {
         const opts = this.envRenderTarget ? { renderTarget: this.envRenderTarget } : undefined;
         this.envRenderTarget = this.pmremGenerator.fromScene(this.envScene, 0.02, 0.1, 100, opts);
         this.scene.environment = this.envRenderTarget.texture;
-        this.scene.environmentIntensity = 0.55 + daylight * 0.65;
+        this.scene.environmentIntensity = 0.38 + daylight * 0.44;
       } catch (err) {
         console.warn('[AlpenRide] PMREM update skipped:', err);
       }
     }
 
-    // Dual-Cascade Sun & hemisphere lighting
+    // Crisp Swiss summer direct sunlight with realistic shadow-to-highlight contrast
     const inTunnel = structure === 'tunnel';
-    const totalSunIntensity = inTunnel ? 0.04 : daylight * (3.25 - overcast * 2.1);
+    const totalSunIntensity = inTunnel ? 0.04 : daylight * (3.85 - overcast * 2.45);
     const nearShare = this.useValleyCascade ? 0.74 : 1.0;
     const valleyShare = this.useValleyCascade ? 0.26 : 0.0;
     this.sunLight.intensity = totalSunIntensity * nearShare;
@@ -488,7 +489,7 @@ export class SkyAtmosphere {
       );
     }
 
-    this.hemiLight.intensity = inTunnel ? 0.22 : 0.22 + daylight * (0.76 - overcast * 0.18);
+    this.hemiLight.intensity = inTunnel ? 0.18 : 0.18 + daylight * (0.56 - overcast * 0.14);
     this.hemiLight.color.copy(this.horizonColorScratch);
 
     // Bike headlight

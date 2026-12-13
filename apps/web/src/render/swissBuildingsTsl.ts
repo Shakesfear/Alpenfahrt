@@ -120,9 +120,9 @@ export function createSwissBuildings3DMaterial(
       const seam = smoothstep(0.0, 0.09, tileF.x).mul(smoothstep(0.0, 0.14, tileF.y));
       const tileVar = bHash21Tsl(floor(vec2(roofUv.x.add(stagger), row))).sub(0.5).mul(0.14);
 
-      const useSlate = absEle.greaterThan(1280.0).or(bSeed.greaterThan(0.72));
-      const terraCol = vec3(0.54, 0.25, 0.16).add(vec3(tileVar.mul(0.75), tileVar.mul(0.32), tileVar.mul(0.22)));
-      const slateCol = vec3(0.24, 0.26, 0.29).add(vec3(tileVar.mul(0.45)));
+      const useSlate = absEle.greaterThan(1280.0).or(bSeed.greaterThan(0.66));
+      const terraCol = vec3(0.60, 0.29, 0.17).add(vec3(tileVar.mul(0.75), tileVar.mul(0.32), tileVar.mul(0.22)));
+      const slateCol = vec3(0.25, 0.27, 0.30).add(vec3(tileVar.mul(0.45)));
       const flatCol = vec3(0.42, 0.43, 0.44).mul(float(0.90).add(bNoiseTsl(positionWorld.xz.mul(1.8)).mul(0.18)));
       const pitchedBase = select(useSlate, slateCol, terraCol).mul(float(0.76).add(seam.mul(0.24)));
       const roofMoss = smoothstep(0.58, 0.84, bNoiseTsl(positionWorld.xz.mul(0.45).add(bCell))).mul(
@@ -150,10 +150,11 @@ export function createSwissBuildings3DMaterial(
       const plasterNy = bNoiseTsl(vec2(wallU, wallV.add(0.06)).mul(3.8));
       const plasterGrain = plasterN0.sub(0.5).mul(0.07);
 
-      const isAlpineTimber = absEle.greaterThan(1050.0).and(bSeed.lessThan(0.62)).or(bSeed.lessThan(0.22));
+      const isAlpineTimber = absEle.greaterThan(1050.0).and(bSeed.lessThan(0.62)).or(bSeed.lessThan(0.09));
       const isStone = absEle.greaterThan(1850.0).and(bSeed.greaterThan(0.62));
+      const isModernSwiss = absEle.lessThan(920.0).and(bSeed.greaterThan(0.34));
 
-      const wallCol = vec3(0.91, 0.88, 0.82).toVar();
+      const wallCol = vec3(0.93, 0.92, 0.89).toVar();
 
       If(isStone, () => {
         const sRow = floor(wallV.mul(2.6));
@@ -185,10 +186,13 @@ export function createSwissBuildings3DMaterial(
         const stuccoBump = vec2(plasterN0.sub(plasterNx), plasterN0.sub(plasterNy)).mul(1.6);
         outNormPerturb.assign(mix(woodBump, stuccoBump, groundPlaster));
       }).Else(() => {
-        const tintA = vec3(0.91, 0.88, 0.82);
-        const tintB = vec3(0.87, 0.80, 0.68);
-        const tintC = vec3(0.85, 0.76, 0.70);
-        wallCol.assign(mix(tintA, select(bSeed2.greaterThan(0.5), tintB, tintC), bSeed2.mul(0.62)).add(plasterGrain));
+        // Modern Swiss Mittelland (crisp white, cool stone-grey, subtle warm taupe) vs classic warm village stucco
+        const tintWhite = vec3(0.94, 0.94, 0.92);
+        const tintModernGrey = vec3(0.78, 0.79, 0.80);
+        const tintWarm = vec3(0.89, 0.83, 0.72);
+        const modernCol = mix(tintWhite, tintModernGrey, step(0.68, bSeed2).mul(0.85));
+        const tradCol = mix(tintWhite, tintWarm, bSeed2.mul(0.62));
+        wallCol.assign(select(isModernSwiss, modernCol, tradCol).add(plasterGrain));
         outNormPerturb.assign(vec2(plasterN0.sub(plasterNx), plasterN0.sub(plasterNy)).mul(1.8));
       });
 
@@ -253,18 +257,21 @@ export function createSwissBuildings3DMaterial(
 
           const winPresence = step(0.14, bHash21Tsl(bayId.add(bCell.mul(3.1)))).mul(bayClearRoof);
           const rawGlassMask = inWinX.mul(inWinY).mul(winPresence);
-          const muntin = clamp(
+          const rawMuntin = clamp(
             step(0.478, bayF.x).mul(step(bayF.x, 0.522)).add(step(0.50, bayF.y).mul(step(bayF.y, 0.54))).mul(rawGlassMask),
             0.0,
             1.0,
           );
+          // Modern Swiss double-glazed windows skip traditional cross-muntins & wooden shutters
+          const muntin = rawMuntin.mul(select(isModernSwiss, float(0.0), float(1.0)));
           const wMask = rawGlassMask.mul(float(1.0).sub(muntin));
           outWindowMask.assign(wMask);
 
           const frameMask = max(float(0.0), inFrameX.mul(inFrameY).sub(rawGlassMask)).mul(winPresence);
           const sillMask = inSill.mul(winPresence);
           const sillShadowMask = inSillShadow.mul(winPresence);
-          const shutterMask = max(inShutterL, inShutterR).mul(winPresence).mul(select(isStone, float(0.35), float(1.0)));
+          const hasShutters = select(isModernSwiss, float(0.0), select(isStone, float(0.35), float(1.0)));
+          const shutterMask = max(inShutterL, inShutterR).mul(winPresence).mul(hasShutters);
 
           const slats = float(0.86).add(sin(vAboveGround.mul(52.0)).mul(0.14));
           const villageShutter = select(
@@ -273,7 +280,7 @@ export function createSwissBuildings3DMaterial(
             select(bSeed2.greaterThan(0.28), vec3(0.22, 0.28, 0.34), vec3(0.26, 0.34, 0.24)),
           );
           const shutterCol = select(isAlpineTimber, vec3(0.11, 0.27, 0.16), villageShutter).mul(slats);
-          const trimCol = vec3(0.93, 0.92, 0.89);
+          const trimCol = select(isModernSwiss, vec3(0.22, 0.24, 0.27), vec3(0.93, 0.92, 0.89));
           const sillCol = vec3(0.76, 0.75, 0.72);
 
           // 3D Parallax Interior Mapping (ray-casted rooms behind every window pane!)

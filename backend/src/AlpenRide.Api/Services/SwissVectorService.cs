@@ -92,7 +92,7 @@ public sealed class SwissVectorService
             if (e && so) AddNeighbor(tx + 1, ty + 1);
         }
 
-        var tileList = direct.Values.Concat(neighbors.Values).Take(44).ToList();
+        var tileList = direct.Values.Concat(neighbors.Values).Take(96).ToList();
         var processed = new ConcurrentBag<ProcessedVectorTile>();
 
         await Parallel.ForEachAsync(

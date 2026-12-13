@@ -575,21 +575,33 @@ export class NatureSystem {
         }
       }
 
-      // 3. Dense Near-Field Hero Botanical Forests (6m - 108m, driven by REAL swisstopo MVT forest polygons!)
+      // 3. Dense Near-Field Hero Botanical Forests (3.4m - 78m, driven by REAL swisstopo MVT forest polygons!)
+      //    Band A (t < 3): tight overhanging forest-edge wall (3.4m - 17m from road edge, forest polygons ONLY)
+      //    Band B (t >= 3): mid-corridor hero woodland (15m - 78m, seamlessly handing off to GPU ComputeForest)
       if (ele < 2080 && s.structure !== 'bridge') {
         const fallbackDensity = ele < 1650 ? 0.80 : ele < 1880 ? 0.50 : 0.22;
+        const broadleafProb =
+          ele <= 820
+            ? 0.76
+            : ele >= 1350
+              ? 0.06
+              : 0.76 - ((ele - 820) / (1350 - 820)) * 0.70;
+
         for (const side of [-1, 1]) {
-          const treesPerSide = useMask ? 7 : 3;
+          const treesPerSide = useMask ? 9 : 4;
           for (let t = 0; t < treesPerSide; t++) {
             const th = hash(i * 31.7 + side * 73.1 + t * 149.3);
             const th2 = hash(i * 107.3 + side * 41.9 + t * 29.7);
             const th3 = hash(i * 59.3 + side * 13.7 + t * 83.1);
 
-            const latOff = hw + 5.8 + Math.pow(th2, 1.12) * 102;
-            const alongJit = (th3 - 0.5) * route.stationSpacingM * 0.9;
+            const isEdgeWall = useMask && t < 3;
+            const latOff = isEdgeWall
+              ? hw + 3.4 + th2 * 13.5
+              : hw + 14.0 + Math.pow(th2, 1.12) * 64.0;
+            const alongJit = (th3 - 0.5) * route.stationSpacingM * 0.95;
             const tx = c.x + r.x * latOff * side + r.z * alongJit;
             const tz = c.z + r.z * latOff * side - r.x * alongJit;
-            const ty = c.y - 1.2 - th2 * 4.5;
+            const ty = c.y - 1.2 - th2 * 3.5;
 
             const mBits = sampleMaskLocal(tx, ty, tz);
             if (mBits !== null) {
@@ -601,27 +613,32 @@ export class NatureSystem {
                 continue;
               }
               const inRealForest = (mBits & LANDCOVER_BITS.FOREST) !== 0;
-              const openValleyTreeChance = ele < 1350 ? 0.08 : 0.025;
-              if (!inRealForest && th > openValleyTreeChance) continue;
-              if (inRealForest && th > 0.96) continue;
+              if (isEdgeWall) {
+                // Tight overhanging roadside tree wall spawns strictly where swisstopo marks real forest!
+                if (!inRealForest || th > 0.94) continue;
+              } else {
+                const openValleyTreeChance = ele < 1350 ? 0.075 : 0.025;
+                if (!inRealForest && th > openValleyTreeChance) continue;
+                if (inRealForest && th > 0.95) continue;
+              }
             } else if (i % 2 !== 0 || th > fallbackDensity) {
               continue;
             }
 
-            const tiltX = (th - 0.5) * 0.07;
-            const tiltZ = (th3 - 0.5) * 0.07;
-            const isBroadleaf = ele < 1380 && th3 < 0.36;
+            const tiltX = (th - 0.5) * 0.08;
+            const tiltZ = (th3 - 0.5) * 0.08;
+            const isBroadleaf = th3 < broadleafProb;
             if (isBroadleaf) {
-              const scale = 0.85 + th * 0.85;
-              // Subtle botanical tint multiplier preserving the 512px beech leaf texture's natural hues
-              const tint = new THREE.Color().setHSL(0.27 + (th2 - 0.5) * 0.06, 0.24, 0.72 + th3 * 0.22);
+              // Mature towering Swiss beech/oak canopies (11-18m tall) + fuller lower edge crowns
+              const scale = (isEdgeWall ? 1.05 : 1.15) + th * 0.95;
+              const tint = new THREE.Color().setHSL(0.24 + (th2 - 0.5) * 0.06, 0.34, 0.72 + th3 * 0.24);
               broadleafList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             } else {
               const isLarch = ele > 1420 && th3 > 0.72;
-              const scale = (0.76 + th * 1.22) * (ele > 1800 ? 0.68 : 1.0);
+              const scale = (0.86 + th * 1.25) * (ele > 1800 ? 0.68 : 1.0);
               const tint = isLarch
                 ? new THREE.Color().setHSL(0.20 + th2 * 0.05, 0.44, 0.76 + th3 * 0.18)
-                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.05, 0.24, 0.68 + th3 * 0.24);
+                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.05, 0.28, 0.68 + th3 * 0.24);
               spruceList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             }
           }
