@@ -38,3 +38,7 @@ ue5/**/DerivedDataCache/
 ue5/**/.vs/
 ue5/**/*.sln
 ue5/**/Plugins/CesiumForUnreal/
+ue5/**/RawAssets/
+ue5/**/Content/AlpenRide/
+ue5/**/Content/CesiumSettings/
+ue5/**/cesium-request-cache.sqlite*

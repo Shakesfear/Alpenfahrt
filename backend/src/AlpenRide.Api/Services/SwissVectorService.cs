@@ -52,6 +52,220 @@ public sealed class SwissVectorService
         return bundle;
     }
 
+    public sealed record Ue5TreePlacement(double Lat, double Lon, double Ele, int Sp, double S, double Yaw);
+    public sealed record Ue5FoliagePlacement(double Lat, double Lon, double Ele, int K, double S, double Yaw);
+    public sealed record Ue5SideRoad(double W, List<double[]> Pts);
+    public sealed record Ue5ScenePayload(
+        string RouteId,
+        List<Ue5TreePlacement> Trees,
+        List<Ue5FoliagePlacement> Foliage,
+        List<Ue5SideRoad> SideRoads);
+
+    public async Task<Ue5ScenePayload?> GetUe5SceneAsync(string routeId, CancellationToken ct)
+    {
+        var route = _db.GetRoute(routeId);
+        if (route == null || route.Stations.Count == 0) return null;
+
+        var trees = new List<Ue5TreePlacement>(4096);
+        var foliage = new List<Ue5FoliagePlacement>(2560);
+        var sideRoads = new List<Ue5SideRoad>(350);
+
+        if (!route.IsSwiss)
+        {
+            return new Ue5ScenePayload(routeId, trees, foliage, sideRoads);
+        }
+
+        var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct);
+        var tileLookup = new Dictionary<(int X, int Y), ProcessedVectorTile>(orderedTiles.Count);
+        foreach (var t in orderedTiles) tileLookup[(t.TileX, t.TileY)] = t;
+
+        byte SampleMask(double lat, double lon)
+        {
+            var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(lon, lat, SwissVectorTileProcessor.MvtZoom);
+            int tx = (int)Math.Floor(txF);
+            int ty = (int)Math.Floor(tyF);
+            if (!tileLookup.TryGetValue((tx, ty), out var tile)) return 0;
+            int px = Math.Clamp((int)((txF - tx) * SwissVectorTileProcessor.MaskSize), 0, SwissVectorTileProcessor.MaskSize - 1);
+            int py = Math.Clamp((int)((tyF - ty) * SwissVectorTileProcessor.MaskSize), 0, SwissVectorTileProcessor.MaskSize - 1);
+            return tile.Mask256[py * SwissVectorTileProcessor.MaskSize + px];
+        }
+
+        bool IsClearOfRoadBuildingWater(double lat, double lon, double padM)
+        {
+            double dLat = padM / 111320.0;
+            double dLon = padM / (111320.0 * Math.Max(0.2, Math.Cos(lat * Math.PI / 180.0)));
+            const byte blocked = LandcoverBits.Road | LandcoverBits.Building | LandcoverBits.Water;
+            if ((SampleMask(lat, lon) & blocked) != 0) return false;
+            if ((SampleMask(lat + dLat, lon) & blocked) != 0) return false;
+            if ((SampleMask(lat - dLat, lon) & blocked) != 0) return false;
+            if ((SampleMask(lat, lon + dLon) & blocked) != 0) return false;
+            if ((SampleMask(lat, lon - dLon) & blocked) != 0) return false;
+            return true;
+        }
+
+        // Spatial route-corridor check (subsampled every ~15m) so no foliage ever overlaps any route hairpin
+        int guideStep = Math.Max(1, route.Stations.Count / 600);
+        var guides = new List<(double East, double North, double Ele, double HalfW)>(640);
+        for (int i = 0; i < route.Stations.Count; i += guideStep)
+        {
+            var s = route.Stations[i];
+            guides.Add((s.East, s.North, s.ElevationM, Math.Max(3.2, s.RoadWidthM * 0.5)));
+        }
+
+        bool NearAnyRouteStation(double east, double north, double minClearM, out double nearestEle, out double nearestDistM)
+        {
+            double bestD2 = double.MaxValue;
+            double bestEle = route.Stations[0].ElevationM;
+            bool tooClose = false;
+            for (int g = 0; g < guides.Count; g++)
+            {
+                double dx = east - guides[g].East;
+                double dy = north - guides[g].North;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    bestEle = guides[g].Ele;
+                }
+                double clear = guides[g].HalfW + minClearM;
+                if (d2 < clear * clear) tooClose = true;
+            }
+            nearestEle = bestEle;
+            nearestDistM = Math.Sqrt(bestD2);
+            return tooClose;
+        }
+
+        // 1. Sample real Swiss forest trees + roadside urban trees, shrubs, ferns, grass & rocks along the route corridor
+        var seenCell = new HashSet<long>();
+        int stationStep = Math.Max(1, route.Stations.Count / 1600);
+        for (int i = 0; i < route.Stations.Count && trees.Count < 6500; i += stationStep)
+        {
+            var st = route.Stations[i];
+            double sinH = Math.Sin(st.HeadingRad);
+            double cosH = Math.Cos(st.HeadingRad);
+            double rx = cosH;
+            double ry = -sinH;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int band = 0; band < 10 && trees.Count < 6500; band++)
+                {
+                    uint h = (uint)(i * 73856093 ^ (band + 1) * 19349663 ^ (side + 3) * 83492791);
+                    h ^= h >> 13;
+                    h *= 0x5bd1e995;
+                    h ^= h >> 15;
+                    double jitterAlong = ((h & 0xFF) / 255.0 - 0.5) * 10.0;
+                    double latDist = 6.5 + band * 16.0 + (((h >> 8) & 0xFF) / 255.0) * 12.0;
+
+                    double pe = st.East + rx * (side * latDist) + sinH * jitterAlong;
+                    double pn = st.North + ry * (side * latDist) + cosH * jitterAlong;
+
+                    long cellKey = ((long)Math.Floor(pe / 8.0) << 32) ^ (uint)(int)Math.Floor(pn / 8.0);
+                    if (!seenCell.Add(cellKey)) continue;
+
+                    if (NearAnyRouteStation(pe, pn, 3.2, out double nearEle, out _)) continue;
+
+                    var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pe, pn, nearEle);
+                    byte m = SampleMask(lat, lon);
+                    bool inForest = (m & LandcoverBits.Forest) != 0;
+                    bool allowRoadsideTree = !inForest && band <= 2 && nearEle < 1750.0 && ((h >> 12) % 3 == 0);
+                    if (!inForest && !allowRoadsideTree) continue;
+                    if (!IsClearOfRoadBuildingWater(lat, lon, inForest ? 4.0 : 3.5)) continue;
+
+                    int sp;
+                    if (nearEle > 1250.0)
+                        sp = ((h >> 16) % 3 == 0) ? 1 : 0;
+                    else if (allowRoadsideTree)
+                        sp = ((h >> 16) % 2 == 0) ? 2 : 0;
+                    else
+                        sp = (int)((h >> 16) % 3);
+
+                    double scale = 0.85 + (((h >> 20) & 0x3F) / 63.0) * 0.65;
+                    double yaw = ((h >> 26) & 0x3F) * (360.0 / 64.0);
+                    trees.Add(new Ue5TreePlacement(
+                        Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(nearEle, 1),
+                        sp, Math.Round(scale, 2), Math.Round(yaw, 1)));
+                }
+
+                // Lush roadside grass clumps, shrubs, ferns & alpine boulders (1.5m .. 16m from road edge)
+                if (foliage.Count < 6500)
+                {
+                    for (int f = 0; f < 5 && foliage.Count < 6500; f++)
+                    {
+                        uint fh = (uint)(i * 2654435761u ^ (f + 7) * 2246822519u ^ (side + 5) * 3266489917u);
+                        fh ^= fh >> 16;
+                        double latDist = st.RoadWidthM * 0.5 + 1.4 + ((fh & 0xFF) / 255.0) * 14.0;
+                        double along = (((fh >> 8) & 0xFF) / 255.0 - 0.5) * 10.0;
+
+                        double pe = st.East + rx * (side * latDist) + sinH * along;
+                        double pn = st.North + ry * (side * latDist) + cosH * along;
+                        if (NearAnyRouteStation(pe, pn, 1.1, out double nearEle, out _)) continue;
+
+                        var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pe, pn, nearEle);
+                        if (!IsClearOfRoadBuildingWater(lat, lon, 1.8)) continue;
+
+                        byte m = SampleMask(lat, lon);
+                        int kind;
+                        if ((m & LandcoverBits.RockScree) != 0 || nearEle > 1850.0)
+                            kind = 2; // rock_07
+                        else if ((m & LandcoverBits.Forest) != 0)
+                            kind = ((fh >> 16) % 2 == 0) ? 1 : 0; // fern_02 / shrub_02
+                        else
+                            kind = ((fh >> 16) % 3 == 0) ? 0 : 3; // grass_medium_01 + shrub_02
+
+                        double scale = (kind == 3)
+                            ? 1.5 + (((fh >> 20) & 0x3F) / 63.0) * 1.1
+                            : 0.90 + (((fh >> 20) & 0x3F) / 63.0) * 0.85;
+                        double yaw = ((fh >> 26) & 0x3F) * (360.0 / 64.0);
+                        foliage.Add(new Ue5FoliagePlacement(
+                            Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(nearEle, 1),
+                            kind, Math.Round(scale, 2), Math.Round(yaw, 1)));
+                    }
+                }
+            }
+        }
+
+        // 2. Surrounding Swiss road network (junctions, forks, intersecting streets within 150m of route)
+        foreach (var tile in orderedTiles)
+        {
+            foreach (var rp in tile.RoadPolylines)
+            {
+                if (sideRoads.Count >= 320) break;
+                if (rp.PointsLV95.Count < 2) continue;
+
+                // Check midpoint proximity to route
+                var mid = rp.PointsLV95[rp.PointsLV95.Count / 2];
+                NearAnyRouteStation(mid.East, mid.North, 0.0, out double midEle, out double midDist);
+                if (midDist > 160.0) continue;
+
+                // Skip roads that run almost entirely right on top of the main route centerline
+                int onRoutePts = 0;
+                var pts = new List<double[]>(rp.PointsLV95.Count);
+                foreach (var p in rp.PointsLV95)
+                {
+                    NearAnyRouteStation(p.East, p.North, 0.0, out double pEle, out double pDist);
+                    if (pDist < 5.0) onRoutePts++;
+                    var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(p.East, p.North, pEle);
+                    pts.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(pEle, 1)]);
+                }
+                if (onRoutePts >= rp.PointsLV95.Count - 1) continue;
+
+                double w = rp.ClassCode switch
+                {
+                    0 or 1 => 9.0,
+                    2 => 7.0,
+                    3 => 6.2,
+                    4 => 5.4,
+                    5 => 4.4,
+                    _ => 3.5,
+                };
+                sideRoads.Add(new Ue5SideRoad(w, pts));
+            }
+        }
+
+        return new Ue5ScenePayload(routeId, trees, foliage, sideRoads);
+    }
+
     private async Task<List<ProcessedVectorTile>> LoadOrderedTilesForRouteAsync(RoutePackage route, CancellationToken ct)
     {
         // Collect direct route tiles first, then adjacent neighbor tiles within 48% of borders (up to 44 tiles)

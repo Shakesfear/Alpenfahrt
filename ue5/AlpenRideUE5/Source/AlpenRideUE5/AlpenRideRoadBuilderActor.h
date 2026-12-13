@@ -9,11 +9,30 @@ class UProceduralMeshComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 
+struct FPendingFoliageItem
+{
+    double Lat = 0.0;
+    double Lon = 0.0;
+    double Ele = 0.0;
+    int32 Kind = 0; // Trees: 0=FirA, 1=FirB, 2=PineA, 3=PineB, 4=Broadleaf | Foliage: 0=Shrub, 1=Fern, 2=Rock, 3=Grass
+    float Scale = 1.0f;
+    float YawDeg = 0.0f;
+    bool bIsTree = true;
+    bool bPlaced = false;
+};
+
+struct FPendingSideRoad
+{
+    float WidthM = 5.0f;
+    TArray<FVector> Wgs84LonLatEle; // X=Lon, Y=Lat, Z=EleM
+};
+
 /**
- * Builds the Swiss Alpine Pass Road Corridor (crowned asphalt, crisp white/yellow Swiss lane
- * markings, Via Tremola cobblestone, gravel, stone embankments, W-beam guardrails, retro-reflective
- * bollards, single-valued carved alpine heightfield terrain with meadow/granite/snow biomes,
- * boulders, and multi-tiered spruce forests) in exact local Swiss ENU coordinates (1 UE unit = 1 cm).
+ * Builds crisp photo-scanned 2K PBR Swiss Roads (asphalt, Via Tremola cobblestone, gravel,
+ * crisp white/yellow lane markings, dry-stone embankments, W-beam guardrails, retro-reflective
+ * bollards, and surrounding OSM junctions/forks) plus real photo-scanned Poly Haven 3D botanical
+ * forests (Fir, Pine, Broadleaf), shrubs, ferns, 3D grass clumps, and alpine boulders grounded
+ * dynamically onto the official swisstopo swissALTI3D Cesium terrain!
  */
 UCLASS()
 class ALPENRIDEUE5_API AAlpenRideRoadBuilderActor : public AActor
@@ -23,22 +42,44 @@ class ALPENRIDEUE5_API AAlpenRideRoadBuilderActor : public AActor
 public:
     AAlpenRideRoadBuilderActor();
 
+    // Official swisstopo ch.swisstopo.terrain.3d & swissbuildings3d.3d store LN02 orthometric heights directly (+0.0m!)
+    static constexpr double SwissGeoidUndulationM = 0.0;
+
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UProceduralMeshComponent> RoadMesh;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UProceduralMeshComponent> RoadMarkingsMesh;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Terrain")
-    TObjectPtr<UProceduralMeshComponent> TerrainMesh;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TObjectPtr<UProceduralMeshComponent> SideRoadsMesh;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Nature")
-    TObjectPtr<UInstancedStaticMeshComponent> PineTrunks;
+    // Real photo-scanned Poly Haven 3D botanical meshes
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> FirTreesA;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Nature")
-    TObjectPtr<UInstancedStaticMeshComponent> PineCanopies;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> FirTreesB;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Nature")
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> PineTreesA;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> PineTreesB;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> BroadleafTrees;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> RoadsideShrubs;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> ForestFerns;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> GrassClumps;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> AlpineRocks;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
@@ -69,13 +110,7 @@ public:
     TObjectPtr<UMaterialInterface> YellowPaintMaterial;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
-    TObjectPtr<UMaterialInterface> MeadowTerrainMaterial;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
-    TObjectPtr<UMaterialInterface> GraniteTerrainMaterial;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
-    TObjectPtr<UMaterialInterface> SnowTerrainMaterial;
+    TObjectPtr<UMaterialInterface> GuardrailMaterial;
 
     static FVector Wgs84ToUnrealCm(
         double Lat, double Lon, double EleM,
@@ -83,10 +118,25 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void Tick(float DeltaTime) override;
 
 private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
-    void BuildFallbackRouteIfEmpty();
-    void EnsureMaterials();
+    void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
+    void FetchUe5SceneData(const FString& RouteId);
+    void BuildSideRoadsGeometry();
+    void StreamGroundedFoliageNearRider();
+    void EnsureAssetsLoaded();
     UMaterialInstanceDynamic* MakeTintedMaterial(const FLinearColor& Color);
+
+    FAlpenRideRouteData CurrentRoute;
+    bool bHasRoute = false;
+    FVector LastRiderWorldPos = FVector::ZeroVector;
+    bool bHasRiderPos = false;
+    float StreamAccumSec = 0.0f;
+
+    TArray<FPendingFoliageItem> PendingItems;
+    TArray<FPendingSideRoad> PendingSideRoads;
+    int32 PlacedTreeCount = 0;
+    int32 PlacedFoliageCount = 0;
 };

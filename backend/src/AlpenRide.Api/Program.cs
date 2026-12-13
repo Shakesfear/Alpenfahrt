@@ -390,6 +390,17 @@ app.MapGet("/api/routes/{id}/vector-pack.bin", async (
     return Results.File(bytes, "application/octet-stream");
 });
 
+// Option 2 UE 5.9 Real Swiss World Data: forest tree placements, roadside foliage & surrounding junctions
+app.MapGet("/api/routes/{id}/ue5-scene", async (
+    string id,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var payload = await vectorSvc.GetUe5SceneAsync(id, ct);
+    if (payload == null) return Results.NotFound();
+    return Results.Json(payload, AlpenJson.Options);
+});
+
 // Phase B4 Ride Recording & Official Garmin .FIT / .GPX Export Endpoints
 app.MapGet("/api/rides", (AppDatabase database) => Results.Json(new
 {
