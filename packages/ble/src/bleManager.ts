@@ -490,12 +490,23 @@ export class BleDeviceManager {
     try {
       const bt = getNavigatorBluetooth();
       const device = await bt.requestDevice({
-        filters: [{ services: [BLE_UUIDS.HEART_RATE_SERVICE] }],
-        optionalServices: [BLE_UUIDS.BATTERY_SERVICE],
+        filters: [
+          { services: [BLE_UUIDS.HEART_RATE_SERVICE] },
+          { namePrefix: 'HRM' },
+          { namePrefix: 'Garmin' },
+          { namePrefix: 'GARMIN' },
+          { namePrefix: 'Polar' },
+          { namePrefix: 'Wahoo' },
+        ],
+        optionalServices: [
+          BLE_UUIDS.HEART_RATE_SERVICE,
+          BLE_UUIDS.BATTERY_SERVICE,
+          0x180a, // Device Information Service (Garmin model/firmware)
+        ],
       });
 
       this.hrmDevice = device;
-      this.hrmStatus.deviceName = device.name ?? 'Heart Rate Monitor';
+      this.hrmStatus.deviceName = device.name ?? 'Garmin HRM-Pro Plus';
       device.addEventListener('gattserverdisconnected', this.onHrmDisconnected);
       await this.establishHrmGatt(device);
     } catch (err) {
@@ -505,7 +516,13 @@ export class BleDeviceManager {
         this.hrmStatus.error = null;
       } else {
         this.hrmStatus.state = 'error';
-        this.hrmStatus.error = msg;
+        const lower = msg.toLowerCase();
+        if (lower.includes('security') || lower.includes('not supported') || lower.includes('gatt')) {
+          this.hrmStatus.error =
+            `${msg} — Tip for Garmin HRM-Pro Plus: wear strap (moisten pads), enable "Open Connection" in Garmin Connect, or pair once in Windows Bluetooth settings.`;
+        } else {
+          this.hrmStatus.error = msg;
+        }
       }
       this.emit();
     }
@@ -599,10 +616,10 @@ export class BleDeviceManager {
     if (!target?.value) return;
     const parsed = parseHeartRateMeasurement(target.value);
     if (!parsed) return;
-    this.hrmStatus.bpm = parsed.bpm;
     this.hrmStatus.sensorContactDetected = parsed.sensorContactSupported
       ? parsed.sensorContactDetected
-      : true;
+      : parsed.bpm > 0;
+    this.hrmStatus.bpm = parsed.bpm > 0 ? parsed.bpm : null;
     this.hrmStatus.lastPacketMs = Date.now();
     this.emit();
   };

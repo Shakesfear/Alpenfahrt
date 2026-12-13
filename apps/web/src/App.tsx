@@ -977,13 +977,15 @@ export const App: React.FC = () => {
                   </div>
                   <div className="ble-sub">
                     {hrmConnected
-                      ? `${bleStatus.hrm.bpm ?? '--'} bpm${
-                          bleStatus.hrm.batteryPct !== null
-                            ? ` · ${bleStatus.hrm.batteryPct}% bat`
-                            : ''
-                        }`
+                      ? bleStatus.hrm.bpm === null && !bleStatus.hrm.sensorContactDetected
+                        ? 'Moisten strap / check skin contact'
+                        : `${bleStatus.hrm.bpm ?? '--'} bpm${
+                            bleStatus.hrm.batteryPct !== null
+                              ? ` · ${bleStatus.hrm.batteryPct}% bat`
+                              : ''
+                          }`
                       : bleStatus.hrm.state === 'idle'
-                        ? 'BLE 0x180D strap / watch'
+                        ? 'Garmin HRM-Pro+ / BLE 0x180D'
                         : bleStatus.hrm.state}
                   </div>
                 </div>

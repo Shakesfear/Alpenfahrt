@@ -104,6 +104,19 @@ describe('Heart Rate Monitor (0x2A37) Binary Codec', () => {
     const hr = parseHeartRateMeasurement(view);
     expect(hr?.bpm).toBe(192);
   });
+
+  it('decodes Garmin HRM-Pro Plus off-body contact=false zero-BPM wakeup packet', () => {
+    // Flags: 8-bit HR, contact supported (bit2=1) but NOT detected (bit1=0) -> 0x04
+    const buf = new ArrayBuffer(2);
+    const view = new DataView(buf);
+    view.setUint8(0, 0x04);
+    view.setUint8(1, 0);
+    const hr = parseHeartRateMeasurement(view);
+    expect(hr).not.toBeNull();
+    expect(hr!.bpm).toBe(0);
+    expect(hr!.sensorContactSupported).toBe(true);
+    expect(hr!.sensorContactDetected).toBe(false);
+  });
 });
 
 describe('Tacx FE-C over BLE & NEO Road Feel Codecs', () => {
