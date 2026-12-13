@@ -10,6 +10,32 @@ import type { CameraMode } from '../render/CameraRig.js';
 import type { GraphicsQuality } from '../render/PostProcessingPipeline.js';
 import type { GpuDiagnostics } from '../render/SceneManager.js';
 import type { TerrainStatus } from '../render/TerrainSystem.js';
+import {
+  loadSavedRiderProfile,
+  persistRiderProfile,
+  type RiderProfile,
+} from './riderProfile.js';
+
+export const VIRTUAL_GEAR_RATIOS: ReadonlyArray<{
+  label: string;
+  front: number;
+  rear: number;
+  ratio: number;
+}> = [
+  { label: '34×34', front: 34, rear: 34, ratio: 34 / 34 },
+  { label: '34×30', front: 34, rear: 30, ratio: 34 / 30 },
+  { label: '34×27', front: 34, rear: 27, ratio: 34 / 27 },
+  { label: '34×24', front: 34, rear: 24, ratio: 34 / 24 },
+  { label: '34×21', front: 34, rear: 21, ratio: 34 / 21 },
+  { label: '34×19', front: 34, rear: 19, ratio: 34 / 19 },
+  { label: '34×17', front: 34, rear: 17, ratio: 34 / 17 },
+  { label: '50×21', front: 50, rear: 21, ratio: 50 / 21 },
+  { label: '50×19', front: 50, rear: 19, ratio: 50 / 19 },
+  { label: '50×17', front: 50, rear: 17, ratio: 50 / 17 },
+  { label: '50×15', front: 50, rear: 15, ratio: 50 / 15 },
+  { label: '50×13', front: 50, rear: 13, ratio: 50 / 13 },
+  { label: '50×11', front: 50, rear: 11, ratio: 50 / 11 },
+];
 
 export interface RouteSummaryItem {
   id: string;
@@ -29,7 +55,12 @@ interface RideStoreState {
   powerW: number;
   trainerDifficulty: number;
   cameraMode: CameraMode;
+  showCockpit: boolean;
   graphicsQuality: GraphicsQuality;
+  riderProfile: RiderProfile;
+  ergMode: boolean;
+  ergTargetW: number;
+  virtualGearIdx: number;
   paused: boolean;
   loadingRoute: boolean;
   importError: string | null;
@@ -49,7 +80,12 @@ interface RideStoreState {
   setPowerW: (watts: number) => void;
   setTrainerDifficulty: (difficulty: number) => void;
   setCameraMode: (mode: CameraMode) => void;
+  setShowCockpit: (show: boolean) => void;
   setGraphicsQuality: (quality: GraphicsQuality) => void;
+  setRiderProfile: (profile: RiderProfile) => void;
+  setErgMode: (enabled: boolean) => void;
+  setErgTargetW: (watts: number) => void;
+  shiftVirtualGear: (delta: number) => void;
   setPaused: (paused: boolean) => void;
   setLoadingRoute: (loading: boolean) => void;
   setImportError: (err: string | null) => void;
@@ -72,7 +108,12 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   powerW: 240,
   trainerDifficulty: 1.0,
   cameraMode: 'cockpit',
+  showCockpit: false,
   graphicsQuality: 'high',
+  riderProfile: loadSavedRiderProfile(),
+  ergMode: false,
+  ergTargetW: 200,
+  virtualGearIdx: 7,
   paused: false,
   loadingRoute: false,
   importError: null,
@@ -106,7 +147,18 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   setTrainerDifficulty: (trainerDifficulty) =>
     set({ trainerDifficulty: Math.max(0, Math.min(1, trainerDifficulty)) }),
   setCameraMode: (cameraMode) => set({ cameraMode }),
+  setShowCockpit: (showCockpit) => set({ showCockpit }),
   setGraphicsQuality: (graphicsQuality) => set({ graphicsQuality }),
+  setRiderProfile: (profile) => {
+    const saved = persistRiderProfile(profile);
+    set({ riderProfile: saved });
+  },
+  setErgMode: (ergMode) => set({ ergMode }),
+  setErgTargetW: (watts) => set({ ergTargetW: Math.max(50, Math.min(800, Math.round(watts))) }),
+  shiftVirtualGear: (delta) =>
+    set((s) => ({
+      virtualGearIdx: Math.max(0, Math.min(VIRTUAL_GEAR_RATIOS.length - 1, s.virtualGearIdx + delta)),
+    })),
   setPaused: (paused) => set({ paused }),
   setLoadingRoute: (loadingRoute) => set({ loadingRoute }),
   setImportError: (importError) => set({ importError }),

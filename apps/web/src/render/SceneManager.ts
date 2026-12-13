@@ -17,6 +17,11 @@ import {
   type WeatherState,
 } from '@swiss-cycling/shared';
 import { AudioEngine } from '../audio/AudioEngine.js';
+import {
+  loadSavedRiderProfile,
+  riderProfileToPhysicsConfig,
+  type RiderProfile,
+} from '../store/riderProfile.js';
 import { createAlpineAerialFogNode } from './aerialPerspective.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
@@ -102,6 +107,8 @@ export class SceneManager {
   private targetPowerW = 240;
   private brakeInput = 0;
   private paused = false;
+  private virtualGearLabel = '50×17';
+  private ergActive = false;
 
   private rafId: number | null = null;
   private lastTimeMs = 0;
@@ -118,6 +125,8 @@ export class SceneManager {
   private readonly forwardVec = new THREE.Vector3(0, 0, -1);
   private readonly rightVec = new THREE.Vector3(1, 0, 0);
   private readonly upVec = new THREE.Vector3(0, 1, 0);
+  private readonly camFwdScratch = new THREE.Vector3();
+  private readonly sunWorldScratch = new THREE.Vector3();
 
   private readonly onSnapshot: (snap: SimulationSnapshot) => void;
 
@@ -152,7 +161,7 @@ export class SceneManager {
     this.cameraRig = new CameraRig(
       (container.clientWidth || 1280) / Math.max(1, container.clientHeight || 720),
     );
-    this.scene.add(this.cameraRig.riderGroup);
+    this.scene.add(this.cameraRig.camera, this.cameraRig.riderGroup);
 
     this.sky = new SkyAtmosphere(this.scene, this.renderer);
     this.postProcessing = new PostProcessingPipeline(
@@ -188,7 +197,12 @@ export class SceneManager {
       this.computeForest.group,
     );
 
-    this.physics = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+    const initialProfile = loadSavedRiderProfile();
+    this.physics = new CyclingPhysicsEngine({
+      ...DEFAULT_RIDER_CONFIG,
+      ...riderProfileToPhysicsConfig(initialProfile),
+    });
+    this.cameraRig.setRiderHeightCm(initialProfile.heightCm);
   }
 
   public loadRoute(route: RoutePackage): void {
@@ -279,6 +293,23 @@ export class SceneManager {
 
   public setCameraMode(mode: CameraMode): void {
     this.cameraRig.setMode(mode);
+  }
+
+  public setShowCockpit(show: boolean): void {
+    this.cameraRig.setShowCockpit(show);
+  }
+
+  public setRiderProfile(profile: RiderProfile): void {
+    this.physics.updateConfig(riderProfileToPhysicsConfig(profile));
+    this.cameraRig.setRiderHeightCm(profile.heightCm);
+  }
+
+  public setVirtualGearLabel(label: string): void {
+    this.virtualGearLabel = label;
+  }
+
+  public setErgActive(active: boolean): void {
+    this.ergActive = active;
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -511,6 +542,20 @@ export class SceneManager {
         tel.posture,
       );
 
+      this.cameraRig.updateCockpitTelemetry(
+        {
+          powerW: tel.powerW,
+          speedKmh: tel.speedMs * 3.6,
+          gradePct: tel.grade * 100,
+          distKm: tel.distanceM / 1000,
+          hrBpm: tel.heartRateBpm,
+          gearLabel: this.virtualGearLabel,
+          surface: st.surface,
+          ergActive: this.ergActive,
+        },
+        nowMs,
+      );
+
       this.sky.update(
         dtSec,
         elapsedSec,
@@ -527,6 +572,36 @@ export class SceneManager {
         isCovered || st.elevationM >= this.weather.freezingLevelM
           ? 0
           : this.weather.precipitationMmH;
+
+      // Update screen-space raindrop lens droplets & low-angle golden-hour crepuscular sun shafts
+      const rainLensIntensity = rainOutside > 0.15 ? Math.min(1, rainOutside / 12) : 0;
+      const sunDir = cu.uCloudSunDir.value;
+      this.cameraRig.camera.updateMatrixWorld();
+      this.cameraRig.camera.getWorldDirection(this.camFwdScratch);
+      const sunFacing = this.camFwdScratch.dot(sunDir);
+      let sunScreenX = 0.5;
+      let sunScreenY = 0.25;
+      let sunShaftStrength = 0;
+      if (!isCovered && sunFacing > 0.22 && sunDir.y > 0.015 && sunDir.y < 0.58) {
+        this.sunWorldScratch
+          .copy(this.cameraRig.camera.position)
+          .addScaledVector(sunDir, 2500)
+          .project(this.cameraRig.camera);
+        sunScreenX = this.sunWorldScratch.x * 0.5 + 0.5;
+        // WebGPU/TSL screenUV has y=0 at top, whereas NDC y=+1 is top
+        sunScreenY = 0.5 - this.sunWorldScratch.y * 0.5;
+        const lowSunFactor = Math.max(0, 1 - Math.abs(sunDir.y - 0.14) / 0.36);
+        const clearFactor = Math.max(0.12, 1 - cu.uCloudCover.value * 0.82);
+        const facingFactor = Math.max(0, (sunFacing - 0.22) / 0.78);
+        sunShaftStrength = 0.24 * lowSunFactor * clearFactor * facingFactor;
+      }
+      this.postProcessing.updateAtmosphereFx(
+        elapsedSec,
+        rainLensIntensity,
+        sunScreenX,
+        sunScreenY,
+        sunShaftStrength,
+      );
 
       this.road.updateWeatherAndLighting(
         elapsedSec,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SurfaceType } from '@swiss-cycling/shared';
 import {
   advanceCyclistBiomechanics,
   computeAnkleFromPedal,
@@ -9,6 +10,17 @@ import {
 } from './cyclistKinematics.js';
 
 export type CameraMode = 'cockpit' | 'chase' | 'drone';
+
+export interface CockpitTelemetry {
+  powerW: number;
+  speedKmh: number;
+  gradePct: number;
+  distKm: number;
+  hrBpm: number | null;
+  gearLabel: string;
+  surface: SurfaceType;
+  ergActive: boolean;
+}
 
 /**
  * Pure analytical 2-bone IK solver in the sagittal (Y-Z) plane for cyclist leg kinematics:
@@ -196,11 +208,22 @@ export class CameraRig {
   public readonly riderGroup = new THREE.Group();
 
   private mode: CameraMode = 'cockpit';
+  private showCockpit = false;
+  private riderHeightCm = 178;
+  private activeSurface: SurfaceType = 'asphalt';
   private droneAngle = 0;
   private readonly smoothCamPos = new THREE.Vector3();
   private readonly smoothLookAt = new THREE.Vector3();
   private initialized = false;
   private elapsedSec = 0;
+
+  // Toggleable 1st-person carbon handlebar cockpit + live out-front GPS computer
+  private readonly cockpitGroup = new THREE.Group();
+  private readonly cockpitBasePos = new THREE.Vector3(0, -0.215, -0.52);
+  private headUnitCanvas: HTMLCanvasElement | null = null;
+  private headUnitCtx: CanvasRenderingContext2D | null = null;
+  private headUnitTex: THREE.CanvasTexture | null = null;
+  private lastHeadUnitDrawMs = -1000;
 
   // Continuous biomechanical animation state
   private readonly postureState = createInitialPostureBlend();
@@ -628,11 +651,251 @@ export class CameraRig {
       part.castShadow = true;
       this.bikeRig.add(part);
     }
+
+    // 7. Toggleable 1st-Person Carbon Handlebar Cockpit + Live Out-Front Stem GPS Computer
+    this.buildFirstPersonCockpit(carbonMat, tapeMat, metalMat, frameMat);
+    this.cockpitGroup.visible = false;
+    this.camera.add(this.cockpitGroup);
+  }
+
+  private buildFirstPersonCockpit(
+    carbonMat: THREE.Material,
+    tapeMat: THREE.Material,
+    metalMat: THREE.Material,
+    accentMat: THREE.Material,
+  ): void {
+    this.cockpitGroup.name = 'FirstPersonHandlebarCockpit';
+    this.cockpitGroup.position.copy(this.cockpitBasePos);
+
+    // Aero flattened carbon handlebar top section
+    const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.44, 14), tapeMat);
+    topBar.rotation.z = Math.PI / 2;
+    topBar.scale.set(1.0, 1.0, 1.32);
+    this.cockpitGroup.add(topBar);
+
+    // Carbon center clamp + forward stem
+    const stemClamp = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.034, 0.044), carbonMat);
+    stemClamp.position.set(0, -0.002, 0.012);
+    this.cockpitGroup.add(stemClamp);
+
+    const stemBody = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.11), carbonMat);
+    stemBody.position.set(0, -0.018, 0.07);
+    stemBody.rotation.x = 0.22;
+    this.cockpitGroup.add(stemBody);
+
+    // Subtle Swiss red stem spacer ring
+    const spacer = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.008, 12), accentMat);
+    spacer.position.set(0, -0.036, 0.115);
+    this.cockpitGroup.add(spacer);
+
+    // Out-front computer mount arm
+    const mountArm = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.008, 0.095), metalMat);
+    mountArm.position.set(0, 0.014, -0.045);
+    this.cockpitGroup.add(mountArm);
+
+    // Ergonomic twin STI brake hoods + carbon shift levers
+    for (const side of [-1, 1] as const) {
+      const shoulderBend = makeTube(
+        [side * 0.20, 0, 0],
+        [side * 0.225, 0.016, -0.075],
+        0.015,
+        0.015,
+        tapeMat,
+        10,
+      );
+      this.cockpitGroup.add(shoulderBend);
+
+      const hoodBody = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.068, 0.092), tapeMat);
+      hoodBody.position.set(side * 0.225, 0.042, -0.095);
+      hoodBody.rotation.x = 0.24;
+      hoodBody.rotation.z = -side * 0.08;
+      this.cockpitGroup.add(hoodBody);
+
+      const hoodCap = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 8), tapeMat);
+      hoodCap.position.set(side * 0.227, 0.076, -0.105);
+      hoodCap.scale.set(0.95, 1.1, 1.35);
+      this.cockpitGroup.add(hoodCap);
+
+      const lever = makeTube(
+        [side * 0.225, 0.026, -0.138],
+        [side * 0.222, -0.075, -0.125],
+        0.005,
+        0.008,
+        carbonMat,
+        6,
+      );
+      this.cockpitGroup.add(lever);
+
+      // Bar-end drop curve visible below hoods
+      const dropCurve = makeTube(
+        [side * 0.225, 0.010, -0.072],
+        [side * 0.225, -0.082, -0.018],
+        0.014,
+        0.014,
+        tapeMat,
+        8,
+      );
+      this.cockpitGroup.add(dropCurve);
+    }
+
+    // Out-front GPS Head Unit housing + live CanvasTexture display
+    const headUnitGroup = new THREE.Group();
+    headUnitGroup.position.set(0, 0.042, -0.092);
+    // Positive X rotation tilts the +Y screen normal toward +Z (directly toward the rider's eyes!)
+    headUnitGroup.rotation.x = 0.88;
+    this.cockpitGroup.add(headUnitGroup);
+
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.102, 0.014, 0.068), carbonMat);
+    headUnitGroup.add(bezel);
+
+    let screenMat: THREE.MeshBasicMaterial;
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 160;
+      const ctx = canvas.getContext('2d');
+      this.headUnitCanvas = canvas;
+      this.headUnitCtx = ctx;
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      this.headUnitTex = tex;
+      screenMat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+      this.redrawHeadUnit({
+        powerW: 240,
+        speedKmh: 0,
+        gradePct: 0,
+        distKm: 0,
+        hrBpm: null,
+        gearLabel: '50×17',
+        surface: 'asphalt',
+        ergActive: false,
+      });
+    } else {
+      screenMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+    }
+
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.092, 0.058), screenMat);
+    screen.rotation.x = -Math.PI / 2;
+    screen.position.y = 0.0078;
+    headUnitGroup.add(screen);
+  }
+
+  private redrawHeadUnit(data: CockpitTelemetry): void {
+    const ctx = this.headUnitCtx;
+    const canvas = this.headUnitCanvas;
+    if (!ctx || !canvas || !this.headUnitTex) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = '#090f1d';
+    ctx.fillRect(0, 0, w, h);
+
+    // Top status bar
+    ctx.fillStyle = '#131d33';
+    ctx.fillRect(0, 0, w, 28);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(8, 7, 14, 14);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 12px Inter, system-ui, sans-serif';
+    ctx.fillText('+', 11.5, 18);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+    ctx.fillText('ALPENRIDE', 28, 18);
+
+    // Gear or ERG badge on top-right
+    ctx.fillStyle = data.ergActive ? '#e11d48' : '#1e293b';
+    ctx.fillRect(w - 78, 5, 70, 18);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(data.ergActive ? 'ERG MODE' : data.gearLabel, w - 43, 18);
+    ctx.textAlign = 'left';
+
+    // Primary Power & Speed row
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+    ctx.fillText('POWER', 12, 44);
+    ctx.fillText('SPEED', 142, 44);
+
+    ctx.fillStyle = '#fb7185';
+    ctx.font = 'bold 34px Inter, system-ui, sans-serif';
+    ctx.fillText(`${Math.round(data.powerW)}`, 12, 78);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 13px Inter, system-ui, sans-serif';
+    ctx.fillText('W', 86, 78);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 32px Inter, system-ui, sans-serif';
+    ctx.fillText(data.speedKmh.toFixed(1), 142, 78);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+    ctx.fillText('km/h', 216, 78);
+
+    // Divider
+    ctx.strokeStyle = 'rgba(148,163,184,0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(10, 94);
+    ctx.lineTo(w - 10, 94);
+    ctx.stroke();
+
+    // Bottom 3 metrics: Grade, Dist, HR
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+    ctx.fillText('GRADE', 12, 112);
+    ctx.fillText('DIST', 102, 112);
+    ctx.fillText('HR', 192, 112);
+
+    ctx.fillStyle = data.gradePct >= 8 ? '#fb7185' : data.gradePct < -1 ? '#38bdf8' : '#f8fafc';
+    ctx.font = 'bold 21px Inter, system-ui, sans-serif';
+    const gSign = data.gradePct >= 0 ? '+' : '';
+    ctx.fillText(`${gSign}${data.gradePct.toFixed(1)}%`, 12, 140);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(`${data.distKm.toFixed(1)}k`, 102, 140);
+
+    ctx.fillStyle = data.hrBpm ? '#f43f5e' : '#64748b';
+    ctx.fillText(data.hrBpm ? `${Math.round(data.hrBpm)}` : '--', 192, 140);
+
+    this.headUnitTex.needsUpdate = true;
+  }
+
+  public setShowCockpit(show: boolean): void {
+    this.showCockpit = show;
+    this.cockpitGroup.visible = this.mode === 'cockpit' && this.showCockpit;
+  }
+
+  public getShowCockpit(): boolean {
+    return this.showCockpit;
+  }
+
+  public setRiderHeightCm(heightCm: number): void {
+    const clamped = Math.max(135, Math.min(220, Number.isFinite(heightCm) ? heightCm : 178));
+    this.riderHeightCm = clamped;
+    const scale = Math.max(0.84, Math.min(1.18, clamped / 178));
+    this.riderGroup.scale.set(scale, scale, scale);
+  }
+
+  public getRiderHeightCm(): number {
+    return this.riderHeightCm;
+  }
+
+  public updateCockpitTelemetry(data: CockpitTelemetry, nowMs: number): void {
+    this.activeSurface = data.surface;
+    if (!this.showCockpit || this.mode !== 'cockpit') return;
+    if (nowMs - this.lastHeadUnitDrawMs >= 240) {
+      this.lastHeadUnitDrawMs = nowMs;
+      this.redrawHeadUnit(data);
+    }
   }
 
   public setMode(mode: CameraMode): void {
     this.mode = mode;
     this.riderGroup.visible = mode !== 'cockpit';
+    this.cockpitGroup.visible = mode === 'cockpit' && this.showCockpit;
   }
 
   public getMode(): CameraMode {
@@ -862,11 +1125,12 @@ export class CameraRig {
     const desiredLook = this.desiredLookScratch;
 
     if (this.mode === 'cockpit') {
-      // Rock-steady cyclist eye level (zero pedaling bob, zero lateral sway, zero rocking!)
+      // Rock-steady cyclist eye level calibrated to rider height (zero pedaling bob, zero lateral sway!)
+      const eyeHeightM = THREE.MathUtils.clamp(1.42 + (this.riderHeightCm - 178) * 0.0045, 1.24, 1.60);
       desiredPos
         .copy(riderPos)
         .addScaledVector(right, 0.65);
-      desiredPos.y += 1.42;
+      desiredPos.y += eyeHeightM;
       desiredLook.copy(desiredPos).addScaledVector(forward, 32);
       desiredLook.y -= 0.35;
     } else if (this.mode === 'chase') {
@@ -910,6 +1174,27 @@ export class CameraRig {
     // Subtle smooth corner banking roll in first-person cockpit (no pedal-stroke roll!)
     if (this.mode === 'cockpit') {
       this.camera.rotateZ(-leanAngleRad * 0.32);
+      this.cockpitGroup.visible = this.showCockpit;
+      if (this.showCockpit) {
+        // Gentle bar steering into turns + subtle road-surface buzz on cobbles/gravel (zero pedaling bob!)
+        const buzzAmp =
+          this.activeSurface === 'cobblestone'
+            ? 0.0022
+            : this.activeSurface === 'gravel'
+              ? 0.0014
+              : 0;
+        const speedFactor = Math.min(1, speedMs / 6);
+        const buzzY = buzzAmp * speedFactor * Math.sin(this.elapsedSec * 62);
+        const buzzX = buzzAmp * 0.5 * speedFactor * Math.cos(this.elapsedSec * 47);
+        this.cockpitGroup.position.set(
+          this.cockpitBasePos.x + buzzX,
+          this.cockpitBasePos.y + buzzY,
+          this.cockpitBasePos.z,
+        );
+        this.cockpitGroup.rotation.set(0, -leanAngleRad * 0.22, -leanAngleRad * 0.14);
+      }
+    } else {
+      this.cockpitGroup.visible = false;
     }
   }
 }

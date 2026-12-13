@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { solveCyclistKneeIK } from './CameraRig.js';
+import { CameraRig, solveCyclistKneeIK } from './CameraRig.js';
 import {
   advanceCyclistBiomechanics,
   computeAnkleFromPedal,
@@ -124,5 +124,20 @@ describe('Cyclist Kinematics & Biomechanical IK', () => {
     expect(pose.headRot.y).toBeLessThan(-0.08);
     // Head pitches UP to look down the road when torso is tucked flat in aero drops
     expect(pose.headRot.x).toBeLessThan(-0.15);
+  });
+
+  it('toggles 1st-person handlebar cockpit and scales avatar & eye height with rider size', () => {
+    const rig = new CameraRig(16 / 9);
+    expect(rig.getShowCockpit()).toBe(false);
+    rig.setShowCockpit(true);
+    expect(rig.getShowCockpit()).toBe(true);
+
+    rig.setRiderHeightCm(195);
+    expect(rig.getRiderHeightCm()).toBe(195);
+    expect(rig.riderGroup.scale.y).toBeGreaterThan(1.05);
+
+    rig.setRiderHeightCm(155);
+    expect(rig.getRiderHeightCm()).toBe(155);
+    expect(rig.riderGroup.scale.y).toBeLessThan(0.92);
   });
 });

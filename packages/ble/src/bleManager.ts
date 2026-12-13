@@ -70,6 +70,8 @@ export interface TrainerStatusSnapshot {
   lastSentGradePct: number;
   roadFeelEnabled: boolean;
   activeRoadFeelSurface: SurfaceType;
+  ergEnabled: boolean;
+  ergTargetW: number;
   lastPacketMs: number;
   error: string | null;
 }
@@ -144,6 +146,8 @@ export class BleDeviceManager {
   private lastSentHeadwindMs = Number.NaN;
   private lastSentSurface: SurfaceType = 'asphalt';
   private roadFeelEnabled = true;
+  private ergEnabled = false;
+  private ergTargetW = 200;
 
   private trainerStatus: TrainerStatusSnapshot = {
     state: 'idle',
@@ -155,6 +159,8 @@ export class BleDeviceManager {
     lastSentGradePct: 0,
     roadFeelEnabled: true,
     activeRoadFeelSurface: 'asphalt',
+    ergEnabled: false,
+    ergTargetW: 200,
     lastPacketMs: 0,
     error: null,
   };
@@ -217,6 +223,31 @@ export class BleDeviceManager {
       this.lastSentSurface = 'asphalt';
       this.trainerStatus.activeRoadFeelSurface = 'asphalt';
       void this.writeCharSafe(this.tacxFecWriteChar, encodeTacxRoadFeel('asphalt', 0));
+    }
+    this.emit();
+  }
+
+  /**
+   * Toggle FTMS ERG target-power workout mode (OpCode 0x05).
+   * While ERG mode is active, grade simulation (OpCode 0x11) is suppressed so the
+   * smart trainer holds the requested constant wattage regardless of road slope.
+   */
+  public setErgMode(enabled: boolean, targetW?: number): void {
+    const clampedW =
+      targetW !== undefined && Number.isFinite(targetW)
+        ? Math.round(Math.max(30, Math.min(1500, targetW)))
+        : this.ergTargetW;
+    this.ergEnabled = enabled;
+    this.ergTargetW = clampedW;
+    this.trainerStatus.ergEnabled = enabled;
+    this.trainerStatus.ergTargetW = clampedW;
+
+    if (enabled) {
+      this.pendingSimCommand = null;
+      void this.sendErgTargetPower(clampedW);
+    } else {
+      // Force next simulation tick to re-apply current road slope
+      this.lastSentGradePct = Number.NaN;
     }
     this.emit();
   }
@@ -369,6 +400,8 @@ export class BleDeviceManager {
    */
   public sendSimulationTarget(cmd: BleSimulationCommand): void {
     if (this.trainerStatus.state !== 'connected') return;
+    // In ERG mode, hold target wattage (OpCode 0x05) instead of overriding with slope simulation
+    if (this.ergEnabled) return;
 
     const now = performance.now();
     const gradePct = cmd.effectiveGrade * 100;

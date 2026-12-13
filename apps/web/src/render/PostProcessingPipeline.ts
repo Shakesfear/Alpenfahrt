@@ -4,6 +4,9 @@ import {
   clamp,
   dot,
   float,
+  floor,
+  fract,
+  length,
   max,
   metalness,
   mix,
@@ -14,8 +17,10 @@ import {
   perspectiveDepthToViewZ,
   roughness,
   screenUV,
+  sin,
   smoothstep,
   step,
+  uniform,
   vec2,
   vec3,
   vec4,
@@ -144,6 +149,12 @@ export class PostProcessingPipeline {
   private scenePass: ReturnType<typeof pass> | null = null;
   private quality: GraphicsQuality = 'high';
 
+  // Uniform-driven weather & sun-shaft post-FX (updated per-frame with zero pipeline rebuilds!)
+  private readonly uFxTime = uniform(0.0);
+  private readonly uRainLensIntensity = uniform(0.0);
+  private readonly uSunScreenPos = uniform(new THREE.Vector2(0.5, 0.25));
+  private readonly uSunShaftStrength = uniform(0.0);
+
   constructor(
     renderer: WebGPURenderer,
     scene: THREE.Scene,
@@ -169,6 +180,19 @@ export class PostProcessingPipeline {
 
   public resize(_width: number, _height: number): void {
     // WebGPU PostProcessing & TSL pass nodes automatically track renderer drawing buffer size
+  }
+
+  public updateAtmosphereFx(
+    elapsedSec: number,
+    rainLensIntensity: number,
+    sunScreenX: number,
+    sunScreenY: number,
+    sunShaftStrength: number,
+  ): void {
+    this.uFxTime.value = elapsedSec;
+    this.uRainLensIntensity.value = Math.max(0, Math.min(1, rainLensIntensity));
+    this.uSunScreenPos.value.set(sunScreenX, sunScreenY);
+    this.uSunShaftStrength.value = Math.max(0, Math.min(0.45, sunShaftStrength));
   }
 
   public render(): void {
@@ -286,6 +310,40 @@ export class PostProcessingPipeline {
       const bloomPass = bloom(vec4(colorRgb, float(1.0)), 0.22, 0.42, 1.22);
       colorRgb = vec3(colorRgb.add(bloomPass.rgb));
     }
+
+    // 2b. Subtle Crepuscular Sun Shafts (Golden Hour / Alpine Morning low-angle sun bloom)
+    const toSun = screenUV.sub(this.uSunScreenPos);
+    const aspectDelta = vec2(toSun.x.mul(1.65), toSun.y);
+    const sunDist = length(aspectDelta);
+    const rayDir = aspectDelta.div(max(sunDist, float(0.025)));
+    const shaftFalloff = clamp(float(1.0).sub(sunDist.mul(1.1)), 0.0, 1.0);
+    const shaftFalloff3 = shaftFalloff.mul(shaftFalloff).mul(shaftFalloff);
+    const rayBandA = sin(rayDir.x.mul(9.5).add(rayDir.y.mul(7.2))).mul(0.5).add(0.5);
+    const rayBandB = sin(rayDir.x.mul(15.0).sub(rayDir.y.mul(11.4))).mul(0.5).add(0.5);
+    const rayPattern = float(0.58).add(rayBandA.mul(0.24)).add(rayBandB.mul(0.18));
+    const sunShaftGlow = shaftFalloff3.mul(rayPattern).mul(this.uSunShaftStrength);
+    colorRgb = vec3(colorRgb.add(vec3(1.0, 0.80, 0.48).mul(sunShaftGlow)));
+
+    // 2c. Subtle Screen-Space Raindrop Lens Droplets (active only when raining outside tunnels)
+    const dropUv1 = vec2(
+      screenUV.x.mul(16.0),
+      screenUV.y.mul(8.5).sub(this.uFxTime.mul(0.32)),
+    );
+    const cell1 = floor(dropUv1);
+    const local1 = fract(dropUv1).sub(vec2(0.5, 0.5));
+    const hash1 = fract(sin(dot(cell1, vec2(127.1, 311.7))).mul(43758.5453));
+    const dropActive1 = step(0.76, hash1);
+    const dropOffset1 = vec2(
+      fract(hash1.mul(17.3)).sub(0.5).mul(0.45),
+      fract(hash1.mul(31.7)).sub(0.5).mul(0.35),
+    );
+    const d1 = length(vec2(local1.x.sub(dropOffset1.x), local1.y.sub(dropOffset1.y).mul(0.58)));
+    const dropBody1 = float(1.0).sub(smoothstep(0.04, 0.14, d1));
+    const dropRim1 = smoothstep(0.06, 0.12, d1).mul(float(1.0).sub(smoothstep(0.12, 0.16, d1)));
+    const rainGlint = dropActive1
+      .mul(dropBody1.mul(0.09).add(dropRim1.mul(0.22)))
+      .mul(this.uRainLensIntensity);
+    colorRgb = vec3(colorRgb.add(vec3(0.76, 0.86, 0.98).mul(rainGlint)));
 
     // 3. Subtle photographic Alpine color richness, daylight split tone & gentle optical vignette
     const luma = dot(colorRgb, vec3(0.2126, 0.7152, 0.0722));

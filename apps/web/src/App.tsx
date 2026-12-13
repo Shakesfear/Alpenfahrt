@@ -7,11 +7,20 @@ import type {
   WeatherState,
 } from '@swiss-cycling/shared';
 import { ElevationProfile } from './components/ElevationProfile.js';
+import {
+  ExerciseSummaryModal,
+  type FinishedRideSummary,
+} from './components/ExerciseSummaryModal.js';
 import { MiniMapOverlay } from './components/MiniMapOverlay.js';
+import { RiderProfileModal } from './components/RiderProfileModal.js';
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
-import { useRideStore, type RouteSummaryItem } from './store/rideStore.js';
+import {
+  useRideStore,
+  VIRTUAL_GEAR_RATIOS,
+  type RouteSummaryItem,
+} from './store/rideStore.js';
 
 const PRESET_LABELS: Array<{ key: Exclude<WeatherPreset, 'live'>; label: string }> = [
   { key: 'alpine_morning', label: 'Alpine Morning' },
@@ -112,6 +121,8 @@ export const App: React.FC = () => {
 
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [showProfiler, setShowProfiler] = useState(false);
+  const [showRiderModal, setShowRiderModal] = useState(false);
+  const [finishedSummary, setFinishedSummary] = useState<FinishedRideSummary | null>(null);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
   const [bleStatus, setBleStatus] = useState<BleStatusEvent>(() => bleManager.getStatus());
@@ -143,8 +154,13 @@ export const App: React.FC = () => {
     powerW,
     trainerDifficulty,
     cameraMode,
+    showCockpit,
     graphicsQuality,
     paused,
+    riderProfile,
+    ergMode,
+    ergTargetW,
+    virtualGearIdx,
     loadingRoute,
     importError,
     telemetry,
@@ -162,8 +178,13 @@ export const App: React.FC = () => {
     setPowerW,
     setTrainerDifficulty,
     setCameraMode,
+    setShowCockpit,
     setGraphicsQuality,
     setPaused,
+    setRiderProfile,
+    setErgMode,
+    setErgTargetW,
+    shiftVirtualGear,
     setLoadingRoute,
     setImportError,
     updateSimulationSnapshot,
@@ -282,14 +303,33 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 3. Sync reactive controls into SceneManager
+  // 3. Sync reactive controls into SceneManager & BLE Manager
   useEffect(() => {
-    sceneRef.current?.setPowerW(powerW);
-  }, [powerW]);
+    const activeVirtualW = ergMode ? ergTargetW : powerW;
+    sceneRef.current?.setPowerW(activeVirtualW);
+  }, [powerW, ergMode, ergTargetW]);
 
   useEffect(() => {
     sceneRef.current?.setTrainerDifficulty(trainerDifficulty);
   }, [trainerDifficulty]);
+
+  useEffect(() => {
+    sceneRef.current?.setRiderProfile(riderProfile);
+  }, [riderProfile]);
+
+  useEffect(() => {
+    sceneRef.current?.setShowCockpit(showCockpit);
+  }, [showCockpit]);
+
+  useEffect(() => {
+    const gear = VIRTUAL_GEAR_RATIOS[virtualGearIdx] ?? VIRTUAL_GEAR_RATIOS[7]!;
+    sceneRef.current?.setVirtualGearLabel(gear.label);
+  }, [virtualGearIdx]);
+
+  useEffect(() => {
+    bleManager.setErgMode(ergMode, ergTargetW);
+    sceneRef.current?.setErgActive(ergMode);
+  }, [bleManager, ergMode, ergTargetW]);
 
   useEffect(() => {
     sceneRef.current?.setWeather(weather);
@@ -385,8 +425,25 @@ export const App: React.FC = () => {
     }
   }
 
+  function triggerFileDownload(url: string): boolean {
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function handleStartRecording() {
     if (!activeRoute) return;
+    setFinishedSummary(null);
+    if (paused) setPaused(false);
     recordingStartMsRef.current = Date.now();
     recordingRouteRef.current = { id: activeRoute.id, name: activeRoute.name };
     recordedSamplesRef.current = [];
@@ -394,17 +451,20 @@ export const App: React.FC = () => {
     lastSampleRouteDistRef.current = null;
     setRecordingElapsedSec(0);
     setRecordingDistM(0);
-    setRideStatusMsg(null);
+    setRideStatusMsg('Exercise started — recording 1 Hz telemetry...');
     captureRideSample();
     setIsRecording(true);
   }
 
-  async function saveRidePayload(payload: {
-    routeId: string;
-    routeName: string;
-    startedAtUnixMs: number;
-    samples: RecordedRideSample[];
-  }) {
+  async function saveRidePayload(
+    payload: {
+      routeId: string;
+      routeName: string;
+      startedAtUnixMs: number;
+      samples: RecordedRideSample[];
+    },
+    autoExportFit = false,
+  ) {
     setSavingRide(true);
     setRideStatusMsg(null);
     try {
@@ -417,11 +477,35 @@ export const App: React.FC = () => {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error ?? `HTTP ${res.status}`);
       }
+      const data = (await res.json()) as {
+        ride?: SavedRideSummary & { maxPowerW?: number };
+      };
       localStorage.removeItem(RIDE_CHECKPOINT_KEY);
       setRecoverableRide(null);
       await refreshSavedRides();
-      const dur = payload.samples[payload.samples.length - 1]?.elapsedSec ?? 0;
-      setRideStatusMsg(`Saved (${formatDuration(dur)}) — ready for .FIT / .GPX export`);
+
+      const savedRide = data.ride;
+      const dur = savedRide?.durationSec ?? payload.samples[payload.samples.length - 1]?.elapsedSec ?? 0;
+
+      if (autoExportFit && savedRide?.id) {
+        const fitUrl = `/api/rides/${encodeURIComponent(savedRide.id)}/export.fit`;
+        const triggered = triggerFileDownload(fitUrl);
+        setFinishedSummary({
+          id: savedRide.id,
+          routeName: savedRide.routeName,
+          durationSec: savedRide.durationSec,
+          totalDistanceM: savedRide.totalDistanceM,
+          totalAscentM: savedRide.totalAscentM,
+          avgPowerW: savedRide.avgPowerW,
+          maxPowerW: savedRide.maxPowerW,
+          avgSpeedKmh: savedRide.avgSpeedKmh,
+          avgHeartRateBpm: savedRide.avgHeartRateBpm,
+          fitExportTriggered: triggered,
+        });
+        setRideStatusMsg(`Exercise finished (${formatDuration(dur)}) — .FIT exported!`);
+      } else {
+        setRideStatusMsg(`Saved (${formatDuration(dur)}) — ready for .FIT / .GPX export`);
+      }
     } catch (err) {
       setRideStatusMsg(err instanceof Error ? `Save failed: ${err.message}` : 'Save failed');
     } finally {
@@ -429,18 +513,22 @@ export const App: React.FC = () => {
     }
   }
 
-  async function handleStopAndSaveRecording() {
+  async function handleFinishExercise() {
     captureRideSample();
     setIsRecording(false);
+    setPaused(true);
     const meta = recordingRouteRef.current;
     const samples = [...recordedSamplesRef.current];
     if (!meta || samples.length === 0) return;
-    await saveRidePayload({
-      routeId: meta.id,
-      routeName: meta.name,
-      startedAtUnixMs: recordingStartMsRef.current,
-      samples,
-    });
+    await saveRidePayload(
+      {
+        routeId: meta.id,
+        routeName: meta.name,
+        startedAtUnixMs: recordingStartMsRef.current,
+        samples,
+      },
+      true,
+    );
   }
 
   async function handleDeleteSavedRide(id: string) {
@@ -475,6 +563,10 @@ export const App: React.FC = () => {
         setShowProfiler((prev) => !prev);
       } else if (e.key === 'p' || e.key === 'P') {
         setPaused(!useRideStore.getState().paused);
+      } else if (e.key === '[') {
+        shiftVirtualGear(-1);
+      } else if (e.key === ']') {
+        shiftVirtualGear(1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -489,7 +581,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [setCameraMode, setPaused, setPowerW]);
+  }, [setCameraMode, setPaused, setPowerW, shiftVirtualGear]);
 
   async function fetchOsmBuildingsForRoute(routeId: string) {
     try {
@@ -591,6 +683,8 @@ export const App: React.FC = () => {
   const displayedCadence = Math.round(telemetry?.cadenceRpm ?? bleStatus.trainer.cadenceRpm);
   const displayedHr = telemetry?.heartRateBpm ?? bleStatus.hrm.bpm;
 
+  const activeGear = VIRTUAL_GEAR_RATIOS[virtualGearIdx] ?? VIRTUAL_GEAR_RATIOS[7]!;
+
   const speedKmh = (telemetry?.speedMs ?? 0) * 3.6;
   const gradePct = (telemetry?.grade ?? 0) * 100;
   const elevationM = telemetry?.elevationM ?? activeRoute?.originLV95.elevation ?? 0;
@@ -676,7 +770,7 @@ export const App: React.FC = () => {
               <span className="metric-unit">W</span>
             </div>
             <div className="metric-sub">
-              {(displayedPowerW / 75).toFixed(2)} W/kg · {displayedCadence} rpm
+              {(displayedPowerW / Math.max(35, riderProfile.weightKg)).toFixed(2)} W/kg · {displayedCadence} rpm
             </div>
           </div>
 
@@ -753,7 +847,21 @@ export const App: React.FC = () => {
             {telemetry.structure !== 'normal' && (
               <span className="chip chip-structure">{telemetry.structure.toUpperCase()}</span>
             )}
-            {trainerConnected && (
+            <button
+              type="button"
+              className="chip chip-clickable"
+              onClick={() => setShowRiderModal(true)}
+              title="Configure persistent Rider Weight, Height, Bike Weight & FTP"
+            >
+              Rider: {riderProfile.weightKg} kg · {riderProfile.heightCm} cm
+            </button>
+            <span className="chip chip-gear" title="Use [ and ] keys to shift virtual gears">
+              Gear: {activeGear.label}
+            </span>
+            {ergMode && (
+              <span className="chip chip-erg">ERG: {ergTargetW} W</span>
+            )}
+            {trainerConnected && !ergMode && (
               <span className="chip chip-ble">
                 Trainer Sim: {bleStatus.trainer.lastSentGradePct >= 0 ? '+' : ''}
                 {bleStatus.trainer.lastSentGradePct.toFixed(1)}%
@@ -939,37 +1047,47 @@ export const App: React.FC = () => {
             </div>
             {importError && <div className="error-text">{importError}</div>}
 
-            {/* Phase B4: Ride Recording & Official Garmin .FIT / .GPX Export */}
-            <div className="section-title">Ride Recording &amp; Export (.FIT / .GPX)</div>
-            <div className="ride-recorder-bar">
-              {isRecording ? (
-                <button
-                  className="btn-record recording"
-                  disabled={savingRide}
-                  onClick={() => void handleStopAndSaveRecording()}
-                >
-                  <span className="rec-dot" />
-                  Stop &amp; Save ({formatDuration(recordingElapsedSec)} ·{' '}
-                  {(recordingDistM / 1000).toFixed(2)} km)
-                </button>
-              ) : (
-                <button
-                  className="btn-record"
-                  disabled={!activeRoute || savingRide}
-                  onClick={handleStartRecording}
-                >
-                  <span className="rec-dot" />
-                  {savingRide ? 'Saving Ride...' : 'Record Ride'}
-                </button>
-              )}
+            {/* Rider Profile & Exercise Start / Finish Controls */}
+            <div className="section-title">Rider &amp; Exercise Session (Auto .FIT Export)</div>
+            <div className="exercise-bar">
+              <button
+                type="button"
+                className="btn-start"
+                disabled={!activeRoute || isRecording || savingRide}
+                onClick={handleStartRecording}
+              >
+                <span className="rec-dot" />
+                {isRecording ? `Riding ${formatDuration(recordingElapsedSec)}` : 'Start Exercise'}
+              </button>
+              <button
+                type="button"
+                className={isRecording ? 'btn-finish active' : 'btn-finish'}
+                disabled={!isRecording || savingRide}
+                onClick={() => void handleFinishExercise()}
+              >
+                {savingRide ? 'Exporting...' : 'Finish & .FIT'}
+              </button>
             </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ width: '100%', fontSize: 11 }}
+              onClick={() => setShowRiderModal(true)}
+            >
+              Rider Config: {riderProfile.weightKg} kg · {riderProfile.heightCm} cm · FTP {riderProfile.ftpW} W
+            </button>
+            {isRecording && (
+              <div className="hint-text">
+                Recording: {formatDuration(recordingElapsedSec)} · {(recordingDistM / 1000).toFixed(2)} km
+              </div>
+            )}
             {recoverableRide && !isRecording && (
               <div className="ride-recorder-bar">
                 <button
                   className="btn-secondary"
                   style={{ flex: 1, fontSize: 11 }}
                   disabled={savingRide}
-                  onClick={() => void saveRidePayload(recoverableRide)}
+                  onClick={() => void saveRidePayload(recoverableRide, true)}
                 >
                   Recover Unsaved Ride ({recoverableRide.samples.length}s)
                 </button>
@@ -1029,24 +1147,72 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {!trainerConnected && (
-              <>
-                <div className="section-title">Virtual Power (W/S Keys)</div>
-                <div className="slider-row">
-                  <input
-                    type="range"
-                    min={0}
-                    max={600}
-                    step={5}
-                    value={powerW}
-                    onChange={(e) => setPowerW(Number(e.target.value))}
-                  />
-                  <span className="slider-val">{powerW} W</span>
-                </div>
-              </>
+            <div className="section-title">ERG Workout &amp; Virtual Gears ([ / ])</div>
+            <div className="gear-bar">
+              <button
+                type="button"
+                className={ergMode ? 'btn-secondary btn-active' : 'btn-secondary'}
+                style={{ fontSize: 11, padding: '5px 8px' }}
+                onClick={() => setErgMode(!ergMode)}
+                title="Toggle FTMS ERG constant wattage mode (OpCode 0x05)"
+              >
+                {ergMode ? 'ERG: On' : 'ERG: Off'}
+              </button>
+              <button
+                type="button"
+                className="gear-btn"
+                onClick={() => shiftVirtualGear(-1)}
+                disabled={virtualGearIdx <= 0}
+                title="Easier gear ([)"
+              >
+                −
+              </button>
+              <span className="gear-readout">
+                {activeGear.label} ({activeGear.ratio.toFixed(2)}×)
+              </span>
+              <button
+                type="button"
+                className="gear-btn"
+                onClick={() => shiftVirtualGear(1)}
+                disabled={virtualGearIdx >= VIRTUAL_GEAR_RATIOS.length - 1}
+                title="Harder gear (])"
+              >
+                +
+              </button>
+            </div>
+            {ergMode ? (
+              <div className="slider-row">
+                <span className="mini-label">ERG</span>
+                <input
+                  type="range"
+                  min={50}
+                  max={600}
+                  step={5}
+                  value={ergTargetW}
+                  onChange={(e) => setErgTargetW(Number(e.target.value))}
+                />
+                <span className="slider-val">{ergTargetW} W</span>
+              </div>
+            ) : (
+              !trainerConnected && (
+                <>
+                  <div className="section-title">Virtual Power (W/S Keys)</div>
+                  <div className="slider-row">
+                    <input
+                      type="range"
+                      min={0}
+                      max={600}
+                      step={5}
+                      value={powerW}
+                      onChange={(e) => setPowerW(Number(e.target.value))}
+                    />
+                    <span className="slider-val">{powerW} W</span>
+                  </div>
+                </>
+              )
             )}
 
-            <div className="section-title">Camera Mode (C Key)</div>
+            <div className="section-title">Camera Mode (C Key) &amp; Cockpit</div>
             <div className="segmented">
               {(['cockpit', 'chase', 'drone'] as CameraMode[]).map((m) => (
                 <button
@@ -1058,6 +1224,27 @@ export const App: React.FC = () => {
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              className={
+                cameraMode === 'cockpit' && showCockpit
+                  ? 'btn-secondary btn-active'
+                  : 'btn-secondary'
+              }
+              style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+              onClick={() => {
+                if (cameraMode !== 'cockpit') {
+                  setCameraMode('cockpit');
+                  setShowCockpit(true);
+                } else {
+                  setShowCockpit(!showCockpit);
+                }
+              }}
+            >
+              {cameraMode === 'cockpit' && showCockpit
+                ? 'Handlebar Cockpit: On (GPS Head-Unit)'
+                : 'Handlebar Cockpit: Off'}
+            </button>
 
             <div className="section-title">Graphics Quality (AgX · GTAO · Bloom)</div>
             <div className="segmented segmented-4">
@@ -1142,6 +1329,29 @@ export const App: React.FC = () => {
             onJumpToDistance={(d) => sceneRef.current?.jumpToDistance(d)}
           />
         </div>
+      )}
+
+      {/* Persistent Rider Weight & Size Config Modal */}
+      {showRiderModal && (
+        <RiderProfileModal
+          profile={riderProfile}
+          onSave={(profile) => setRiderProfile(profile)}
+          onClose={() => setShowRiderModal(false)}
+        />
+      )}
+
+      {/* Post-Exercise Summary & .FIT / .GPX Export Modal */}
+      {finishedSummary && (
+        <ExerciseSummaryModal
+          summary={finishedSummary}
+          riderWeightKg={riderProfile.weightKg}
+          onClose={() => setFinishedSummary(null)}
+          onStartNew={() => {
+            setFinishedSummary(null);
+            sceneRef.current?.jumpToDistance(0);
+            handleStartRecording();
+          }}
+        />
       )}
     </div>
   );

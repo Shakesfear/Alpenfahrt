@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BleDeviceManager } from './bleManager.js';
 import {
   encodeFtmsIndoorBikeSimulation,
   encodeFtmsRequestControl,
@@ -135,5 +136,30 @@ describe('Tacx FE-C over BLE & NEO Road Feel Codecs', () => {
     // Corrupt checksum -> returns null
     frame[12] = (frame[12] ?? 0) ^ 0xff;
     expect(parseFecFrame(new DataView(frame.buffer))).toBeNull();
+  });
+});
+
+describe('BleDeviceManager ERG Mode & Status', () => {
+  it('toggles ERG mode, clamps target wattage, and notifies subscribers', () => {
+    const mgr = new BleDeviceManager();
+    const events: Array<{ ergEnabled: boolean; ergTargetW: number }> = [];
+    const unsub = mgr.subscribe((ev) => {
+      events.push({ ergEnabled: ev.trainer.ergEnabled, ergTargetW: ev.trainer.ergTargetW });
+    });
+
+    expect(mgr.getStatus().trainer.ergEnabled).toBe(false);
+    mgr.setErgMode(true, 265);
+    expect(mgr.getStatus().trainer.ergEnabled).toBe(true);
+    expect(mgr.getStatus().trainer.ergTargetW).toBe(265);
+
+    mgr.setErgMode(true, 9999);
+    expect(mgr.getStatus().trainer.ergTargetW).toBe(1500);
+
+    mgr.setErgMode(false, 10);
+    expect(mgr.getStatus().trainer.ergEnabled).toBe(false);
+    expect(mgr.getStatus().trainer.ergTargetW).toBe(30);
+
+    expect(events.length).toBeGreaterThanOrEqual(4);
+    unsub();
   });
 });
