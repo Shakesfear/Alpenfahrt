@@ -323,9 +323,9 @@ export class WaterSystem {
   private createAlpineWaterMaterial(): MeshStandardNodeMaterial {
     const mat = new MeshStandardNodeMaterial({
       color: new THREE.Color(0x0b435c),
-      roughness: 0.14,
-      metalness: 0.12,
-      envMapIntensity: 1.05,
+      roughness: 0.08,
+      metalness: 0.16,
+      envMapIntensity: 1.35,
       transparent: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -340,61 +340,91 @@ export class WaterSystem {
     const toCam = cameraPosition.sub(positionWorld);
     const waterDist = length(toCam);
     const viewDirW = toCam.div(max(waterDist, float(0.0001)));
-    const rippleDistFade = float(1.0).sub(smoothstep(140.0, 900.0, waterDist));
+    const rippleDistFade = float(1.0).sub(smoothstep(180.0, 1100.0, waterDist));
 
-    // 1. Deep alpine glacial teal -> grazing Fresnel sky tint
-    const wDrift = uWindDir.mul(uTime.mul(float(0.32).add(uWindSpeed.mul(0.08))));
-    const wUv = positionWorld.xz.mul(0.38).add(wDrift);
-    const rip = wWaveTsl(wUv, uTime).mul(rippleDistFade);
-    const swell = sin(positionWorld.x.mul(0.025).add(positionWorld.z.mul(0.022)).add(uTime.mul(0.35)))
+    // 1. Dual-scrolling multi-octave Alpine waves + glacial Beer-Lambert depth/clarity tint
+    const wDriftA = uWindDir.mul(uTime.mul(float(0.36).add(uWindSpeed.mul(0.09))));
+    const wDriftB = vec2(uWindDir.y.negate(), uWindDir.x).mul(uTime.mul(0.24));
+    const wUvA = positionWorld.xz.mul(0.34).add(wDriftA);
+    const wUvB = positionWorld.xz.mul(0.72).sub(wDriftB);
+    const ripA = wWaveTsl(wUvA, uTime);
+    const ripB = wWaveTsl(wUvB, uTime.mul(1.25));
+    const rip = ripA.mul(0.62).add(ripB.mul(0.38)).mul(rippleDistFade);
+
+    const swell = sin(positionWorld.x.mul(0.022).add(positionWorld.z.mul(0.019)).add(uTime.mul(0.38)))
       .mul(0.5)
       .add(0.5);
-    const f0 = clamp(float(1.0).sub(max(dot(viewDirW, vec3(0.0, 1.0, 0.0)), float(0.0))), 0.0, 1.0);
-    const fresnel = f0.mul(f0).mul(f0);
+    const bankWave = sin(positionWorld.x.mul(0.09).sub(positionWorld.z.mul(0.075)).add(uTime.mul(0.65)))
+      .mul(0.5)
+      .add(0.5);
 
-    const deepAlpine = vec3(0.02, 0.13, 0.23);
-    const shallowTeal = vec3(0.04, 0.25, 0.35);
-    const grazingBlue = vec3(0.16, 0.38, 0.58);
-    const waterCol = mix(
-      deepAlpine,
-      shallowTeal,
-      clamp(float(0.32).add(swell.mul(0.36)).add(rip.mul(0.24)), 0.0, 1.0),
+    // 2. Animated dual-layer capillary + swell normal perturbation (view-space normal for crisp SSR & sun specular!)
+    const nDrift = uWindDir.mul(uTime.mul(float(0.45).add(uWindSpeed.mul(0.11))));
+    const nUv1 = positionWorld.xz.mul(0.65).add(nDrift);
+    const nUv2 = positionWorld.xz.mul(1.55).sub(wDriftB.mul(1.4));
+    const eps = float(0.14);
+    const hC = wWaveTsl(nUv1, uTime).add(wWaveTsl(nUv2, uTime.mul(1.4)).mul(0.45));
+    const hX = wWaveTsl(nUv1.add(vec2(eps, 0.0)), uTime).add(
+      wWaveTsl(nUv2.add(vec2(eps, 0.0)), uTime.mul(1.4)).mul(0.45),
     );
-    mat.colorNode = mix(waterCol, grazingBlue, fresnel.mul(0.38));
-
-    // 2. Animated multi-octave wave normal perturbation (converted cleanly to view space)
-    const nDrift = uWindDir.mul(uTime.mul(float(0.42).add(uWindSpeed.mul(0.10))));
-    const nUv = positionWorld.xz.mul(0.68).add(nDrift);
-    const eps = float(0.15);
-    const hC = wWaveTsl(nUv, uTime);
-    const hX = wWaveTsl(nUv.add(vec2(eps, 0.0)), uTime);
-    const hZ = wWaveTsl(nUv.add(vec2(0.0, eps)), uTime);
-    const rippleAmp = clamp(float(0.09).add(uWindSpeed.mul(0.018)), 0.09, 0.26).mul(
-      float(0.25).add(rippleDistFade.mul(0.75)),
+    const hZ = wWaveTsl(nUv1.add(vec2(0.0, eps)), uTime).add(
+      wWaveTsl(nUv2.add(vec2(0.0, eps)), uTime.mul(1.4)).mul(0.45),
+    );
+    const rippleAmp = clamp(float(0.10).add(uWindSpeed.mul(0.020)), 0.10, 0.28).mul(
+      float(0.28).add(rippleDistFade.mul(0.72)),
     );
     const worldPerturb = normalize(
       vec3(hC.sub(hX).div(eps).mul(rippleAmp), float(1.0), hC.sub(hZ).div(eps).mul(rippleAmp)),
     );
     mat.normalNode = transformNormalToView(worldPerturb);
 
-    // 3. Wind-driven dynamic roughness
-    const ripR = wWaveTsl(positionWorld.xz.mul(1.15).add(uWindDir.mul(uTime.mul(0.55))), uTime.mul(1.15)).mul(
+    // Physical Schlick Fresnel using live sky zenith/horizon reflection colors (adapts to Summer / Golden Hour / Night!)
+    const ndv = clamp(dot(viewDirW, worldPerturb), 0.0, 1.0);
+    const invNdv = float(1.0).sub(ndv);
+    const inv2 = invNdv.mul(invNdv);
+    const fresnel = float(0.04).add(float(0.96).mul(inv2.mul(inv2).mul(invNdv)));
+
+    const deepAlpine = vec3(0.015, 0.115, 0.215);
+    const emeraldMid = vec3(0.038, 0.245, 0.320);
+    const glacialTurquoise = vec3(0.095, 0.365, 0.405);
+    const waterBody = mix(
+      deepAlpine,
+      mix(emeraldMid, glacialTurquoise, bankWave.mul(0.42)),
+      clamp(float(0.28).add(swell.mul(0.42)).add(rip.mul(0.24)), 0.0, 1.0),
+    );
+    const skyReflect = mix(
+      SHARED_AERIAL_UNIFORMS.uAtmoZenithColor.mul(0.75),
+      SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor.mul(0.92),
+      clamp(invNdv.mul(1.15), 0.0, 1.0),
+    );
+    // Subtle sunlit whitewater crest flecks on choppy windy rivers/lakes
+    const crestFoam = smoothstep(0.52, 0.85, ripA.add(ripB).mul(0.55).add(0.5))
+      .mul(smoothstep(3.5, 11.0, uWindSpeed))
+      .mul(rippleDistFade)
+      .mul(0.42);
+    const reflectedWater = mix(waterBody, skyReflect, clamp(fresnel.mul(0.88), 0.0, 0.88));
+    mat.colorNode = mix(reflectedWater, vec3(0.88, 0.94, 0.98), crestFoam);
+
+    // 3. Mirror-smooth calm lakes -> wind-roughened choppy rivers
+    const ripR = wWaveTsl(positionWorld.xz.mul(1.35).add(uWindDir.mul(uTime.mul(0.60))), uTime.mul(1.2)).mul(
       rippleDistFade,
     );
-    mat.roughnessNode = clamp(float(0.08).add(abs(ripR).mul(0.16)).add(uWindSpeed.mul(0.007)), 0.05, 0.30);
+    mat.roughnessNode = clamp(
+      float(0.045).add(abs(ripR).mul(0.12)).add(uWindSpeed.mul(0.006)).add(crestFoam.mul(0.55)),
+      0.03,
+      0.42,
+    );
 
-    // 4. Sparkling alpine sun glitter path across ripples
+    // 4. Sparkling alpine sun glitter path across dual-layer ripples
     const wSunHalf = normalize(normalize(SHARED_AERIAL_UNIFORMS.uAtmoSunDir).add(viewDirW).add(vec3(0.0, 0.00001, 0.0)));
-    const glintN = wWaveTsl(positionWorld.xz.mul(1.65).add(uWindDir.mul(uTime.mul(0.7))), uTime.mul(1.35)).mul(0.16);
-    const glintNorm = normalize(vec3(glintN, float(1.0), glintN.mul(-0.8)));
-    const nh = clamp(dot(glintNorm, wSunHalf), 0.0, 1.0);
+    const nh = clamp(dot(worldPerturb, wSunHalf), 0.0, 1.0);
     const nh2 = nh.mul(nh);
     const nh4 = nh2.mul(nh2);
     const nh16 = nh4.mul(nh4).mul(nh4).mul(nh4);
-    const sunSparkle = nh16.mul(nh16).mul(nh16).mul(float(0.35).add(rippleDistFade.mul(0.65)));
+    const sunSparkle = nh16.mul(nh16).mul(nh16).mul(float(0.45).add(rippleDistFade.mul(0.55)));
     mat.emissiveNode = SHARED_AERIAL_UNIFORMS.uAtmoSunColor
       .mul(sunSparkle)
-      .mul(1.45)
+      .mul(1.85)
       .mul(SHARED_AERIAL_UNIFORMS.uAtmoDaylight);
 
     return mat;

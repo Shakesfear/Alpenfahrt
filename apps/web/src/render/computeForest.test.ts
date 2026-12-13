@@ -5,10 +5,14 @@ import {
   MAX_COMPUTE_FOREST_CLUSTERS,
   TREES_PER_GROVE_CLUSTER,
 } from './ComputeForestSystem.js';
+import {
+  octahedralHemisphereDecode,
+  octahedralHemisphereEncode,
+} from './OctahedralImpostorBaker.js';
 
-describe('ComputeForestSystem (Phase W5 Part 2)', () => {
-  it('morphs cleanly between hero roadside trees (<52m) and distant valley conifer groves', () => {
-    // Inside hero botanical zone -> hidden (0) so hero spruces own the roadside
+describe('ComputeForestSystem (Octahedral Impostor Valley Forest)', () => {
+  it('morphs cleanly between hero roadside trees (<52m) and distant valley impostor forests', () => {
+    // Inside hero botanical zone -> hidden (0) so hero 3D trees own the roadside
     expect(computeForestLodScale(20, 720)).toBe(0);
     expect(computeForestLodScale(50, 720)).toBe(0);
 
@@ -28,5 +32,32 @@ describe('ComputeForestSystem (Phase W5 Part 2)', () => {
     expect(COMPUTE_FOREST_BUDGETS.high.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThan(30_000);
     expect(COMPUTE_FOREST_BUDGETS.ultra.clusterCount).toBe(MAX_COMPUTE_FOREST_CLUSTERS);
     expect(COMPUTE_FOREST_BUDGETS.ultra.clusterCount * TREES_PER_GROVE_CLUSTER).toBeGreaterThanOrEqual(50_000);
+  });
+
+  it('round-trips upper-hemisphere octahedral impostor encode/decode accurately', () => {
+    const dirs: Array<[number, number, number]> = [
+      [0, 1, 0],
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+      [0.5, 0.7071, 0.5],
+      [-0.6, 0.529, 0.6],
+    ];
+    for (const [x, y, z] of dirs) {
+      const len = Math.hypot(x, y, z);
+      const nx = x / len;
+      const ny = y / len;
+      const nz = z / len;
+      const [u, v] = octahedralHemisphereEncode(nx, ny, nz);
+      expect(u).toBeGreaterThanOrEqual(0);
+      expect(u).toBeLessThanOrEqual(1);
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(1);
+      const [dx, dy, dz] = octahedralHemisphereDecode(u, v);
+      expect(dx).toBeCloseTo(nx, 4);
+      expect(dy).toBeCloseTo(ny, 4);
+      expect(dz).toBeCloseTo(nz, 4);
+    }
   });
 });

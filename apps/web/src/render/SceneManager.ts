@@ -332,6 +332,9 @@ export class SceneManager {
         const useGpuCompute = this.rendererBackend === 'WebGPU';
         this.computeGrass.group.visible = useGpuCompute;
         this.computeForest.group.visible = useGpuCompute;
+        if (useGpuCompute) {
+          void this.computeForest.bakeImpostors(this.renderer);
+        }
         this.groundClutter.group.visible = !useGpuCompute;
         this.nature.setHillsideGrovesVisible(!useGpuCompute);
         backend?.device?.addEventListener?.('uncapturederror', (ev) => {

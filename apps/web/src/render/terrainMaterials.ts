@@ -1,20 +1,18 @@
 import * as THREE from 'three';
+import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
 
 /**
- * Generates a high-resolution, seamless 512x512 procedural PBR terrain texture suite
- * covering 4 core Swiss Alpine biomes (Meadow Turf, Conifer Forest Floor, Fractured
- * Swiss Granite, and Alpine Scree) with matching Albedo + Normal maps.
- *
- * Uses periodic tileable value noise & geological/botanical micro-patterns so textures
- * tile seamlessly across kilometers with zero visible seams and instant zero-network startup.
+ * Provides real CC0 Poly Haven photo-scanned PBR terrain textures (`leafy_grass`,
+ * `forest_floor`, `rock_face_03`) with seamless procedural fallback for headless/test
+ * environments covering Swiss Alpine biomes (Meadow Turf, Forest Floor, Granite Cliffs).
  */
 export interface SwissTerrainPbrSuite {
-  meadowAlbedo: THREE.DataTexture;
-  meadowNormal: THREE.DataTexture;
-  forestAlbedo: THREE.DataTexture;
-  forestNormal: THREE.DataTexture;
-  rockAlbedo: THREE.DataTexture;
-  rockNormal: THREE.DataTexture;
+  meadowAlbedo: THREE.Texture;
+  meadowNormal: THREE.Texture;
+  forestAlbedo: THREE.Texture;
+  forestNormal: THREE.Texture;
+  rockAlbedo: THREE.Texture;
+  rockNormal: THREE.Texture;
   dispose: () => void;
 }
 
@@ -141,6 +139,57 @@ function makeAlbedoTexture(rgba: Uint8Array, size: number): THREE.DataTexture {
  * when tiled at ~3.8m per repeat.)
  */
 export function createSwissTerrainPbrSuite(size = 256): SwissTerrainPbrSuite {
+  // In browser sessions, stream real CC0 Poly Haven photo-scanned 1K PBR terrain maps in-place!
+  if (typeof document !== 'undefined' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
+    const texSize = 512;
+    const meadowAlbedo = createInPlaceScannedTexture(SCANNED_PBR_URLS.meadowDiff, {
+      size: texSize,
+      srgb: true,
+      fallbackFill: '#5a7838',
+    });
+    const meadowNormal = createInPlaceScannedTexture(SCANNED_PBR_URLS.meadowNor, {
+      size: texSize,
+      srgb: false,
+      fallbackFill: '#8080ff',
+    });
+    const forestAlbedo = createInPlaceScannedTexture(SCANNED_PBR_URLS.forestDiff, {
+      size: texSize,
+      srgb: true,
+      fallbackFill: '#45482e',
+    });
+    const forestNormal = createInPlaceScannedTexture(SCANNED_PBR_URLS.forestNor, {
+      size: texSize,
+      srgb: false,
+      fallbackFill: '#8080ff',
+    });
+    const rockAlbedo = createInPlaceScannedTexture(SCANNED_PBR_URLS.rockDiff, {
+      size: texSize,
+      srgb: true,
+      fallbackFill: '#727470',
+    });
+    const rockNormal = createInPlaceScannedTexture(SCANNED_PBR_URLS.rockNor, {
+      size: texSize,
+      srgb: false,
+      fallbackFill: '#8080ff',
+    });
+    return {
+      meadowAlbedo,
+      meadowNormal,
+      forestAlbedo,
+      forestNormal,
+      rockAlbedo,
+      rockNormal,
+      dispose: () => {
+        meadowAlbedo.dispose();
+        meadowNormal.dispose();
+        forestAlbedo.dispose();
+        forestNormal.dispose();
+        rockAlbedo.dispose();
+        rockNormal.dispose();
+      },
+    };
+  }
+
   const count = size * size;
 
   // 1. Swiss Alpine Meadow Turf (woven directional grass tufts + clover + dark loam interstices)

@@ -23,6 +23,11 @@ import {
   SHARED_AERIAL_UNIFORMS,
 } from './aerialPerspective.js';
 import {
+  getCachedSwissBotanicalAssetPack,
+  loadPolyHavenGltfAsset,
+  loadSwissBotanicalAssetPack,
+} from './botanicalAssetLoader.js';
+import {
   createBotanicalBeechCrownGeometry,
   createBotanicalBeechTrunkGeometry,
   createBotanicalSpruceCrownGeometry,
@@ -217,6 +222,7 @@ export class NatureSystem {
 
   private spruceList: TreePlacement[] = [];
   private broadleafList: TreePlacement[] = [];
+  private bushList: TreePlacement[] = [];
   private forestImpostorList: TreePlacement[] = [];
   private grassList: TreePlacement[] = [];
   private boulderList: BoulderPlacement[] = [];
@@ -225,9 +231,12 @@ export class NatureSystem {
   private spruceCrownInst: THREE.InstancedMesh | null = null;
   private broadleafTrunkInst: THREE.InstancedMesh | null = null;
   private broadleafCrownInst: THREE.InstancedMesh | null = null;
+  private bushTrunkInst: THREE.InstancedMesh | null = null;
+  private bushCrownInst: THREE.InstancedMesh | null = null;
   private forestImpostorInst: THREE.InstancedMesh | null = null;
   private grassInst: THREE.InstancedMesh | null = null;
   private boulderInst: THREE.InstancedMesh | null = null;
+  private buildGeneration = 0;
   private hillsideGrovesVisible = true;
   private lastSnappedTerrainRevision = -1;
   private lastCompactRiderX = Number.NaN;
@@ -385,8 +394,9 @@ export class NatureSystem {
       if (this.boulderInst.instanceColor) this.boulderInst.instanceColor.needsUpdate = true;
     }
 
-    compactTrees(this.spruceList, 960, 620, -0.38, this.spruceTrunkInst, this.spruceCrownInst, true);
-    compactTrees(this.broadleafList, 960, 620, -0.35, this.broadleafTrunkInst, this.broadleafCrownInst, true);
+    compactTrees(this.spruceList, 420, 480, -0.38, this.spruceTrunkInst, this.spruceCrownInst, true);
+    compactTrees(this.broadleafList, 520, 480, -0.35, this.broadleafTrunkInst, this.broadleafCrownInst, true);
+    compactTrees(this.bushList, 420, 260, -0.25, this.bushTrunkInst, this.bushCrownInst, true);
 
     if (this.forestImpostorInst && this.forestImpostorInst.visible) {
       compactTrees(this.forestImpostorList, 960, 950, -1.4, this.forestImpostorInst, null, false);
@@ -478,6 +488,7 @@ export class NatureSystem {
     // Collect instanced transforms per flora/rock category
     const spruceList: TreePlacement[] = [];
     const broadleafList: TreePlacement[] = [];
+    const bushList: TreePlacement[] = [];
     const forestImpostorList: TreePlacement[] = [];
     const grassList: TreePlacement[] = [];
     const boulderList: BoulderPlacement[] = [];
@@ -629,16 +640,31 @@ export class NatureSystem {
             const tiltZ = (th3 - 0.5) * 0.08;
             const isBroadleaf = th3 < broadleafProb;
             if (isBroadleaf) {
-              // Mature towering Swiss beech/oak canopies (11-18m tall) + fuller lower edge crowns
-              const scale = (isEdgeWall ? 1.05 : 1.15) + th * 0.95;
-              const tint = new THREE.Color().setHSL(0.24 + (th2 - 0.5) * 0.06, 0.34, 0.72 + th3 * 0.24);
+              // Mature realistic Swiss oak/beech trees (9-16m tall) using real multi-branching ez-tree meshes
+              const scale = (isEdgeWall ? 0.82 : 0.88) + th * 0.58;
+              const tint = new THREE.Color().setHSL(0.24 + (th2 - 0.5) * 0.05, 0.28, 0.78 + th3 * 0.22);
               broadleafList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
+
+              // Add lush broadleaf embankment bushes/hedgerows right along forested roadsides
+              if (isEdgeWall && th < 0.72) {
+                const bx = c.x + r.x * (hw + 2.5 + th * 6.5) * side + r.z * alongJit;
+                const bz = c.z + r.z * (hw + 2.5 + th * 6.5) * side - r.x * alongJit;
+                const bBits = sampleMaskLocal(bx, ty, bz);
+                if (
+                  bBits === null ||
+                  (bBits & (LANDCOVER_BITS.WATER | LANDCOVER_BITS.BUILDING | LANDCOVER_BITS.ROAD)) === 0
+                ) {
+                  const bScale = 0.85 + th2 * 0.75;
+                  const bTint = new THREE.Color().setHSL(0.25 + (th - 0.5) * 0.05, 0.30, 0.72 + th2 * 0.24);
+                  bushList.push({ x: bx, y: ty, z: bz, s: bScale, rot: th * Math.PI * 2, tiltX: tiltX * 0.5, tiltZ: tiltZ * 0.5, tint: bTint });
+                }
+              }
             } else {
               const isLarch = ele > 1420 && th3 > 0.72;
-              const scale = (0.86 + th * 1.25) * (ele > 1800 ? 0.68 : 1.0);
+              const scale = (0.76 + th * 0.62) * (ele > 1800 ? 0.68 : 1.0);
               const tint = isLarch
-                ? new THREE.Color().setHSL(0.20 + th2 * 0.05, 0.44, 0.76 + th3 * 0.18)
-                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.05, 0.28, 0.68 + th3 * 0.24);
+                ? new THREE.Color().setHSL(0.19 + th2 * 0.05, 0.42, 0.80 + th3 * 0.18)
+                : new THREE.Color().setHSL(0.35 + (th2 - 0.5) * 0.05, 0.26, 0.76 + th3 * 0.22);
               spruceList.push({ x: tx, y: ty, z: tz, s: scale, rot: th2 * Math.PI * 2, tiltX, tiltZ, tint });
             }
           }
@@ -691,42 +717,48 @@ export class NatureSystem {
 
     this.spruceList = spruceList;
     this.broadleafList = broadleafList;
+    this.bushList = bushList;
     this.forestImpostorList = forestImpostorList;
     this.grassList = grassList;
     this.boulderList = boulderList;
+    const genId = ++this.buildGeneration;
 
     const dummy = new THREE.Object3D();
     // Initial scale=0 until snapped to exact swissALTI3D terrain height (prevents any floating)
     dummy.scale.set(0, 0, 0);
     dummy.updateMatrix();
 
-    const treeTex = createBotanicalTreeTextures();
-    this.disposables.push(treeTex);
+    // Use cached ez-tree botanical pack immediately if loaded; otherwise build with procedural
+    // fallback and hot-upgrade hero trees + roadside bushes in-place as soon as ez-tree loads!
+    const ezPack = getCachedSwissBotanicalAssetPack();
+    const treeTex = ezPack ? null : createBotanicalTreeTextures();
+    if (treeTex) this.disposables.push(treeTex);
 
-    // Emit Botanical 3D Norway Spruce & Alpine Larch InstancedMeshes
+    // Emit Botanical 3D Norway Spruce / Alpine Pine InstancedMeshes
     if (spruceList.length > 0) {
-      const trunkGeom = createBotanicalSpruceTrunkGeometry();
+      const trunkGeom = ezPack ? ezPack.pine.trunkGeom.clone() : createBotanicalSpruceTrunkGeometry();
       const trunkMat = new THREE.MeshStandardMaterial({
-        map: treeTex.barkAlbedo,
-        normalMap: treeTex.barkNormal,
-        normalScale: new THREE.Vector2(1.2, 1.2),
-        color: 0xb89e8a,
+        map: ezPack ? ezPack.pine.barkMap : treeTex!.barkAlbedo,
+        normalMap: ezPack ? ezPack.pine.barkNormalMap : treeTex!.barkNormal,
+        roughnessMap: ezPack ? ezPack.pine.barkRoughnessMap : undefined,
+        normalScale: new THREE.Vector2(1.1, 1.1),
+        color: ezPack ? 0xd8cec4 : 0xb89e8a,
         roughness: 0.94,
       });
       applyAerialPerspectiveToMaterial(trunkMat, 'spruce-trunk-pbr');
 
-      const crownGeom = createBotanicalSpruceCrownGeometry();
+      const crownGeom = ezPack ? ezPack.pine.leavesGeom.clone() : createBotanicalSpruceCrownGeometry();
       const crownMat = new MeshStandardNodeMaterial({
-        map: treeTex.spruceBoughAlbedo,
+        map: ezPack ? ezPack.pine.leafMap : treeTex!.spruceBoughAlbedo,
         vertexColors: true,
-        alphaTest: 0.42,
+        alphaTest: 0.36,
         side: THREE.DoubleSide,
         roughness: 0.84,
         metalness: 0.0,
       });
-      applyWindSwayTsl(crownMat, this.windUniforms, 0.0022, 1.5, 0.48, 7.2);
+      applyWindSwayTsl(crownMat, this.windUniforms, 0.0018, 1.8, 0.45, 11.0);
 
-      const spruceCap = Math.min(960, spruceList.length);
+      const spruceCap = Math.min(420, spruceList.length);
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, spruceCap);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, spruceCap);
       trunkInst.count = 0;
@@ -754,30 +786,31 @@ export class NatureSystem {
       this.group.add(trunkInst, crownInst);
     }
 
-    // Emit Multi-Forked Botanical Swiss Beech / Maple InstancedMeshes
+    // Emit Multi-Branching European Oak / Beech InstancedMeshes
     if (broadleafList.length > 0) {
-      const trunkGeom = createBotanicalBeechTrunkGeometry();
+      const trunkGeom = ezPack ? ezPack.oak.trunkGeom.clone() : createBotanicalBeechTrunkGeometry();
       const trunkMat = new THREE.MeshStandardMaterial({
-        map: treeTex.barkAlbedo,
-        normalMap: treeTex.barkNormal,
-        normalScale: new THREE.Vector2(0.95, 0.95),
-        color: 0xc2b9ae, // Authentic silver-grey European beech bark
+        map: ezPack ? ezPack.oak.barkMap : treeTex!.barkAlbedo,
+        normalMap: ezPack ? ezPack.oak.barkNormalMap : treeTex!.barkNormal,
+        roughnessMap: ezPack ? ezPack.oak.barkRoughnessMap : undefined,
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        color: ezPack ? 0xd8d0c8 : 0xc2b9ae,
         roughness: 0.92,
       });
       applyAerialPerspectiveToMaterial(trunkMat, 'beech-trunk-pbr');
 
-      const crownGeom = createBotanicalBeechCrownGeometry();
+      const crownGeom = ezPack ? ezPack.oak.leavesGeom.clone() : createBotanicalBeechCrownGeometry();
       const crownMat = new MeshStandardNodeMaterial({
-        map: treeTex.beechSprayAlbedo,
+        map: ezPack ? ezPack.oak.leafMap : treeTex!.beechSprayAlbedo,
         vertexColors: true,
-        alphaTest: 0.44,
+        alphaTest: 0.42,
         side: THREE.DoubleSide,
-        roughness: 0.82,
+        roughness: 0.80,
         metalness: 0.0,
       });
-      applyWindSwayTsl(crownMat, this.windUniforms, 0.0028, 2.2, 0.56, 5.8);
+      applyWindSwayTsl(crownMat, this.windUniforms, 0.0020, 2.4, 0.56, 9.5);
 
-      const beechCap = Math.min(960, broadleafList.length);
+      const beechCap = Math.min(520, broadleafList.length);
       const trunkInst = new THREE.InstancedMesh(trunkGeom, trunkMat, beechCap);
       const crownInst = new THREE.InstancedMesh(crownGeom, crownMat, beechCap);
       trunkInst.count = 0;
@@ -803,6 +836,54 @@ export class NatureSystem {
       this.broadleafCrownInst = crownInst;
       this.disposables.push(trunkGeom, trunkMat, crownGeom, crownMat);
       this.group.add(trunkInst, crownInst);
+    }
+
+    // Emit Dense Roadside Broadleaf Hedgerow Bushes (overhanging forested embankments!)
+    if (bushList.length > 0 && ezPack) {
+      const bushTrunkGeom = ezPack.bush.trunkGeom.clone();
+      const bushTrunkMat = new THREE.MeshStandardMaterial({
+        map: ezPack.bush.barkMap,
+        normalMap: ezPack.bush.barkNormalMap,
+        color: 0xc8beb4,
+        roughness: 0.94,
+      });
+      applyAerialPerspectiveToMaterial(bushTrunkMat, 'bush-trunk-pbr');
+
+      const bushCrownGeom = ezPack.bush.leavesGeom.clone();
+      const bushCrownMat = new MeshStandardNodeMaterial({
+        map: ezPack.bush.leafMap,
+        vertexColors: true,
+        alphaTest: 0.42,
+        side: THREE.DoubleSide,
+        roughness: 0.82,
+        metalness: 0.0,
+      });
+      applyWindSwayTsl(bushCrownMat, this.windUniforms, 0.008, 0.4, 0.52, 2.8);
+
+      const bushCap = Math.min(420, bushList.length);
+      const bTrunkInst = new THREE.InstancedMesh(bushTrunkGeom, bushTrunkMat, bushCap);
+      const bCrownInst = new THREE.InstancedMesh(bushCrownGeom, bushCrownMat, bushCap);
+      bTrunkInst.count = 0;
+      bCrownInst.count = 0;
+      bTrunkInst.frustumCulled = false;
+      bCrownInst.frustumCulled = false;
+
+      for (let i = 0; i < bushCap; i++) {
+        const item = bushList[i]!;
+        bTrunkInst.setMatrixAt(i, dummy.matrix);
+        bCrownInst.setMatrixAt(i, dummy.matrix);
+        bCrownInst.setColorAt(i, item.tint);
+      }
+      bTrunkInst.instanceMatrix.needsUpdate = true;
+      bCrownInst.instanceMatrix.needsUpdate = true;
+      if (bCrownInst.instanceColor) bCrownInst.instanceColor.needsUpdate = true;
+      bCrownInst.castShadow = true;
+      bCrownInst.receiveShadow = true;
+
+      this.bushTrunkInst = bTrunkInst;
+      this.bushCrownInst = bCrownInst;
+      this.disposables.push(bushTrunkGeom, bushTrunkMat, bushCrownGeom, bushCrownMat);
+      this.group.add(bTrunkInst, bCrownInst);
     }
 
     // Emit Genuine 3D Tapered Roadside Alpine Grass Clumps (zero alpha cards -> zero GTAO boxes!)
@@ -892,11 +973,125 @@ export class NatureSystem {
       this.boulderInst = rockInst;
       this.disposables.push(rockGeom, rockMat);
       this.group.add(rockInst);
+
+      // Progressively upgrade alpine boulders to real CC0 Poly Haven photogrammetry `rock_07.gltf`!
+      void loadPolyHavenGltfAsset('/assets/models/rock_07/rock_07.gltf', 2.0, false).then((asset) => {
+        if (!asset || this.buildGeneration !== genId || !this.boulderInst) {
+          asset?.dispose();
+          return;
+        }
+        const phMat = new THREE.MeshStandardMaterial({
+          map: asset.map,
+          normalMap: asset.normalMap,
+          roughnessMap: asset.roughnessMap,
+          color: 0xd8d6d0,
+          roughness: 0.92,
+          metalness: 0.02,
+        });
+        this.boulderInst.geometry = asset.geometry;
+        this.boulderInst.material = phMat;
+        this.disposables.push(asset, phMat);
+      });
     }
 
     this.lastSnappedTerrainRevision = -1;
     if (terrain) {
       this.snapToTerrain(terrain, true);
+    }
+
+    // If ez-tree botanical pack wasn't cached yet on initial build, load it asynchronously and upgrade hero trees + bushes!
+    if (!ezPack) {
+      void loadSwissBotanicalAssetPack().then((pack) => {
+        if (!pack || this.buildGeneration !== genId) return;
+        if (this.spruceTrunkInst && this.spruceCrownInst) {
+          const pTrunkG = pack.pine.trunkGeom.clone();
+          const pCrownG = pack.pine.leavesGeom.clone();
+          const pTrunkM = new THREE.MeshStandardMaterial({
+            map: pack.pine.barkMap,
+            normalMap: pack.pine.barkNormalMap,
+            roughnessMap: pack.pine.barkRoughnessMap,
+            normalScale: new THREE.Vector2(1.1, 1.1),
+            color: 0xd8cec4,
+            roughness: 0.94,
+          });
+          applyAerialPerspectiveToMaterial(pTrunkM, 'spruce-trunk-pbr');
+          const pCrownM = new MeshStandardNodeMaterial({
+            map: pack.pine.leafMap,
+            vertexColors: true,
+            alphaTest: 0.36,
+            side: THREE.DoubleSide,
+            roughness: 0.84,
+            metalness: 0.0,
+          });
+          applyWindSwayTsl(pCrownM, this.windUniforms, 0.0018, 1.8, 0.45, 11.0);
+          this.spruceTrunkInst.geometry = pTrunkG;
+          this.spruceTrunkInst.material = pTrunkM;
+          this.spruceCrownInst.geometry = pCrownG;
+          this.spruceCrownInst.material = pCrownM;
+          this.disposables.push(pTrunkG, pTrunkM, pCrownG, pCrownM);
+        }
+        if (this.broadleafTrunkInst && this.broadleafCrownInst) {
+          const oTrunkG = pack.oak.trunkGeom.clone();
+          const oCrownG = pack.oak.leavesGeom.clone();
+          const oTrunkM = new THREE.MeshStandardMaterial({
+            map: pack.oak.barkMap,
+            normalMap: pack.oak.barkNormalMap,
+            roughnessMap: pack.oak.barkRoughnessMap,
+            normalScale: new THREE.Vector2(1.0, 1.0),
+            color: 0xd8d0c8,
+            roughness: 0.92,
+          });
+          applyAerialPerspectiveToMaterial(oTrunkM, 'beech-trunk-pbr');
+          const oCrownM = new MeshStandardNodeMaterial({
+            map: pack.oak.leafMap,
+            vertexColors: true,
+            alphaTest: 0.42,
+            side: THREE.DoubleSide,
+            roughness: 0.80,
+            metalness: 0.0,
+          });
+          applyWindSwayTsl(oCrownM, this.windUniforms, 0.0020, 2.4, 0.56, 9.5);
+          this.broadleafTrunkInst.geometry = oTrunkG;
+          this.broadleafTrunkInst.material = oTrunkM;
+          this.broadleafCrownInst.geometry = oCrownG;
+          this.broadleafCrownInst.material = oCrownM;
+          this.disposables.push(oTrunkG, oTrunkM, oCrownG, oCrownM);
+        }
+        if (this.bushList.length > 0 && !this.bushTrunkInst) {
+          const bTrunkG = pack.bush.trunkGeom.clone();
+          const bCrownG = pack.bush.leavesGeom.clone();
+          const bTrunkM = new THREE.MeshStandardMaterial({
+            map: pack.bush.barkMap,
+            normalMap: pack.bush.barkNormalMap,
+            color: 0xc8beb4,
+            roughness: 0.94,
+          });
+          applyAerialPerspectiveToMaterial(bTrunkM, 'bush-trunk-pbr');
+          const bCrownM = new MeshStandardNodeMaterial({
+            map: pack.bush.leafMap,
+            vertexColors: true,
+            alphaTest: 0.42,
+            side: THREE.DoubleSide,
+            roughness: 0.82,
+            metalness: 0.0,
+          });
+          applyWindSwayTsl(bCrownM, this.windUniforms, 0.008, 0.4, 0.52, 2.8);
+          const bushCap = Math.min(420, this.bushList.length);
+          const bTrunkInst = new THREE.InstancedMesh(bTrunkG, bTrunkM, bushCap);
+          const bCrownInst = new THREE.InstancedMesh(bCrownG, bCrownM, bushCap);
+          bTrunkInst.count = 0;
+          bCrownInst.count = 0;
+          bTrunkInst.frustumCulled = false;
+          bCrownInst.frustumCulled = false;
+          bCrownInst.castShadow = true;
+          bCrownInst.receiveShadow = true;
+          this.bushTrunkInst = bTrunkInst;
+          this.bushCrownInst = bCrownInst;
+          this.disposables.push(bTrunkG, bTrunkM, bCrownG, bCrownM);
+          this.group.add(bTrunkInst, bCrownInst);
+          this.lastSnappedTerrainRevision = -1;
+        }
+      });
     }
   }
 
@@ -908,6 +1103,7 @@ export class NatureSystem {
     this.disposables.length = 0;
     this.spruceList = [];
     this.broadleafList = [];
+    this.bushList = [];
     this.forestImpostorList = [];
     this.grassList = [];
     this.boulderList = [];
@@ -915,6 +1111,8 @@ export class NatureSystem {
     this.spruceCrownInst = null;
     this.broadleafTrunkInst = null;
     this.broadleafCrownInst = null;
+    this.bushTrunkInst = null;
+    this.bushCrownInst = null;
     this.forestImpostorInst = null;
     this.grassInst = null;
     this.boulderInst = null;

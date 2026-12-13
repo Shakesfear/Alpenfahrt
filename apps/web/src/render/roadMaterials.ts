@@ -31,6 +31,7 @@ import {
 } from 'three/tsl';
 import type { SurfaceType } from '@swiss-cycling/shared';
 import { applyAerialPerspectiveToMaterial } from './aerialPerspective.js';
+import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
 
 export interface WetRoadUniforms {
   uWetness: ReturnType<typeof uniform<number>>;
@@ -332,16 +333,19 @@ function buildAsphaltPbr(
     ctx.putImageData(imgCur, rx, ry);
   };
 
-  // Authentic Swiss terracotta-red painted cycling lane accent (Radstreifen) inside right dashed yellow line
-  paintWeatheredRect(size - 56, 0, 32, size, 198, 92, 86, 0.56);
+  const paintSwissMarkings = () => {
+    // Authentic Swiss terracotta-red painted cycling lane accent (Radstreifen) inside right dashed yellow line
+    paintWeatheredRect(size - 56, 0, 32, size, 198, 92, 86, 0.56);
 
-  paintWeatheredRect(20, 0, 10, size, 246, 248, 250, 0.92);
-  paintWeatheredRect(size - 26, 0, 10, size, 246, 248, 250, 0.92);
-  paintWeatheredRect(size / 2 - 4, 32, 8, 176, 244, 246, 249, 0.88);
-  paintWeatheredRect(size / 2 - 4, 288, 8, 176, 244, 246, 249, 0.88);
-  for (let y = 14; y < size; y += 64) {
-    paintWeatheredRect(size - 60, y, 5, 30, 248, 200, 32, 0.86);
-  }
+    paintWeatheredRect(20, 0, 10, size, 246, 248, 250, 0.92);
+    paintWeatheredRect(size - 26, 0, 10, size, 246, 248, 250, 0.92);
+    paintWeatheredRect(size / 2 - 4, 32, 8, 176, 244, 246, 249, 0.88);
+    paintWeatheredRect(size / 2 - 4, 288, 8, 176, 244, 246, 249, 0.88);
+    for (let y = 14; y < size; y += 64) {
+      paintWeatheredRect(size - 60, y, 5, 30, 248, 200, 32, 0.86);
+    }
+  };
+  paintSwissMarkings();
 
   const albedo = new THREE.CanvasTexture(canvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
@@ -349,16 +353,62 @@ function buildAsphaltPbr(
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.anisotropy = 8;
 
-  const normalMap = heightfieldToNormalTexture(height, size, 0.95);
+  // Upgrade asphalt albedo in-place with real CC0 Poly Haven photo-scanned European asphalt!
+  if (typeof Image !== 'undefined' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
+    const asphaltPhoto = new Image();
+    asphaltPhoto.crossOrigin = 'anonymous';
+    asphaltPhoto.onload = () => {
+      ctx.drawImage(asphaltPhoto, 0, 0, size, size);
+      // Lift slightly to sun-bleached Swiss highway tarmac & add subtle wheel-track darkening
+      ctx.fillStyle = 'rgba(175, 178, 182, 0.24)';
+      ctx.fillRect(0, 0, size, size);
+      const trackGradL = ctx.createLinearGradient(size * 0.14, 0, size * 0.40, 0);
+      trackGradL.addColorStop(0, 'rgba(0,0,0,0)');
+      trackGradL.addColorStop(0.5, 'rgba(18,20,24,0.16)');
+      trackGradL.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = trackGradL;
+      ctx.fillRect(size * 0.14, 0, size * 0.26, size);
+      const trackGradR = ctx.createLinearGradient(size * 0.58, 0, size * 0.84, 0);
+      trackGradR.addColorStop(0, 'rgba(0,0,0,0)');
+      trackGradR.addColorStop(0.5, 'rgba(18,20,24,0.16)');
+      trackGradR.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = trackGradR;
+      ctx.fillRect(size * 0.58, 0, size * 0.26, size);
+      paintSwissMarkings();
+      albedo.needsUpdate = true;
+    };
+    asphaltPhoto.src = SCANNED_PBR_URLS.asphaltDiff;
+  }
+
+  const useScannedMaps =
+    typeof document !== 'undefined' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http');
+  const normalMap: THREE.Texture = useScannedMaps
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.asphaltNor, {
+        size: 512,
+        srgb: false,
+        wrapS: THREE.ClampToEdgeWrapping,
+        wrapT: THREE.RepeatWrapping,
+        fallbackFill: '#8080ff',
+      })
+    : heightfieldToNormalTexture(height, size, 0.95);
   normalMap.wrapS = THREE.ClampToEdgeWrapping;
-  const roughnessMap = grayscaleToDataTexture(rough, size);
+
+  const roughnessMap: THREE.Texture = useScannedMaps
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.asphaltRough, {
+        size: 512,
+        srgb: false,
+        wrapS: THREE.ClampToEdgeWrapping,
+        wrapT: THREE.RepeatWrapping,
+        fallbackFill: '#cccccc',
+      })
+    : grayscaleToDataTexture(rough, size);
   roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
 
   disposables.push(albedo, normalMap, roughnessMap);
 
   const mat = new MeshStandardNodeMaterial({
     normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughness: 1.0,
     metalness: 0.04,
     polygonOffset: true,
@@ -634,19 +684,36 @@ function buildRetainingWallPbr(
   }
   ctx.putImageData(img, 0, 0);
 
-  const albedo = new THREE.CanvasTexture(canvas);
-  albedo.colorSpace = THREE.SRGBColorSpace;
-  albedo.wrapS = THREE.RepeatWrapping;
-  albedo.wrapT = THREE.RepeatWrapping;
-  albedo.anisotropy = 4;
+  const useScannedStone =
+    typeof document !== 'undefined' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http');
+  const albedo: THREE.Texture = useScannedStone
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.stoneWallDiff, {
+        size: 512,
+        srgb: true,
+        fallbackFill: '#7a7872',
+      })
+    : (() => {
+        const t = new THREE.CanvasTexture(canvas);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = THREE.RepeatWrapping;
+        t.wrapT = THREE.RepeatWrapping;
+        t.anisotropy = 4;
+        return t;
+      })();
 
-  const normalMap = heightfieldToNormalTexture(height, size, 1.45);
+  const normalMap: THREE.Texture = useScannedStone
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.stoneWallNor, {
+        size: 512,
+        srgb: false,
+        fallbackFill: '#8080ff',
+      })
+    : heightfieldToNormalTexture(height, size, 1.45);
   const heightMap = grayscaleToDataTexture(height, size);
   disposables.push(albedo, normalMap, heightMap);
 
   const mat = new MeshStandardNodeMaterial({
     normalMap,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(1.1, 1.1),
     roughness: 0.92,
     metalness: 0.0,
   });
@@ -896,29 +963,47 @@ function buildNetworkAsphaltMaterial(
   }
   ctx.putImageData(img, 0, 0);
 
-  if (isMajor) {
-    // Crisp Swiss white edge lines & dashed center line (no yellow cycling line -> visually distinct from active route!)
-    const leftEdge = Math.round(size * 0.145);
-    const rightEdge = Math.round(size * 0.855);
-    ctx.fillStyle = 'rgba(236, 240, 244, 0.85)';
-    ctx.fillRect(leftEdge, 0, 4, size);
-    ctx.fillRect(rightEdge - 4, 0, 4, size);
+  const paintNetLines = () => {
+    if (isMajor) {
+      // Crisp Swiss white edge lines & dashed center line (no yellow cycling line -> visually distinct from active route!)
+      const leftEdge = Math.round(size * 0.145);
+      const rightEdge = Math.round(size * 0.855);
+      ctx.fillStyle = 'rgba(236, 240, 244, 0.85)';
+      ctx.fillRect(leftEdge, 0, 4, size);
+      ctx.fillRect(rightEdge - 4, 0, 4, size);
 
-    ctx.fillStyle = 'rgba(234, 238, 242, 0.78)';
-    ctx.fillRect(size / 2 - 2, 18, 4, 88);
-    ctx.fillRect(size / 2 - 2, 146, 4, 88);
-  } else {
-    // Subtle dark granite curb edge line on village/residential side streets
-    ctx.fillStyle = 'rgba(98, 102, 106, 0.45)';
-    ctx.fillRect(Math.round(size * 0.12), 0, 3, size);
-    ctx.fillRect(Math.round(size * 0.88) - 3, 0, 3, size);
-  }
+      ctx.fillStyle = 'rgba(234, 238, 242, 0.78)';
+      ctx.fillRect(size / 2 - 2, 18, 4, 88);
+      ctx.fillRect(size / 2 - 2, 146, 4, 88);
+    } else {
+      // Subtle dark granite curb edge line on village/residential side streets
+      ctx.fillStyle = 'rgba(98, 102, 106, 0.45)';
+      ctx.fillRect(Math.round(size * 0.12), 0, 3, size);
+      ctx.fillRect(Math.round(size * 0.88) - 3, 0, 3, size);
+    }
+  };
+  paintNetLines();
 
   const albedo = new THREE.CanvasTexture(canvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
   albedo.wrapS = THREE.ClampToEdgeWrapping;
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.anisotropy = 8;
+
+  if (typeof Image !== 'undefined' && typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
+    const netPhoto = new Image();
+    netPhoto.crossOrigin = 'anonymous';
+    netPhoto.onload = () => {
+      const roadX = Math.round(size * 0.12);
+      const roadW = Math.round(size * 0.76);
+      ctx.drawImage(netPhoto, roadX, 0, roadW, size);
+      ctx.fillStyle = isMajor ? 'rgba(170, 174, 178, 0.22)' : 'rgba(182, 185, 188, 0.28)';
+      ctx.fillRect(roadX, 0, roadW, size);
+      paintNetLines();
+      albedo.needsUpdate = true;
+    };
+    netPhoto.src = SCANNED_PBR_URLS.asphaltDiff;
+  }
   disposables.push(albedo);
 
   const netRough = isMajor ? 0.82 : 0.88;

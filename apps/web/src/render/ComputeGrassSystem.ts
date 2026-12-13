@@ -372,11 +372,18 @@ export class ComputeGrassSystem {
 
     mat.positionNode = vec3(worldX, worldY, worldZ);
 
-    // Pass per-instance organic Alpine meadow/woodland color variation cleanly via varying
+    // Organic macro-patch meadow & dry sunlit embankment color blending (seamless ground transition!)
     const vTint = varying(instRT.w, 'vCgTint');
-    const colA = isFern ? vec3(0.74, 0.88, 0.72) : vec3(0.78, 0.86, 0.72);
-    const colB = isFern ? vec3(1.06, 1.08, 0.86) : vec3(1.12, 1.04, 0.84);
-    mat.colorNode = vertexColor().rgb.mul(mix(colA, colB, vTint));
+    const patchWave = sin(positionWorld.x.mul(0.075).add(sin(positionWorld.z.mul(0.065)).mul(1.4)))
+      .mul(0.5)
+      .add(0.5);
+    const dryVerge = smoothstep(0.62, 0.94, patchWave.mul(0.65).add(vTint.mul(0.35)));
+    const colA = isFern ? vec3(0.68, 0.86, 0.58) : vec3(0.84, 0.94, 0.64);
+    const colB = isFern ? vec3(0.98, 1.06, 0.72) : vec3(1.16, 1.12, 0.68);
+    const goldenStraw = vec3(1.24, 1.08, 0.62);
+    const baseGrassCol = mix(colA, colB, vTint);
+    const meadowCol = isFern ? baseGrassCol : mix(baseGrassCol, goldenStraw, dryVerge.mul(0.45));
+    mat.colorNode = vertexColor().rgb.mul(meadowCol);
 
     // Backlit sun subsurface translucency on grass tips
     const viewDir = normalize(positionWorld.sub(this.uCamPos).add(vec3(0.0, 0.0001, 0.0)));

@@ -29,12 +29,14 @@ import {
   sin,
   smoothstep,
   step,
+  texture,
   transformNormalToView,
   uniform,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
+import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
 
 export interface SwissBuildingsTslUniforms {
   uOriginElevationM: ReturnType<typeof uniform<number>>;
@@ -80,6 +82,18 @@ export function createSwissBuildings3DMaterial(
   const aBldgId = attribute('aBldgId', 'float');
   const aWallBounds = attribute('aWallBounds', 'vec4');
 
+  // Real CC0 Poly Haven photo-scanned terracotta roof tiles & Swiss white stucco micro-detail
+  const scannedRoofTex = createInPlaceScannedTexture(SCANNED_PBR_URLS.roofDiff, {
+    size: 512,
+    srgb: true,
+    fallbackFill: '#964a2d',
+  });
+  const scannedStuccoTex = createInPlaceScannedTexture(SCANNED_PBR_URLS.stuccoDiff, {
+    size: 512,
+    srgb: true,
+    fallbackFill: '#e8e6e1',
+  });
+
   // Evaluate the full architectural surface once in a single TSL Fn returning packed data:
   // Actually compute shared outputs cleanly via one structured TSL shader graph!
   const evalBuilding = Fn(() => {
@@ -112,27 +126,29 @@ export function createSwissBuildings3DMaterial(
     const tangentU = normalize(cross(refAxis, faceN).add(vec3(0.00001, 0.0, 0.0)));
 
     If(isRoof.greaterThan(0.5), () => {
-      // Swiss Roof Tiles with 3D scalloped pantile normal relief & subtle alpine moss
-      const roofUv = positionWorld.xz.mul(2.3);
-      const row = floor(roofUv.y);
+      // Real photo-scanned Swiss terracotta clay roof tiles + alpine slate variation
+      const roofUv = positionWorld.xz.mul(0.32);
+      const scannedRoof = texture(scannedRoofTex, roofUv).rgb;
+      const tileUv = positionWorld.xz.mul(2.3);
+      const row = floor(tileUv.y);
       const stagger = mod(row, 2.0).mul(0.5);
-      const tileF = fract(vec2(roofUv.x.add(stagger), roofUv.y));
-      const seam = smoothstep(0.0, 0.09, tileF.x).mul(smoothstep(0.0, 0.14, tileF.y));
-      const tileVar = bHash21Tsl(floor(vec2(roofUv.x.add(stagger), row))).sub(0.5).mul(0.14);
+      const tileF = fract(vec2(tileUv.x.add(stagger), tileUv.y));
+      const tileVar = bHash21Tsl(floor(vec2(tileUv.x.add(stagger), row))).sub(0.5).mul(0.10);
 
       const useSlate = absEle.greaterThan(1280.0).or(bSeed.greaterThan(0.66));
-      const terraCol = vec3(0.60, 0.29, 0.17).add(vec3(tileVar.mul(0.75), tileVar.mul(0.32), tileVar.mul(0.22)));
-      const slateCol = vec3(0.25, 0.27, 0.30).add(vec3(tileVar.mul(0.45)));
-      const flatCol = vec3(0.42, 0.43, 0.44).mul(float(0.90).add(bNoiseTsl(positionWorld.xz.mul(1.8)).mul(0.18)));
-      const pitchedBase = select(useSlate, slateCol, terraCol).mul(float(0.76).add(seam.mul(0.24)));
-      const roofMoss = smoothstep(0.58, 0.84, bNoiseTsl(positionWorld.xz.mul(0.45).add(bCell))).mul(
+      const terraCol = scannedRoof.mul(vec3(1.12, 0.98, 0.90)).add(vec3(tileVar.mul(0.5), tileVar.mul(0.22), tileVar.mul(0.14)));
+      const slateLum = dot(scannedRoof, vec3(0.30, 0.59, 0.11));
+      const slateCol = vec3(0.24, 0.26, 0.29).mul(float(0.62).add(slateLum.mul(0.85)));
+      const flatCol = vec3(0.45, 0.46, 0.47).mul(float(0.88).add(bNoiseTsl(positionWorld.xz.mul(1.8)).mul(0.20)));
+      const pitchedBase = select(useSlate, slateCol, terraCol);
+      const roofMoss = smoothstep(0.60, 0.86, bNoiseTsl(positionWorld.xz.mul(0.45).add(bCell))).mul(
         float(1.0).sub(isFlatRoof),
       );
-      const pitchedCol = mix(pitchedBase, vec3(0.24, 0.29, 0.18), roofMoss.mul(0.22));
+      const pitchedCol = mix(pitchedBase, vec3(0.24, 0.29, 0.18), roofMoss.mul(0.20));
       outCol.assign(mix(pitchedCol, flatCol, isFlatRoof));
 
       const tileLap = float(1.0).sub(smoothstep(0.0, 0.22, tileF.y)).mul(0.55).sub(0.15);
-      const tileCurve = cos(tileF.x.mul(6.28318)).mul(select(useSlate, float(0.10), float(0.34)));
+      const tileCurve = cos(tileF.x.mul(6.28318)).mul(select(useSlate, float(0.10), float(0.32)));
       outNormPerturb.assign(vec2(tileCurve, tileLap).mul(float(1.0).sub(isFlatRoof)));
     }).Else(() => {
       const uLeft = aWallBounds.x;
@@ -186,13 +202,15 @@ export function createSwissBuildings3DMaterial(
         const stuccoBump = vec2(plasterN0.sub(plasterNx), plasterN0.sub(plasterNy)).mul(1.6);
         outNormPerturb.assign(mix(woodBump, stuccoBump, groundPlaster));
       }).Else(() => {
-        // Modern Swiss Mittelland (crisp white, cool stone-grey, subtle warm taupe) vs classic warm village stucco
-        const tintWhite = vec3(0.94, 0.94, 0.92);
+        // Real photo-scanned Swiss stucco plaster micro-texture tinted for modern white/grey vs classic warm stucco
+        const stuccoSample = texture(scannedStuccoTex, vec2(wallU, wallV).mul(0.28)).rgb;
+        const stuccoDetail = mix(vec3(1.0, 1.0, 1.0), stuccoSample.div(vec3(0.78, 0.77, 0.75)), 0.55);
+        const tintWhite = vec3(0.95, 0.95, 0.93);
         const tintModernGrey = vec3(0.78, 0.79, 0.80);
         const tintWarm = vec3(0.89, 0.83, 0.72);
         const modernCol = mix(tintWhite, tintModernGrey, step(0.68, bSeed2).mul(0.85));
         const tradCol = mix(tintWhite, tintWarm, bSeed2.mul(0.62));
-        wallCol.assign(select(isModernSwiss, modernCol, tradCol).add(plasterGrain));
+        wallCol.assign(select(isModernSwiss, modernCol, tradCol).mul(stuccoDetail).add(plasterGrain.mul(0.45)));
         outNormPerturb.assign(vec2(plasterN0.sub(plasterNx), plasterN0.sub(plasterNy)).mul(1.8));
       });
 
