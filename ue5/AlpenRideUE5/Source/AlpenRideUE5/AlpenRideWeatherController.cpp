@@ -290,6 +290,7 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     else if (bIsSnowPreset) CloudCover = FMath::Max(CloudCover, 0.82f);
 
     Inst->SetVectorParameterValue(TEXT("WindCloudParams"), FLinearColor(WindSpd, WindDirRad, CloudCover, ElevDeg));
+    Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(RouteOriginElevationM), static_cast<float>(RiderElevationM), 0.0f, 0.0f));
 }
 
 void AAlpenRideWeatherController::Tick(float DeltaTime)

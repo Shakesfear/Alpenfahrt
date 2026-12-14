@@ -97,6 +97,8 @@ export interface BleSimulationCommand {
   cw: number;
   /** Active road surface for Tacx NEO Road Feel */
   surface: SurfaceType;
+  /** Optional rider speed (m/s) so Road Feel pauses smoothly when stationary */
+  speedMs?: number;
 }
 
 export interface BleStatusEvent {
@@ -461,12 +463,18 @@ export class BleDeviceManager {
       this.lastSentHeadwindMs = cmd.headwindMs;
       this.trainerStatus.lastSentGradePct = gradePct;
 
-      // Send Tacx NEO Road Feel surface vibration when surface changes
-      if (this.roadFeelEnabled && this.tacxFecWriteChar && cmd.surface !== this.lastSentSurface) {
-        const rfPacket = encodeTacxRoadFeel(cmd.surface, 75);
+      // Send Tacx NEO Road Feel surface vibration when surface changes (silenced smoothly when stopped!)
+      const effectiveSurface: SurfaceType =
+        cmd.speedMs !== undefined && cmd.speedMs < 0.5 ? 'asphalt' : cmd.surface;
+      if (this.roadFeelEnabled && this.tacxFecWriteChar && effectiveSurface !== this.lastSentSurface) {
+        const speedIntensity =
+          cmd.speedMs !== undefined
+            ? Math.round(Math.max(40, Math.min(90, 40 + cmd.speedMs * 4.5)))
+            : 75;
+        const rfPacket = encodeTacxRoadFeel(effectiveSurface, speedIntensity);
         await this.writeCharSafe(this.tacxFecWriteChar, rfPacket);
-        this.lastSentSurface = cmd.surface;
-        this.trainerStatus.activeRoadFeelSurface = cmd.surface;
+        this.lastSentSurface = effectiveSurface;
+        this.trainerStatus.activeRoadFeelSurface = effectiveSurface;
       }
     } catch {
       // Transient GATT write error; watchdog handles full disconnect

@@ -1,6 +1,7 @@
 #include "AlpenRideGameMode.h"
 #include "AlpenRideCameraPawn.h"
 #include "AlpenRideRoadBuilderActor.h"
+#include "AlpenRideLivingWorldActor.h"
 #include "AlpenRideWeatherController.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
@@ -190,6 +191,7 @@ void AAlpenRideGameMode::StartPlay()
             // CRITICAL: Cesium {y} is TMS south-up; swisstopo WMTS WebMercator is XYZ north-down -> MUST use {reverseY}!
             SwissImage->TemplateUrl = TEXT("https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{reverseY}.jpeg");
             SwissImage->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
+            SwissImage->MaterialLayerKey = TEXT("Overlay0");
             SwissImage->MinimumLevel = 0;
             SwissImage->MaximumLevel = 19; // Ultra-crisp 10cm SWISSIMAGE aerial fidelity on RTX 5090!
             SwissImage->SetMaximumScreenSpaceError(1.5);
@@ -200,8 +202,26 @@ void AAlpenRideGameMode::StartPlay()
             SwissImage->Activate(true);
         }
 
+        // Official swisstopo GIS Landcover PNG Mask Overlay (Overlay1: R=Forest, G=Road|Building, B=RockScree/Water!) (#4)
+        UCesiumUrlTemplateRasterOverlay* LandcoverMask = NewObject<UCesiumUrlTemplateRasterOverlay>(
+            SwissTerrain, TEXT("SwissLandcoverMaskOverlay"));
+        if (LandcoverMask)
+        {
+            LandcoverMask->TemplateUrl = TEXT("http://127.0.0.1:3001/api/landcover/{z}/{x}/{reverseY}.png");
+            LandcoverMask->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
+            LandcoverMask->MaterialLayerKey = TEXT("Overlay1");
+            LandcoverMask->MinimumLevel = 12;
+            LandcoverMask->MaximumLevel = 15;
+            LandcoverMask->SetMaximumScreenSpaceError(4.0);
+            LandcoverMask->TileWidth = 256;
+            LandcoverMask->TileHeight = 256;
+            LandcoverMask->bAutoActivate = false;
+            LandcoverMask->RegisterComponent();
+            LandcoverMask->Activate(true);
+        }
+
         SwissTerrain->RefreshTileset();
-        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned official swisstopo swissALTI3D terrain + 10cm SWISSIMAGE ({reverseY}) aerial overlay!"));
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned official swisstopo swissALTI3D terrain + 10cm SWISSIMAGE (Overlay0) + GIS Landcover PNG (Overlay1)!"));
     }
 
     // 9. Official swisstopo swissBUILDINGS3D with custom triplanar 2K Swiss Plaster/Window/Shutter + Terracotta Roof shader!
@@ -232,6 +252,9 @@ void AAlpenRideGameMode::StartPlay()
 
     // 10. Crisp Photo-Scanned PBR Swiss Road Corridor + Side Roads + Real Poly Haven 3D Botanical Forests & Grass
     World->SpawnActor<AAlpenRideRoadBuilderActor>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
+
+    // 10b. Living Swiss World: Spline-following AI Swiss Traffic (Sedans, Vans, Yellow PostBus) & 3D Pacing Cyclist (#7)
+    World->SpawnActor<AAlpenRideLivingWorldActor>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
 
     // 11. Live Swiss Weather & Sun Controller
     AAlpenRideWeatherController* WeatherCtrl = World->SpawnActor<AAlpenRideWeatherController>(

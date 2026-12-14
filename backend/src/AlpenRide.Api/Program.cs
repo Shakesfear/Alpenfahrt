@@ -262,6 +262,21 @@ app.MapGet("/api/routes/{id}", async (
     bool needsRoadClass = route.Stations.Any(s => string.IsNullOrEmpty(s.RoadClass));
     bool needsOsmClass = route.OsmRoadClassified != true;
     bool needsDtm2 = route.Dtm2Verified != true;
+    bool hasGradeSpike = false;
+    for (int i = 1; i < route.Stations.Count; i++)
+    {
+        double dd = route.Stations[i].DistanceM - route.Stations[i - 1].DistanceM;
+        if (dd >= 1.0 && Math.Abs(route.Stations[i].ElevationM - route.Stations[i - 1].ElevationM) / dd > 0.25)
+        {
+            hasGradeSpike = true;
+            break;
+        }
+    }
+    if (hasGradeSpike && GpxAndRouteBuilder.SanitizeRouteElevations(route))
+    {
+        database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
+        terrainSvc.InvalidateRoute(route.Id);
+    }
     if (route.IsSwiss && (needsRoadSnap || needsRoadClass || needsDtm2 || (needsOsmClass && hydratedRoutes.TryAdd(route.Id, 1))))
     {
         if (needsRoadSnap)
@@ -500,6 +515,74 @@ app.MapGet("/api/routes/{id}/ue5-forest", async (
     var payload = await vectorSvc.GetUe5ForestChunkAsync(id, distM ?? 0.0, ct);
     if (payload == null) return Results.NotFound();
     return Results.Json(payload, AlpenJson.Options);
+});
+
+// Zero-hitch ARF1 binary forest chunk (16B header + 32B/tree with pre-computed DTM2 heights!)
+app.MapGet("/api/routes/{id}/ue5-forest-bin", async (
+    string id,
+    double? distM,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var bytes = await vectorSvc.GetUe5ForestChunkBinaryAsync(id, distM ?? 0.0, ct);
+    if (bytes == null) return Results.NotFound();
+    return Results.File(bytes, "application/octet-stream");
+});
+
+// Official swisstopo MVT GIS landcover RGB PNG overlay for UE 5.9 Cesium M_SwissTerrainDetail (Overlay1)
+app.MapGet("/api/landcover/{z:int}/{x:int}/{y:int}.png", async (
+    HttpContext ctx,
+    int z,
+    int x,
+    int y,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var png = await vectorSvc.GetLandcoverMaskPngAsync(z, x, y, ct);
+    ctx.Response.Headers.CacheControl = "public, max-age=86400";
+    return Results.File(png, "image/png");
+});
+
+// Automated route-integrity validation endpoint (DTM2 verification, OSM classes, grade sanity, duplicate check)
+app.MapGet("/api/routes/{id}/validate", (string id, AppDatabase database) =>
+{
+    var route = database.GetRoute(id);
+    if (route == null) return Results.NotFound(new { error = "Route not found" });
+    var st = route.Stations;
+    int duplicateConsecutive = 0;
+    int invalidWidths = 0;
+    int missingClasses = 0;
+    double maxGrade = 0.0;
+    double maxStepM = 0.0;
+    for (int i = 0; i < st.Count; i++)
+    {
+        if (st[i].RoadWidthM < 1.5 || st[i].RoadWidthM > 18.0) invalidWidths++;
+        if (string.IsNullOrEmpty(st[i].RoadClass)) missingClasses++;
+        if (i > 0)
+        {
+            double dd = st[i].DistanceM - st[i - 1].DistanceM;
+            double dz = Math.Abs(st[i].ElevationM - st[i - 1].ElevationM);
+            if (dd < 0.05) duplicateConsecutive++;
+            if (dz > maxStepM) maxStepM = dz;
+            if (dd >= 1.0) maxGrade = Math.Max(maxGrade, dz / dd);
+        }
+    }
+    bool passed = st.Count >= 2 && duplicateConsecutive == 0 && invalidWidths == 0 && (!route.IsSwiss || route.Dtm2Verified == true) && maxGrade <= 0.30;
+    return Results.Json(new
+    {
+        routeId = route.Id,
+        name = route.Name,
+        stationCount = st.Count,
+        isSwiss = route.IsSwiss,
+        dtm2Verified = route.Dtm2Verified ?? false,
+        osmRoadClassified = route.OsmRoadClassified ?? false,
+        duplicateConsecutive,
+        invalidWidths,
+        missingClasses,
+        maxStepM = Math.Round(maxStepM, 2),
+        maxGradePct = Math.Round(maxGrade * 100.0, 1),
+        passed,
+    }, AlpenJson.Options);
 });
 
 // Phase B4 Ride Recording & Official Garmin .FIT / .GPX Export Endpoints

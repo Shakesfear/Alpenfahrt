@@ -272,8 +272,8 @@ public static class GpxAndRouteBuilder
     public static int DeduplicateSharedRoadStations(
         List<RouteStation> stations,
         double minArcSepM = 100.0,
-        double maxLatDistM = 18.0,
-        double maxEleDiffM = 8.0,
+        double maxLatDistM = 16.0,
+        double maxEleDiffM = 2.5,
         double minAlign = 0.65,
         int blendN = 4)
     {
@@ -529,9 +529,39 @@ public static class GpxAndRouteBuilder
             idx++;
         }
 
-        // Pass 2: Iterative grade-rate relaxation to eliminate any remaining ±20–30% cliff-edge DTM spikes
+        // Pass 1b: Linearly interpolate any already-tagged bridge or tunnel span between its approach & exit abutments
+        // so bare-earth DTM2 never dips into river gorges under bridges or climbs mountain ridges over alpine tunnels!
+        for (int s = 1; s < n - 1; s++)
+        {
+            var stName = stations[s].Structure;
+            if (stName != "bridge" && stName != "tunnel") continue;
+            int spanStart = s - 1;
+            int spanEnd = s;
+            while (spanEnd < n - 1 && stations[spanEnd].Structure == stName) spanEnd++;
+            double d0 = stations[spanStart].DistanceM;
+            double d1 = stations[spanEnd].DistanceM;
+            double spanLen = d1 - d0;
+            if (spanLen >= 8.0 && spanLen <= 1800.0)
+            {
+                double e0 = eles[spanStart];
+                double e1 = eles[spanEnd];
+                for (int k = spanStart + 1; k < spanEnd; k++)
+                {
+                    double t = (stations[k].DistanceM - d0) / spanLen;
+                    double target = e0 + (e1 - e0) * t;
+                    if (Math.Abs(target - eles[k]) > 0.15)
+                    {
+                        eles[k] = target;
+                        changed = true;
+                    }
+                }
+            }
+            s = spanEnd;
+        }
+
+        // Pass 2: Iterative grade-rate relaxation + bidirectional exact clamp to eliminate ANY remaining >maxRoadGrade DTM cliff spikes!
         var touched = new bool[n];
-        for (int iter = 0; iter < 48; iter++)
+        for (int iter = 0; iter < 64; iter++)
         {
             bool anyClamped = false;
             for (int i = 0; i < n - 1; i++)
@@ -553,8 +583,36 @@ public static class GpxAndRouteBuilder
             }
             if (!anyClamped) break;
         }
+        // Final guaranteed forward+backward clamp sweep at maxRoadGrade * 1.15 so NO outlier ever survives
+        double hardMaxGrade = maxRoadGrade * 1.15;
+        for (int i = 1; i < n; i++)
+        {
+            double dd = stations[i].DistanceM - stations[i - 1].DistanceM;
+            if (dd < 0.5) continue;
+            double maxDiff = hardMaxGrade * dd;
+            double clamped = Math.Clamp(eles[i], eles[i - 1] - maxDiff, eles[i - 1] + maxDiff);
+            if (Math.Abs(clamped - eles[i]) > 1e-4)
+            {
+                eles[i] = clamped;
+                touched[i] = true;
+                changed = true;
+            }
+        }
+        for (int i = n - 2; i >= 0; i--)
+        {
+            double dd = stations[i + 1].DistanceM - stations[i].DistanceM;
+            if (dd < 0.5) continue;
+            double maxDiff = hardMaxGrade * dd;
+            double clamped = Math.Clamp(eles[i], eles[i + 1] - maxDiff, eles[i + 1] + maxDiff);
+            if (Math.Abs(clamped - eles[i]) > 1e-4)
+            {
+                eles[i] = clamped;
+                touched[i] = true;
+                changed = true;
+            }
+        }
 
-        // Light binomial smoothing around repaired segments so vertical transitions are silky smooth
+        // Distance-weighted smoothing around repaired segments so unevenly-spaced stations NEVER get a steep sub-segment spike!
         if (changed)
         {
             for (int pass = 0; pass < 2; pass++)
@@ -565,10 +623,21 @@ public static class GpxAndRouteBuilder
                     if (touched[i] || stations[i].Structure == "bridge" ||
                         touched[Math.Max(0, i - 1)] || touched[Math.Min(n - 1, i + 1)])
                     {
-                        next[i] = 0.25 * eles[i - 1] + 0.5 * eles[i] + 0.25 * eles[i + 1];
+                        double dPrev = Math.Max(0.5, stations[i].DistanceM - stations[i - 1].DistanceM);
+                        double dNext = Math.Max(0.5, stations[i + 1].DistanceM - stations[i].DistanceM);
+                        double interp = (eles[i - 1] * dNext + eles[i + 1] * dPrev) / (dPrev + dNext);
+                        next[i] = 0.5 * eles[i] + 0.5 * interp;
                     }
                 }
                 eles = next;
+            }
+            // Final exact grade guard after smoothing so no short sub-segment ever exceeds hardMaxGrade
+            for (int i = 1; i < n; i++)
+            {
+                double dd = stations[i].DistanceM - stations[i - 1].DistanceM;
+                if (dd < 0.5) continue;
+                double maxDiff = hardMaxGrade * dd;
+                eles[i] = Math.Clamp(eles[i], eles[i - 1] - maxDiff, eles[i - 1] + maxDiff);
             }
 
             double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;

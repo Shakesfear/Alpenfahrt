@@ -19,6 +19,7 @@ import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
 import {
   Ue5BridgeClient,
+  type Ue5ResolutionPreset,
   type Ue5StreamStats,
 } from './stream/Ue5BridgeClient.js';
 import {
@@ -130,6 +131,18 @@ export const App: React.FC = () => {
   const [showRiderModal, setShowRiderModal] = useState(false);
   const [finishedSummary, setFinishedSummary] = useState<FinishedRideSummary | null>(null);
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [ue5ResPreset, setUe5ResPreset] = useState<Ue5ResolutionPreset>(() => {
+    try {
+      const saved = localStorage.getItem('alpenride_ue5_res_preset');
+      if (saved === 'auto' || saved === '5120x1440' || saved === '2560x1440' || saved === '1920x1080') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'auto';
+  });
+  const ue5ResPresetRef = useRef<Ue5ResolutionPreset>(ue5ResPreset);
   const [ue5MediaStream, setUe5MediaStream] = useState<MediaStream | null>(null);
   const [ue5Stats, setUe5Stats] = useState<Ue5StreamStats>({
     bridgeConnected: false,
@@ -138,6 +151,7 @@ export const App: React.FC = () => {
     webrtcState: 'idle',
     videoWidth: 0,
     videoHeight: 0,
+    codecName: null,
     fps: 0,
     bitrateMbps: 0,
     rttMs: 0,
@@ -421,9 +435,14 @@ export const App: React.FC = () => {
     client.sendWeather(st.weather);
     client.sendRiderProfile(st.riderProfile);
 
-    // Sync UE5 Pixel Streaming 2 resolution & aspect ratio dynamically to match the active display (e.g. 5120x1440 32:9 or 16:9 laptop)
+    // Sync UE5 Pixel Streaming 2 resolution & aspect ratio dynamically to match the active display or preset
     const syncViewport = () => {
-      client.sendViewportSize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+      client.sendViewportSize(
+        window.innerWidth,
+        window.innerHeight,
+        window.devicePixelRatio || 1,
+        ue5ResPresetRef.current,
+      );
     };
     syncViewport();
     let resizeTimer: number | null = null;
@@ -436,7 +455,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('resize', onResize);
 
-    sceneRef.current?.setPoseListener((pose, nowMs) => {
+    sceneRef.current?.setPoseListener((pose, nowMs, force) => {
       const cur = useRideStore.getState();
       client.sendRiderPose(
         {
@@ -446,6 +465,7 @@ export const App: React.FC = () => {
           showCockpit: cur.showCockpit,
         },
         nowMs,
+        force,
       );
     });
 
@@ -459,6 +479,23 @@ export const App: React.FC = () => {
       }
     };
   }, [renderEngine]);
+
+  useEffect(() => {
+    ue5ResPresetRef.current = ue5ResPreset;
+    try {
+      localStorage.setItem('alpenride_ue5_res_preset', ue5ResPreset);
+    } catch {
+      // ignore
+    }
+    if (renderEngine === 'ue5') {
+      ue5ClientRef.current?.sendViewportSize(
+        window.innerWidth,
+        window.innerHeight,
+        window.devicePixelRatio || 1,
+        ue5ResPreset,
+      );
+    }
+  }, [renderEngine, ue5ResPreset]);
 
   useEffect(() => {
     if (renderEngine === 'ue5' && activeRoute) {
@@ -853,7 +890,7 @@ export const App: React.FC = () => {
           >
             {renderEngine === 'ue5'
               ? ue5Stats.webrtcState === 'connected'
-                ? `UE5 RTX · ${ue5Stats.videoWidth > 0 ? `${ue5Stats.videoWidth}×${ue5Stats.videoHeight} · ` : ''}${ue5Stats.fps} FPS · ${ue5Stats.bitrateMbps.toFixed(1)} Mbps · ${ue5Stats.rttMs} ms`
+                ? `UE5 RTX · ${ue5Stats.videoWidth > 0 ? `${ue5Stats.videoWidth}×${ue5Stats.videoHeight}` : ''}${ue5Stats.codecName ? ` ${ue5Stats.codecName}` : ''}${ue5Stats.videoWidth > 0 || ue5Stats.codecName ? ' · ' : ''}${ue5Stats.fps} FPS · ${ue5Stats.bitrateMbps.toFixed(1)} Mbps · ${ue5Stats.rttMs} ms`
                 : `UE5 RTX · ${ue5Stats.ue5StreamerConnected ? ue5Stats.webrtcState : 'waiting'}`
               : `${rendererBackend} · ${fps} FPS · ${drawCalls} DC · T:${terrain.nearLoaded + terrain.farLoaded} · ${
                   buildings.source === 'swiss3d' ? `B3D:${buildings.count}` : `B:${buildings.count}`
@@ -980,7 +1017,7 @@ export const App: React.FC = () => {
           <div className="surface-strip">
             <span className={`chip chip-${telemetry.surface}`}>
               Surface: {telemetry.surface.toUpperCase()}
-              {telemetry.surface === 'cobblestone' && trainerConnected && bleStatus.trainer.roadFeelEnabled
+              {telemetry.surface !== 'asphalt' && trainerConnected && bleStatus.trainer.roadFeelEnabled
                 ? ' · NEO Road Feel Active'
                 : ''}
             </span>
@@ -1407,6 +1444,32 @@ export const App: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            {renderEngine === 'ue5' && (
+              <>
+                <div className="section-title">UE5 Stream Resolution (AV1 / H.264)</div>
+                <div className="segmented segmented-4">
+                  {(
+                    [
+                      { key: 'auto', label: 'Auto' },
+                      { key: '5120x1440', label: '32:9' },
+                      { key: '2560x1440', label: '1440p' },
+                      { key: '1920x1080', label: '1080p' },
+                    ] as Array<{ key: Ue5ResolutionPreset; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={ue5ResPreset === opt.key ? 'seg-btn active' : 'seg-btn'}
+                      onClick={() => setUe5ResPreset(opt.key)}
+                      title={`Stream UE5 at ${opt.key === 'auto' ? 'Auto display match' : opt.key}`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
 
             <div className="section-title">Graphics Quality (AgX · GTAO · Bloom)</div>
             <div className="segmented segmented-4">

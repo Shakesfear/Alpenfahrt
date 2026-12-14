@@ -127,7 +127,7 @@ export class SceneManager {
   private brakeInput = 0;
   private paused = false;
   private renderSuspended = false;
-  private poseListener: ((pose: PoseStreamFrame, nowMs: number) => void) | null = null;
+  private poseListener: ((pose: PoseStreamFrame, nowMs: number, force?: boolean) => void) | null = null;
   private virtualGearLabel = '50×17';
   private ergActive = false;
   private wasInsideTunnel = false;
@@ -325,7 +325,7 @@ export class SceneManager {
     this.renderer.domElement.style.visibility = suspended ? 'hidden' : 'visible';
   }
 
-  public setPoseListener(listener: ((pose: PoseStreamFrame, nowMs: number) => void) | null): void {
+  public setPoseListener(listener: ((pose: PoseStreamFrame, nowMs: number, force?: boolean) => void) | null): void {
     this.poseListener = listener;
   }
 
@@ -383,8 +383,64 @@ export class SceneManager {
   public jumpToDistance(distanceM: number): void {
     if (!this.route) return;
     const clamped = Math.max(0, Math.min(Math.max(0, this.route.totalDistanceM - 2), distanceM));
-    this.physics.reset(clamped, Math.max(3, this.physics.getSpeedMs()));
+    this.physics.reset(clamped, this.paused ? 0 : Math.max(3, this.physics.getSpeedMs()));
     this.cameraRig.resetSmoothing();
+
+    // Immediately push updated pose to UE5 & HUD even while paused so profile-bar clicks teleport instantly! (#9)
+    const nowMs = performance.now();
+    const st = sampleRouteAtDistance(this.route, clamped, this.stationScratch);
+    const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
+    const liveGrade = Number.isFinite(st.grade) ? st.grade : tel.grade;
+    if (this.poseListener) {
+      this.poseListener(
+        {
+          lat: st.lat,
+          lon: st.lon,
+          elevationM: st.elevationM,
+          distanceM: clamped,
+          headingRad: st.headingRad,
+          grade: liveGrade,
+          speedMs: this.paused ? 0 : tel.speedMs,
+          powerW: tel.powerW,
+          cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
+          heartRateBpm: tel.heartRateBpm,
+          leanAngleRad: 0,
+          posture: tel.posture,
+          surface: st.surface,
+          structure: st.structure,
+        },
+        nowMs,
+        true,
+      );
+    }
+    this.lastHudEmitMs = nowMs;
+    this.onSnapshot({
+      telemetry: {
+        ...tel,
+        distanceM: clamped,
+        elevationM: st.elevationM,
+        headingRad: st.headingRad,
+        grade: liveGrade,
+        surface: st.surface,
+        structure: st.structure,
+      },
+      fps: Math.round(this.fpsSmoothed),
+      drawCalls: 0,
+      rendererBackend: this.rendererBackend,
+      terrain: this.terrain.getStatus(),
+      buildings: { count: 0, source: 'none' },
+      gpu: {
+        frameTimeMs: 16.6,
+        triangles: 0,
+        geometries: 0,
+        textures: 0,
+        computeCalls: 0,
+        computeGrassActive: false,
+        grassInstances: 0,
+        forestTrees: 0,
+        buildingMeshes: 0,
+      },
+    });
   }
 
   public resize(width: number, height: number): void {
@@ -478,6 +534,7 @@ export class SceneManager {
           crr: simTarget.crr,
           cw: simTarget.cw,
           surface: simTarget.surface,
+          speedMs: this.physics.getSpeedMs(),
         });
       }
 
@@ -487,6 +544,7 @@ export class SceneManager {
       if (this.renderSuspended) {
         // UE5 RTX 5090 Stream mode: run 60 Hz physics + BLE + audio + 60 Hz UE5 pose stream with 0% local GPU rendering!
         const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
+        const liveGrade = this.paused && Number.isFinite(st.grade) ? st.grade : tel.grade;
         if (this.poseListener) {
           this.poseListener(
             {
@@ -495,12 +553,12 @@ export class SceneManager {
               elevationM: st.elevationM,
               distanceM: tel.distanceM,
               headingRad: st.headingRad,
-              grade: tel.grade,
-              speedMs: tel.speedMs,
+              grade: liveGrade,
+              speedMs: this.paused ? 0 : tel.speedMs,
               powerW: tel.powerW,
-              cadenceRpm: tel.cadenceRpm,
+              cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
               heartRateBpm: tel.heartRateBpm,
-              leanAngleRad: tel.leanAngleRad,
+              leanAngleRad: this.paused ? 0 : tel.leanAngleRad,
               posture: tel.posture,
               surface: st.surface,
               structure: st.structure,
@@ -511,13 +569,19 @@ export class SceneManager {
         const isCovered = st.structure === 'tunnel' || st.structure === 'gallery';
         const rainOutside =
           isCovered || st.elevationM >= this.weather.freezingLevelM ? 0 : this.weather.precipitationMmH;
+        const sunAngle = ((this.weather.timeOfDayHours - 6) / 14) * Math.PI;
+        const sunElevDeg =
+          this.weather.timeOfDayHours < 5.75 || this.weather.timeOfDayHours > 20.25
+            ? -14
+            : Math.sin(sunAngle) * 58;
+        const ue5Daylight = Math.max(0, Math.min(1, (sunElevDeg + 6) / 18));
         this.audio.update({
           speedMs: this.paused ? 0 : tel.speedMs,
           headwindMs: tel.headwindMs,
           cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
           elevationM: st.elevationM,
           nearestWaterDistM: Infinity,
-          daylight: this.sky.cloudShadowUniforms.uCloudDaylight.value,
+          daylight: ue5Daylight,
           surface: st.surface,
           structure: st.structure,
           wetness: isCovered ? 0 : this.weather.wetness,
@@ -526,7 +590,18 @@ export class SceneManager {
         if (nowMs - this.lastHudEmitMs > 80) {
           this.lastHudEmitMs = nowMs;
           this.onSnapshot({
-            telemetry: { ...tel },
+            telemetry: this.paused
+              ? {
+                  ...tel,
+                  speedMs: 0,
+                  cadenceRpm: 0,
+                  elevationM: st.elevationM,
+                  headingRad: st.headingRad,
+                  grade: liveGrade,
+                  surface: st.surface,
+                  structure: st.structure,
+                }
+              : { ...tel },
             fps: Math.round(this.fpsSmoothed),
             drawCalls: 0,
             rendererBackend: this.rendererBackend,

@@ -191,4 +191,12 @@ public static class SwissCoordinates
         var ty = (1.0 - Math.Log(Math.Tan(latRad) + 1.0 / Math.Cos(latRad)) / Math.PI) / 2.0 * n;
         return (tx, ty);
     }
+
+    public static (double LonDeg, double LatDeg) MercatorTileFracToLonLat(double tx, double ty, int z)
+    {
+        var n = (double)(1 << z);
+        var lon = tx / n * 360.0 - 180.0;
+        var latRad = Math.Atan(Math.Sinh(Math.PI * (1.0 - 2.0 * ty / n)));
+        return (lon, latRad * Rad2Deg);
+    }
 }

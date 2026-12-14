@@ -16,6 +16,7 @@ param(
   [string]$Codec = 'AV1',
   [switch]$RebuildWeb,
   [switch]$RebuildUe5,
+  [switch]$UseEditor,
   [switch]$ShowWindow
 )
 
@@ -53,6 +54,9 @@ $BuildBat = Join-Path $Ue5Root 'Engine\Build\BatchFiles\Build.bat'
 $UProject = Join-Path $RepoRoot 'ue5\AlpenRideUE5\AlpenRideUE5.uproject'
 $Ue5EditorDll = Join-Path $RepoRoot 'ue5\AlpenRideUE5\Binaries\Win64\UnrealEditor-AlpenRideUE5.dll'
 $Ue5EditorCmd = Join-Path $Ue5Root 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+$PackagedExe = Join-Path $RepoRoot 'ue5\AlpenRideUE5\Binaries\Packaged\Windows\AlpenRideUE5\Binaries\Win64\AlpenRideUE5.exe'
+$Ue5LogFile = Join-Path $RepoRoot 'ue5\AlpenRideUE5\Saved\Logs\AlpenRideUE5.log'
+$UsePackaged = (-not $UseEditor) -and (-not $RebuildUe5) -and (Test-Path $PackagedExe)
 
 # 2. Ensure production web app & C# API Release build are ready
 $DistIndex = Join-Path $RepoRoot 'apps\web\dist\index.html'
@@ -69,7 +73,7 @@ if ($RebuildWeb -or -not (Test-Path $ApiDll)) {
 }
 
 # 3. Compile AlpenRideUE5Editor C++ module on first run (or when -RebuildUe5 is passed)
-if ($RebuildUe5 -or -not (Test-Path $Ue5EditorDll)) {
+if (-not $UsePackaged -and ($RebuildUe5 -or -not (Test-Path $Ue5EditorDll))) {
   Write-Host "[AlpenRide UE5] Compiling AlpenRideUE5Editor module with $Ue5Root..." -ForegroundColor Cyan
   & $BuildBat AlpenRideUE5Editor Win64 Development "-Project=$UProject" -WaitMutex
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -107,32 +111,51 @@ $MinBitrate = if ($TotalPixels -gt 4000000) { 24000000 } else { 12000000 }
 $MaxBitrate = if ($TotalPixels -gt 4000000) { 80000000 } else { 42000000 }
 
 Write-Host ''
-Write-Host "[AlpenRide UE5] Launching RTX 5090 Pixel Streaming 2 ($ResX x $ResY, $Codec, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
+$LaunchLabel = if ($UsePackaged) { 'Standalone AlpenRideUE5.exe' } else { 'UnrealEditor-Cmd.exe -game' }
+Write-Host "[AlpenRide UE5] Launching $LaunchLabel — RTX 5090 Pixel Streaming 2 ($ResX x $ResY, $Codec + AV1/H264 auto-negotiate, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
 Write-Host '  On your workstation or trainer laptop, open https://192.168.1.103:3443/ and click "UE5 RTX 5090 Stream".' -ForegroundColor Cyan
 Write-Host ''
 
-$ueArgs = @(
-  $UProject,
-  '/Engine/Maps/Entry',
-  '-game',
+$ueArgs = @()
+if (-not $UsePackaged) {
+  $ueArgs += @(
+    $UProject,
+    '/Engine/Maps/Entry',
+    '-game'
+  )
+}
+$ueArgs += @(
   "-ResX=$ResX",
   "-ResY=$ResY",
   '-ForceRes',
   '-PixelStreamingConnectionURL=ws://127.0.0.1:3001/ws/ps/streamer',
   "-PixelStreamingEncoderCodec=$Codec",
+  '-PixelStreamingWebRTCNegotiateCodecs=true',
+  '-PixelStreamingWebRTCCodecPreferences=AV1,H264,VP9,VP8',
   "-PixelStreamingWebRTCMinBitrate=$MinBitrate",
   "-PixelStreamingWebRTCMaxBitrate=$MaxBitrate",
   '-AllowPixelStreamingCommands',
-  '-stdout',
-  '-FullStdOutLogOutput'
+  "-AbsLog=$Ue5LogFile"
 )
+if (-not $UsePackaged) {
+  $ueArgs += @('-stdout', '-FullStdOutLogOutput')
+}
 if (-not $ShowWindow) {
   $ueArgs += '-RenderOffScreen'
 }
 
+$ueProc = $null
 try {
-  & $Ue5EditorCmd @ueArgs
+  if ($UsePackaged) {
+    $ueProc = Start-Process -FilePath $PackagedExe -ArgumentList $ueArgs -PassThru
+    $ueProc.WaitForExit()
+  } else {
+    & $Ue5EditorCmd @ueArgs
+  }
 } finally {
+  if ($ueProc -and -not $ueProc.HasExited) {
+    Stop-Process -Id $ueProc.Id -Force -ErrorAction SilentlyContinue
+  }
   if ($apiProc -and -not $apiProc.HasExited) {
     Stop-Process -Id $apiProc.Id -Force -ErrorAction SilentlyContinue
   }

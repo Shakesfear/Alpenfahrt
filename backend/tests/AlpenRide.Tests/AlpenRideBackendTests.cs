@@ -596,4 +596,57 @@ public sealed class AlpenRideBackendTests
         Assert.Equal(2.9, route.Stations[35].RoadWidthM);
         Assert.Equal("gravel", route.Stations[35].Surface);
     }
+
+    [Fact]
+    public void ForestChunkBinary_PacksAndDecodesExactArf1Layout()
+    {
+        var payload = new AlpenRide.Api.Services.SwissVectorService.Ue5ForestChunkPayload(
+            "test-route",
+            12345.5,
+            [
+                new(47.501117, 8.428871, 504.3, 2, 1.45, 215.5, 5),
+                new(46.556400, 8.566500, 2091.2, 0, 2.80, 42.0, 1),
+            ]);
+
+        byte[] bin = AlpenRide.Api.Services.SwissVectorService.PackForestChunkBinary(payload);
+        Assert.Equal(16 + 2 * 32, bin.Length);
+        Assert.Equal(AlpenRide.Api.Services.SwissVectorService.MagicArf1, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bin.AsSpan(0, 4)));
+        Assert.Equal(2u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bin.AsSpan(4, 4)));
+        Assert.Equal(12345.5, System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(bin.AsSpan(8, 8)));
+        Assert.Equal(47.501117, System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(bin.AsSpan(16, 8)), 6);
+        Assert.Equal(8.428871, System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(bin.AsSpan(24, 8)), 6);
+        Assert.Equal(504.3f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(bin.AsSpan(32, 4)), 2);
+        Assert.Equal((ushort)2, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(44, 2)));
+        Assert.Equal((ushort)5, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(bin.AsSpan(46, 2)));
+    }
+
+    [Fact]
+    public void TileDemGrid_BilinearSampleAndMercatorRoundTripAreExact()
+    {
+        var (tx, ty) = SwissCoordinates.LonLatToMercatorTileFrac(8.428871, 47.501117, 14);
+        var (lon, lat) = SwissCoordinates.MercatorTileFracToLonLat(tx, ty, 14);
+        Assert.InRange(Math.Abs(lon - 8.428871), 0.0, 1e-6);
+        Assert.InRange(Math.Abs(lat - 47.501117), 0.0, 1e-6);
+
+        int n = AlpenRide.Api.Services.SwissVectorService.DemGridN;
+        var grid = new float[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                grid[y * n + x] = 400.0f + x * 10.0f + y * 20.0f;
+
+        double mid = AlpenRide.Api.Services.SwissVectorService.BilinearSampleDemGrid(grid, 0.5, 0.5);
+        Assert.InRange(mid, 639.9, 640.1);
+    }
+
+    [Fact]
+    public void LandcoverPngEncoder_WritesValidRgbPngHeaderAndFooter()
+    {
+        var rgb = new byte[16 * 16 * 3];
+        rgb[0] = 255; // forest
+        byte[] png = AlpenRide.Api.Services.SwissVectorService.EncodeRgbPng(16, 16, rgb);
+        Assert.True(png.Length > 40);
+        Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png[0..8]);
+        Assert.Equal("IHDR", System.Text.Encoding.ASCII.GetString(png, 12, 4));
+        Assert.Equal("IEND", System.Text.Encoding.ASCII.GetString(png, png.Length - 8, 4));
+    }
 }

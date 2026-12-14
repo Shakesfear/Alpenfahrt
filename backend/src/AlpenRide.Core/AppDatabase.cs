@@ -83,6 +83,12 @@ public sealed class AppDatabase : IDisposable
               updated_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS tile_dem_cache (
+              tile_key TEXT PRIMARY KEY,
+              data BLOB NOT NULL,
+              updated_at INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS rides (
               id TEXT PRIMARY KEY,
               route_id TEXT NOT NULL,
@@ -467,6 +473,34 @@ public sealed class AppDatabase : IDisposable
             cmd.CommandText = "DELETE FROM routes WHERE id = $id AND is_bundled = 0";
             cmd.Parameters.AddWithValue("$id", id);
             return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public byte[]? GetTileDem(string key)
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT data FROM tile_dem_cache WHERE tile_key = $k";
+            cmd.Parameters.AddWithValue("$k", key);
+            return cmd.ExecuteScalar() as byte[];
+        }
+    }
+
+    public void PutTileDem(string key, byte[] data)
+    {
+        lock (_sync)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO tile_dem_cache (tile_key, data, updated_at)
+                VALUES ($k, $d, $t)
+                ON CONFLICT(tile_key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+                """;
+            cmd.Parameters.AddWithValue("$k", key);
+            cmd.Parameters.AddWithValue("$d", data);
+            cmd.Parameters.AddWithValue("$t", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            cmd.ExecuteNonQuery();
         }
     }
 

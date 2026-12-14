@@ -22,6 +22,8 @@ export interface Ue5RiderPoseMessage {
   structure: string;
 }
 
+export type Ue5ResolutionPreset = 'auto' | '5120x1440' | '2560x1440' | '1920x1080';
+
 export interface Ue5StreamStats {
   bridgeConnected: boolean;
   ue5SimConnected: boolean;
@@ -29,6 +31,7 @@ export interface Ue5StreamStats {
   webrtcState: 'idle' | 'signaling' | 'connecting' | 'connected' | 'disconnected';
   videoWidth: number;
   videoHeight: number;
+  codecName: string | null;
   fps: number;
   bitrateMbps: number;
   rttMs: number;
@@ -97,6 +100,7 @@ export class Ue5BridgeClient {
     webrtcState: 'idle',
     videoWidth: 0,
     videoHeight: 0,
+    codecName: null,
     fps: 0,
     bitrateMbps: 0,
     rttMs: 0,
@@ -186,24 +190,42 @@ export class Ue5BridgeClient {
     this.sendSimRaw(this.lastProfileMsg);
   }
 
-  public sendViewportSize(cssWidth: number, cssHeight: number, dpr = 1): void {
-    if (cssWidth < 320 || cssHeight < 240) return;
-    const effDpr = Math.min(Math.max(dpr || 1, 1), 2);
-    const rawW = cssWidth * effDpr;
-    const rawH = cssHeight * effDpr;
-    const scale = Math.min(1, 5120 / rawW, 1440 / rawH);
-    const width = Math.max(1280, Math.min(5120, Math.round((rawW * scale) / 8) * 8));
-    const height = Math.max(720, Math.min(1440, Math.round((rawH * scale) / 8) * 8));
+  public sendViewportSize(
+    cssWidth: number,
+    cssHeight: number,
+    dpr = 1,
+    preset: Ue5ResolutionPreset = 'auto',
+  ): void {
+    let width: number;
+    let height: number;
+    if (preset === '5120x1440') {
+      width = 5120;
+      height = 1440;
+    } else if (preset === '2560x1440') {
+      width = 2560;
+      height = 1440;
+    } else if (preset === '1920x1080') {
+      width = 1920;
+      height = 1080;
+    } else {
+      if (cssWidth < 320 || cssHeight < 240) return;
+      const effDpr = Math.min(Math.max(dpr || 1, 1), 2);
+      const rawW = cssWidth * effDpr;
+      const rawH = cssHeight * effDpr;
+      const scale = Math.min(1, 5120 / rawW, 1440 / rawH);
+      width = Math.max(1280, Math.min(5120, Math.round((rawW * scale) / 8) * 8));
+      height = Math.max(720, Math.min(1440, Math.round((rawH * scale) / 8) * 8));
+    }
     const msg = JSON.stringify({ type: 'viewport_resize', width, height });
     if (msg === this.lastViewportMsg) return;
     this.lastViewportMsg = msg;
     this.sendSimRaw(msg);
   }
 
-  public sendRiderPose(pose: Ue5RiderPoseMessage, nowMs: number): void {
+  public sendRiderPose(pose: Ue5RiderPoseMessage, nowMs: number, force = false): void {
     if (!this.active || !this.simWs || this.simWs.readyState !== WebSocket.OPEN) return;
-    if (typeof document !== 'undefined' && document.hidden) return; // Background tabs must never fight over the UE5 camera
-    if (nowMs - this.lastPoseSentMs < 15) return; // Cap cleanly at ~60 Hz
+    if (!force && typeof document !== 'undefined' && document.hidden) return;
+    if (!force && nowMs - this.lastPoseSentMs < 15) return; // Cap cleanly at ~60 Hz
     this.lastPoseSentMs = nowMs;
     this.sendSimRaw(JSON.stringify(pose));
   }
@@ -356,6 +378,12 @@ export class Ue5BridgeClient {
       try {
         const report = await this.pc.getStats();
         const now = performance.now();
+        const codecsById = new Map<string, string>();
+        report.forEach((s) => {
+          if (s.type === 'codec' && typeof s.mimeType === 'string') {
+            codecsById.set(s.id, s.mimeType.replace(/^video\//i, '').toUpperCase());
+          }
+        });
         report.forEach((s) => {
           if (s.type === 'inbound-rtp' && s.kind === 'video') {
             const bytes = Number(s.bytesReceived ?? 0);
@@ -368,6 +396,9 @@ export class Ue5BridgeClient {
             if (typeof s.framesPerSecond === 'number') this.stats.fps = Math.round(s.framesPerSecond);
             if (typeof s.frameWidth === 'number') this.stats.videoWidth = s.frameWidth;
             if (typeof s.frameHeight === 'number') this.stats.videoHeight = s.frameHeight;
+            if (typeof s.codecId === 'string' && codecsById.has(s.codecId)) {
+              this.stats.codecName = codecsById.get(s.codecId) ?? null;
+            }
           } else if (s.type === 'candidate-pair' && s.state === 'succeeded') {
             if (typeof s.currentRoundTripTime === 'number') {
               this.stats.rttMs = Math.round(s.currentRoundTripTime * 1000);
