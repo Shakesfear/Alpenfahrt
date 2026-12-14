@@ -174,6 +174,9 @@ private:
     int32 LastRoadWindowEnd = -1;
     bool bRoadWindowDirty = false;
     double LastGrassClearDistM = -1e9;
+    double LastGrassMaxEleM = 2150.0;
+    float GrassSettleTimerSec = 1.5f;
+    int32 LocalRoadRefreshCursor = 0;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;
