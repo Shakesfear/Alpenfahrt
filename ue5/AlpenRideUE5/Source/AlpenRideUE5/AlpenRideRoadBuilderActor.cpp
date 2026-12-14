@@ -116,6 +116,28 @@ namespace
         return FTransform(YawQ, Pos, FVector(Scale));
     }
 
+    inline bool IsTwoLaneMarkedRoad(const FString& RoadClass, int32 Lanes, float HalfWCm, const FString& Surface)
+    {
+        if (Surface == TEXT("cobblestone") || Surface == TEXT("gravel")) return false;
+        if (Lanes < 2 || HalfWCm < 255.0f) return false;
+        return RoadClass == TEXT("motorway") || RoadClass == TEXT("trunk") ||
+               RoadClass == TEXT("primary") || RoadClass == TEXT("secondary") ||
+               RoadClass == TEXT("tertiary");
+    }
+
+    inline bool HasEdgeLines(const FString& RoadClass, int32 Lanes, float HalfWCm, const FString& Surface)
+    {
+        if (Surface == TEXT("cobblestone") || Surface == TEXT("gravel")) return false;
+        if (IsTwoLaneMarkedRoad(RoadClass, Lanes, HalfWCm, Surface)) return true;
+        return (RoadClass == TEXT("primary") || RoadClass == TEXT("secondary") || RoadClass == TEXT("tertiary")) && HalfWCm >= 230.0f;
+    }
+
+    inline bool HasSwissBollards(const FString& RoadClass, int32 Lanes, float HalfWCm, const FString& Surface)
+    {
+        if (Surface == TEXT("cobblestone") || Surface == TEXT("gravel")) return false;
+        return IsTwoLaneMarkedRoad(RoadClass, Lanes, HalfWCm, Surface);
+    }
+
     inline UInstancedStaticMeshComponent* MakeFoliageISM(
         AActor* Owner, USceneComponent* Root, const TCHAR* Name, bool bCastShadow, int32 EndCullCm)
     {
@@ -234,6 +256,8 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
         RetainingWallMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissStoneWall.M_SwissStoneWall"));
     if (!RetainingWallMaterial) RetainingWallMaterial = MakeTintedMaterial(FLinearColor(0.34f, 0.33f, 0.30f));
 
+    if (!GravelMaterial)
+        GravelMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissGravel.M_SwissGravel"));
     if (!GravelMaterial) GravelMaterial = RetainingWallMaterial;
 
     if (!WhitePaintMaterial)
@@ -520,7 +544,7 @@ bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
         const FVector& A = CachedRoadCenters[j];
         const FVector& B = CachedRoadCenters[j + 1];
         const double SegHalfW = FMath::Max(
-            280.0,
+            115.0,
             static_cast<double>(FMath::Max(CurrentRoute.Stations[j].RoadWidthM, CurrentRoute.Stations[j + 1].RoadWidthM)) * 50.0);
         const double MinClear = SegHalfW + static_cast<double>(ExtraClearanceCm);
         if (DistSqPointToSegment2D(P, FVector2D(A.X, A.Y), FVector2D(B.X, B.Y)) < MinClear * MinClear)
@@ -771,11 +795,15 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
     TArray<double> SubDistM;
     TArray<double> SubCumLenCm;
     TArray<FString> SubSurface;
+    TArray<FString> SubRoadClass;
+    TArray<int32> SubLanes;
     SubCenters.Reserve(SubN);
     SubHalfW.Reserve(SubN);
     SubDistM.Reserve(SubN);
     SubCumLenCm.Reserve(SubN);
     SubSurface.Reserve(SubN);
+    SubRoadClass.Reserve(SubN);
+    SubLanes.Reserve(SubN);
 
     for (int32 i = StartIdx; i <= EndIdx; ++i)
     {
@@ -784,8 +812,8 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
         const FVector& P1 = Centers[i];
         const FVector& P2 = Centers[FMath::Min(N - 1, i + 1)];
         const FVector& P3 = Centers[FMath::Min(N - 1, i + 2)];
-        const float HW0 = FMath::Max(280.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
-        const float HW1 = FMath::Max(280.0f, CurrentRoute.Stations[FMath::Min(N - 1, i + 1)].RoadWidthM * 50.0f);
+        const float HW0 = FMath::Max(115.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
+        const float HW1 = FMath::Max(115.0f, CurrentRoute.Stations[FMath::Min(N - 1, i + 1)].RoadWidthM * 50.0f);
         const double D0 = CurrentRoute.Stations[i].DistanceM;
         const double D1 = CurrentRoute.Stations[FMath::Min(N - 1, i + 1)].DistanceM;
         const double L0 = CachedRoadCumLenCm[i];
@@ -799,6 +827,8 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
             SubDistM.Add(FMath::Lerp(D0, D1, T));
             SubCumLenCm.Add(FMath::Lerp(L0, L1, T));
             SubSurface.Add(CurrentRoute.Stations[i].Surface);
+            SubRoadClass.Add(CurrentRoute.Stations[i].RoadClass);
+            SubLanes.Add(CurrentRoute.Stations[i].Lanes);
         }
     }
 
@@ -836,7 +866,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
             const FVector& R1 = SubRights[k + 1];
             const float HalfW0 = SubHalfW[k];
             const float HalfW1 = SubHalfW[k + 1];
-            const float CrownCm = 5.0f;
+            const float CrownCm = (HalfW0 < 200.0f) ? 2.2f : 5.0f;
 
             const double V0Full = SubCumLenCm[k] * RoadUVScale;
             const double SegDeltaV = (SubCumLenCm[k + 1] - SubCumLenCm[k]) * RoadUVScale;
@@ -899,11 +929,14 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
 
             for (const float Side : { -1.0f, 1.0f })
             {
+                const float VergeW0 = (HalfW0 < 200.0f) ? 130.0f : 225.0f;
+                const float VergeW1 = (HalfW1 < 200.0f) ? 130.0f : 225.0f;
+                const float VergeDrop = (HalfW0 < 200.0f) ? 120.0f : 150.0f;
                 const int32 SB = StoneVerts.Num();
                 StoneVerts.Add(C0 + R0 * (Side * HalfW0));
-                StoneVerts.Add(C0 + R0 * (Side * (HalfW0 + 230.0f)) - FVector(0, 0, 150.0f));
+                StoneVerts.Add(C0 + R0 * (Side * (HalfW0 + VergeW0)) - FVector(0, 0, VergeDrop));
                 StoneVerts.Add(C1 + R1 * (Side * HalfW1));
-                StoneVerts.Add(C1 + R1 * (Side * (HalfW1 + 230.0f)) - FVector(0, 0, 150.0f));
+                StoneVerts.Add(C1 + R1 * (Side * (HalfW1 + VergeW1)) - FVector(0, 0, VergeDrop));
 
                 StoneUVs.Add(FVector2D(0.0f, V0));
                 StoneUVs.Add(FVector2D(1.0f, V0));
@@ -946,31 +979,41 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
 
         for (int32 k = 0; k < SN - 1; ++k)
         {
-            if (SubSurface[k] == TEXT("cobblestone") || SubSurface[k] == TEXT("gravel")) continue;
+            const float HalfW0 = SubHalfW[k];
+            const float HalfW1 = SubHalfW[k + 1];
+            const FString& Cls = SubRoadClass[k];
+            const int32 LanesHere = SubLanes[k];
+            const FString& Surf = SubSurface[k];
+
+            const bool bDrawEdges = HasEdgeLines(Cls, LanesHere, HalfW0, Surf);
+            const bool bDrawCenter = IsTwoLaneMarkedRoad(Cls, LanesHere, HalfW0, Surf);
+            if (!bDrawEdges && !bDrawCenter) continue;
 
             const FVector& C0 = SubCenters[k];
             const FVector& C1 = SubCenters[k + 1];
             const FVector& R0 = SubRights[k];
             const FVector& R1 = SubRights[k + 1];
-            const float HalfW0 = SubHalfW[k];
-            const float HalfW1 = SubHalfW[k + 1];
             const double Dist0 = SubDistM[k];
 
-            AppendStripe(WhiteVerts, WhiteTris, WhiteUVs,
-                C0 - R0 * (HalfW0 - 22.0f) + FVector(0, 0, 2.2f),
-                C1 - R1 * (HalfW1 - 22.0f) + FVector(0, 0, 2.2f), R0, R1, 6.2f);
-            AppendStripe(WhiteVerts, WhiteTris, WhiteUVs,
-                C0 + R0 * (HalfW0 - 22.0f) + FVector(0, 0, 2.2f),
-                C1 + R1 * (HalfW1 - 22.0f) + FVector(0, 0, 2.2f), R0, R1, 6.2f);
+            if (bDrawEdges)
+            {
+                AppendStripe(WhiteVerts, WhiteTris, WhiteUVs,
+                    C0 - R0 * (HalfW0 - 20.0f) + FVector(0, 0, 2.2f),
+                    C1 - R1 * (HalfW1 - 20.0f) + FVector(0, 0, 2.2f), R0, R1, 6.0f);
+                AppendStripe(WhiteVerts, WhiteTris, WhiteUVs,
+                    C0 + R0 * (HalfW0 - 20.0f) + FVector(0, 0, 2.2f),
+                    C1 + R1 * (HalfW1 - 20.0f) + FVector(0, 0, 2.2f), R0, R1, 6.0f);
+            }
 
-            if (FMath::Fmod(Dist0, 9.0) < 3.6)
+            if (bDrawCenter && FMath::Fmod(Dist0, 9.0) < 3.6)
             {
                 AppendStripe(WhiteVerts, WhiteTris, WhiteUVs,
                     C0 + FVector(0, 0, 6.8f),
                     C1 + FVector(0, 0, 6.8f), R0, R1, 5.8f);
             }
 
-            if (HalfW0 >= 300.0f && FMath::Fmod(Dist0, 4.5) < 2.2)
+            // Authentic Swiss yellow dashed Radstreifen ONLY on wide 2-lane Haupt-/Kantonsstrassen (>= 6.4m)!
+            if (bDrawCenter && HalfW0 >= 320.0f && FMath::Fmod(Dist0, 4.5) < 2.2)
             {
                 AppendStripe(YellowVerts, YellowTris, YellowUVs,
                     C0 + R0 * (HalfW0 - 115.0f) + FVector(0, 0, 5.0f),
@@ -1012,11 +1055,12 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
     {
         const FVector C = Centers[i];
         const FVector R = Rights[i];
-        const float HalfW = FMath::Max(280.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
-        const double StDistM = CurrentRoute.Stations[i].DistanceM;
+        const FAlpenRideStation& St = CurrentRoute.Stations[i];
+        const float HalfW = FMath::Max(115.0f, St.RoadWidthM * 50.0f);
+        const double StDistM = St.DistanceM;
         const double RiderD = CurrentRoute.Stations[CenterIdx].DistanceM;
 
-        if (StDistM - LastBollardDistM >= 35.0)
+        if (HasSwissBollards(St.RoadClass, St.Lanes, HalfW, St.Surface) && StDistM - LastBollardDistM >= 38.0)
         {
             LastBollardDistM = StDistM;
             for (const float Side : { -1.0f, 1.0f })
@@ -1178,7 +1222,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
         const FVector& R = CachedRoadRights[i];
         // Sample near road edges (92% of half-width) + midpoints to catch convex crests between 10m stations,
         // while capping cliff-wall lift so sheer alpine cutbanks NEVER spike the road into the sky!
-        const float SampleHalfW = FMath::Max(250.0f, CurrentRoute.Stations[i].RoadWidthM * 46.0f);
+        const float SampleHalfW = FMath::Max(105.0f, CurrentRoute.Stations[i].RoadWidthM * 46.0f);
         const double RefZ = CachedRawRoadZ[i];
 
         double CenterZ = 0.0;
@@ -1504,7 +1548,7 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         const FVector& C = CachedRoadCenters[i];
         const FVector& R = CachedRoadRights[i];
         const FVector Fwd = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
-        const float HalfW = FMath::Max(280.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
+        const float HalfW = FMath::Max(115.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
 
         bool bAnyHit = false;
         bool bCompletedAll = true;

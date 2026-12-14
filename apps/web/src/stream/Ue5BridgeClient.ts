@@ -56,6 +56,8 @@ export function buildCompactRoutePayload(route: RoutePackage): Record<string, un
       w: Number(s.roadWidthM.toFixed(2)),
       surf: s.surface,
       str: s.structure,
+      cls: s.roadClass ?? (s.roadWidthM >= 5.3 ? 'secondary' : 'minor'),
+      lanes: s.lanes ?? (s.roadWidthM >= 5.3 ? 2 : 1),
     })),
   };
 }

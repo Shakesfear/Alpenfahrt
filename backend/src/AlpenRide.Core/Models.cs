@@ -60,6 +60,8 @@ public sealed class RouteStation
     public double RoadWidthM { get; set; } = 6.0;
     public string Surface { get; set; } = "asphalt";
     public string Structure { get; set; } = "normal";
+    public string? RoadClass { get; set; }
+    public int? Lanes { get; set; }
     public string? PlaceName { get; set; }
     public bool? SharedRoad { get; set; }
 }
@@ -80,6 +82,7 @@ public sealed class RoutePackage
     public LV95Coordinate OriginLV95 { get; set; } = new();
     public RouteBoundsLV95 BoundsLV95 { get; set; } = new();
     public bool? RoadSnapped { get; set; }
+    public bool? OsmRoadClassified { get; set; }
     public List<RouteStation> Stations { get; set; } = new();
 }
 

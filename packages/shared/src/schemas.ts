@@ -62,6 +62,8 @@ export const RouteStationSchema = z.object({
   roadWidthM: z.number().positive(),
   surface: SurfaceTypeSchema,
   structure: StructureTypeSchema,
+  roadClass: z.string().optional(),
+  lanes: z.number().int().positive().optional(),
   placeName: z.string().optional(),
   /** True when this station returns along / repeats a road already traversed earlier in the route */
   sharedRoad: z.boolean().optional(),
@@ -92,6 +94,8 @@ export const RoutePackageSchema = z.object({
   boundsLV95: RouteBoundsLV95Schema,
   /** True once route geometry has been map-matched onto real road centerlines */
   roadSnapped: z.boolean().optional(),
+  /** True once OSM road classes, lanes & surfaces have been matched */
+  osmRoadClassified: z.boolean().optional(),
   stations: z.array(RouteStationSchema).min(2),
 });
 export type RoutePackage = z.infer<typeof RoutePackageSchema>;

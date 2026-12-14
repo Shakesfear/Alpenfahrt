@@ -44,6 +44,7 @@ export interface WetRoadUniforms {
 
 export interface RoadMaterialSuite {
   surfaces: Record<SurfaceType, MeshStandardNodeMaterial>;
+  asphaltUnmarked: MeshStandardNodeMaterial;
   sidewalk: MeshStandardNodeMaterial;
   retainingWall: MeshStandardNodeMaterial;
   tunnelLining: THREE.MeshStandardMaterial;
@@ -278,6 +279,7 @@ function applyWetRoadTsl(
 function buildAsphaltPbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
+  withLaneMarkings = true,
 ): MeshStandardNodeMaterial {
   const size = 512;
   const height = new Float32Array(size * size);
@@ -349,6 +351,7 @@ function buildAsphaltPbr(
   };
 
   const paintSwissMarkings = () => {
+    if (!withLaneMarkings) return;
     // Authentic Swiss terracotta-red painted cycling lane accent (Radstreifen) inside right dashed yellow line
     paintWeatheredRect(size - 56, 0, 32, size, 198, 92, 86, 0.56);
 
@@ -816,7 +819,8 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
     uTime: uniform(0.0),
   };
 
-  const asphalt = buildAsphaltPbr(uniforms, disposables);
+  const asphalt = buildAsphaltPbr(uniforms, disposables, true);
+  const asphaltUnmarked = buildAsphaltPbr(uniforms, disposables, false);
   const cobblestone = buildCobblestonePbr(uniforms, disposables);
   const gravel = buildGravelPbr(uniforms, disposables);
   const concrete = buildSimpleSurfacePbr('concrete', uniforms, disposables);
@@ -848,6 +852,7 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
 
   return {
     surfaces: { asphalt, cobblestone, gravel, concrete, wood },
+    asphaltUnmarked,
     sidewalk,
     retainingWall,
     tunnelLining,

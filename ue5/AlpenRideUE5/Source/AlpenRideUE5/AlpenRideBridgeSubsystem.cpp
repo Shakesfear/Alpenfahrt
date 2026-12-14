@@ -161,6 +161,23 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
                 St.RoadWidthM = static_cast<float>(SObj->GetNumberField(TEXT("w")));
                 SObj->TryGetStringField(TEXT("surf"), St.Surface);
                 SObj->TryGetStringField(TEXT("str"), St.Structure);
+                if (!SObj->TryGetStringField(TEXT("cls"), St.RoadClass) || St.RoadClass.IsEmpty())
+                {
+                    St.RoadClass = (St.RoadWidthM >= 5.3f) ? TEXT("secondary") : TEXT("minor");
+                }
+                double LanesVal = 0.0;
+                if (SObj->TryGetNumberField(TEXT("lanes"), LanesVal) && LanesVal >= 1.0)
+                {
+                    St.Lanes = FMath::RoundToInt(LanesVal);
+                }
+                else
+                {
+                    const bool bMajor =
+                        St.RoadClass == TEXT("motorway") || St.RoadClass == TEXT("trunk") ||
+                        St.RoadClass == TEXT("primary") || St.RoadClass == TEXT("secondary") ||
+                        St.RoadClass == TEXT("tertiary");
+                    St.Lanes = (bMajor && St.RoadWidthM >= 5.2f) ? 2 : 1;
+                }
                 NewRoute.Stations.Add(St);
             }
         }

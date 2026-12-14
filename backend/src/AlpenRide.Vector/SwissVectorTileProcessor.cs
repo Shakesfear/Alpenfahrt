@@ -62,6 +62,8 @@ public static class SwissVectorTileProcessor
         ["unclassified"] = 5,
         ["living_street"] = 5,
         ["service"] = 6,
+        ["cycleway"] = 7,
+        ["track"] = 8,
     };
 
     public static ProcessedVectorTile ProcessTile(ReadOnlySpan<byte> pbfData, int tileX, int tileY)
@@ -371,7 +373,33 @@ public static class SwissVectorTileProcessor
             if (feat.Type != MvtGeomType.LineString) continue;
             if (GetStringProp(feat.Properties, "brunnel") == "tunnel") continue;
             var cls = GetStringProp(feat.Properties, "class");
-            if (!RoadClassCodes.TryGetValue(cls, out byte code)) continue;
+            var sub = GetStringProp(feat.Properties, "subclass");
+            var surf = GetStringProp(feat.Properties, "surface");
+            var sac = GetStringProp(feat.Properties, "sac_scale");
+            if (sub == "steps") continue;
+            bool isSteepHiking = sac.Contains("mountain", StringComparison.Ordinal) || sac.Contains("alpine", StringComparison.Ordinal);
+            bool isUnpaved = surf is "unpaved" or "gravel" or "dirt" or "ground" or "compacted" or "fine_gravel" or "grass" or "sand";
+
+            byte code;
+            if (cls == "track")
+            {
+                if (isSteepHiking) continue;
+                code = isUnpaved ? (byte)9 : (byte)8;
+            }
+            else if (cls is "footway" or "path" or "cycleway")
+            {
+                // Skip steep alpine hiking trails (mountain/alpine sac_scale), keep Swiss bike paths (Radwege) & valley gravel tracks!
+                if (isSteepHiking) continue;
+                code = isUnpaved ? (byte)9 : (byte)7;
+            }
+            else if (RoadClassCodes.TryGetValue(cls, out byte mapped))
+            {
+                code = (mapped >= 5 && isUnpaved) ? (byte)9 : mapped;
+            }
+            else
+            {
+                continue;
+            }
 
             foreach (var line in feat.Geometry)
             {

@@ -113,8 +113,8 @@ public static class SwissRoadAligner
                         double dist = double.Hypot(px - s.East, py - s.North);
                         if (dist > MaxSnapDistM) continue;
 
-                        // Slightly prefer major roads over tiny service driveways at equal distance
-                        double classPenalty = seg.ClassCode >= 6 ? 1.4 : 0.0;
+                        // Gently prefer paved roads over unpaved tracks at equal distance, without overriding true cycleways/tracks
+                        double classPenalty = seg.ClassCode >= 9 ? 0.55 : (seg.ClassCode >= 7 ? 0.20 : 0.0);
                         double score = dist + classPenalty;
                         if (score < bestScore)
                         {
@@ -157,7 +157,40 @@ public static class SwissRoadAligner
             smoothDy[i] = sy / sw;
         }
 
-        // 4. Apply aligned LV95 coordinates, convert back to WGS84, and adapt street width to swisstopo class
+        // 3b. Smooth matched road class with a 5-station majority filter & fill short unmatched gaps so junctions don't flicker!
+        var smoothClass = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int bestC = matchedClass[i];
+            int bestVotes = 0;
+            for (int w = -2; w <= 2; w++)
+            {
+                int cand = matchedClass[Math.Clamp(i + w, 0, n - 1)];
+                if (cand < 0) continue;
+                int votes = 0;
+                for (int u = -2; u <= 2; u++)
+                {
+                    if (matchedClass[Math.Clamp(i + u, 0, n - 1)] == cand) votes++;
+                }
+                if (votes > bestVotes)
+                {
+                    bestVotes = votes;
+                    bestC = cand;
+                }
+            }
+            smoothClass[i] = bestC;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            if (smoothClass[i] >= 0) continue;
+            for (int r = 1; r <= 6; r++)
+            {
+                if (i - r >= 0 && smoothClass[i - r] >= 0) { smoothClass[i] = smoothClass[i - r]; break; }
+                if (i + r < n && smoothClass[i + r] >= 0) { smoothClass[i] = smoothClass[i + r]; break; }
+            }
+        }
+
+        // 4. Apply aligned LV95 coordinates, convert back to WGS84, and set authentic Swiss road class, width & surface!
         double minE = double.PositiveInfinity, maxE = double.NegativeInfinity;
         double minN = double.PositiveInfinity, maxN = double.NegativeInfinity;
 
@@ -173,18 +206,45 @@ public static class SwissRoadAligner
                 s.Lon = lon;
             }
 
-            // Adapt width cleanly to matched swisstopo road class (narrow residential village streets stay 4.8m!)
-            if (matchedClass[i] >= 0 && s.Surface != "cobblestone")
+            int clsCode = smoothClass[i];
+            if (clsCode >= 0 && (route.OsmRoadClassified != true || string.IsNullOrEmpty(s.RoadClass)))
             {
-                s.RoadWidthM = matchedClass[i] switch
+                s.RoadClass = clsCode switch
                 {
-                    0 or 1 => 7.2, // motorway / trunk
-                    2 => 6.6,      // primary
-                    3 => 6.0,      // secondary
-                    4 => 5.6,      // tertiary
-                    5 => 4.8,      // minor / residential village street
-                    _ => 4.2,      // service lane
+                    0 => "motorway",
+                    1 => "trunk",
+                    2 => "primary",
+                    3 => "secondary",
+                    4 => "tertiary",
+                    5 => "minor",
+                    6 => "service",
+                    7 => "cycleway",
+                    8 => "track",
+                    _ => "path",
                 };
+
+                if (s.Surface != "cobblestone")
+                {
+                    s.RoadWidthM = clsCode switch
+                    {
+                        0 => 7.4, // Autobahn / motorway
+                        1 => 7.2, // Autostrasse / trunk
+                        2 => 6.8, // Hauptstrasse (2-lane + Radstreifen)
+                        3 => 6.0, // Kantonsstrasse (2-lane)
+                        4 => 5.4, // Verbindungsstrasse (narrow 2-lane)
+                        5 => 4.3, // Neben-/Quartierstrasse (no centerline)
+                        6 => 3.4, // Zufahrtsstrasse (single lane)
+                        7 => 2.6, // Radweg / Veloweg (dedicated bike path)
+                        8 => 3.1, // Asphaltierter Feldweg (paved farm road)
+                        _ => 2.8, // Naturstrasse / Waldweg (unpaved gravel track)
+                    };
+                    if (clsCode == 9) s.Surface = "gravel";
+                    else if (s.Surface == "gravel") s.Surface = "asphalt";
+                }
+            }
+            else if (string.IsNullOrEmpty(s.RoadClass))
+            {
+                s.RoadClass = s.RoadWidthM >= 5.5 ? "secondary" : "minor";
             }
 
             if (s.East < minE) minE = s.East;

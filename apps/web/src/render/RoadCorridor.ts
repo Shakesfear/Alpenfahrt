@@ -36,6 +36,16 @@ const SURFACE_UV_REPEAT: Record<SurfaceType, number> = {
   wood: 0.22,
 };
 
+const TWO_LANE_ROAD_CLASSES = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary']);
+
+function isTwoLaneMarkedStation(s: RoutePackage['stations'][number]): boolean {
+  if (s.surface !== 'asphalt') return false;
+  if (s.roadWidthM < 5.1) return false;
+  if (typeof s.lanes === 'number' && s.lanes < 2) return false;
+  if (s.roadClass) return TWO_LANE_ROAD_CLASSES.has(s.roadClass);
+  return s.roadWidthM >= 5.3;
+}
+
 /**
  * Production Week 4 Swiss Road & Corridor Engine:
  * - Crowned 3-vertex cross-section split across all 5 PBR surface materials
@@ -335,15 +345,34 @@ export class RoadCorridor {
       [1]: new Set<number>([...buildingNearSide[1], ...junctionOpenSide[1]]),
     };
 
-    // 1. Crowned multi-surface road deck (asphalt, cobblestone, gravel, concrete, wood)
+    // 1. Crowned multi-surface road deck (marked 2-lane asphalt, unmarked narrow/rural asphalt, cobblestone, gravel, concrete, wood)
     for (const surf of ALL_SURFACES) {
-      this.buildCrownedSurfaceMesh(
-        stations,
-        centers,
-        rights,
-        surf,
-        this.materials.surfaces[surf],
-      );
+      if (surf === 'asphalt') {
+        this.buildCrownedSurfaceMesh(
+          stations,
+          centers,
+          rights,
+          'asphalt',
+          this.materials.surfaces.asphalt,
+          (s) => isTwoLaneMarkedStation(s),
+        );
+        this.buildCrownedSurfaceMesh(
+          stations,
+          centers,
+          rights,
+          'asphalt',
+          this.materials.asphaltUnmarked,
+          (s) => !isTwoLaneMarkedStation(s),
+        );
+      } else {
+        this.buildCrownedSurfaceMesh(
+          stations,
+          centers,
+          rights,
+          surf,
+          this.materials.surfaces[surf],
+        );
+      }
     }
 
     // 2. Urban granite curbs + paved Swiss Trottoir sidewalks (in towns) / gravel shoulders (rural) + retaining walls (cut open at all forks!)
@@ -425,6 +454,7 @@ export class RoadCorridor {
     rights: THREE.Vector3[],
     targetSurface: SurfaceType,
     mat: THREE.Material,
+    predicate?: (s: RoutePackage['stations'][number]) => boolean,
   ): void {
     const pos: number[] = [];
     const uvs: number[] = [];
@@ -437,6 +467,7 @@ export class RoadCorridor {
       const s0 = stations[i]!;
       const s1 = stations[i + 1]!;
       if (s0.surface !== targetSurface) continue;
+      if (predicate && !predicate(s0)) continue;
       // Do not emit a second overlapping road deck when returning on the exact same road
       if (s0.sharedRoad && s1.sharedRoad) continue;
 
@@ -1332,6 +1363,7 @@ export class RoadCorridor {
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i]!;
       if (s.sharedRoad || isUrban[i] === 1) continue;
+      if (!isTwoLaneMarkedStation(s)) continue;
       if (s.distanceM - lastDist < 38) continue;
       if (s.structure === 'tunnel' || s.surface === 'cobblestone') continue;
       lastDist = s.distanceM;

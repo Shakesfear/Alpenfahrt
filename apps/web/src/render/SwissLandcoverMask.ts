@@ -31,7 +31,10 @@ export type NetworkRoadClass =
   | 'secondary'
   | 'tertiary'
   | 'minor'
-  | 'service';
+  | 'service'
+  | 'cycleway'
+  | 'track'
+  | 'path';
 
 export interface RoadNetworkPolyline {
   roadClass: NetworkRoadClass;
@@ -47,8 +50,11 @@ const ROAD_CLASS_SPEC: Record<NetworkRoadClass, { widthM: number; isMajor: boole
   primary: { widthM: 6.8, isMajor: true },
   secondary: { widthM: 6.0, isMajor: true },
   tertiary: { widthM: 5.4, isMajor: true },
-  minor: { widthM: 4.4, isMajor: false },
-  service: { widthM: 3.6, isMajor: false },
+  minor: { widthM: 4.3, isMajor: false },
+  service: { widthM: 3.4, isMajor: false },
+  cycleway: { widthM: 2.6, isMajor: false },
+  track: { widthM: 3.1, isMajor: false },
+  path: { widthM: 2.8, isMajor: false },
 };
 
 const ROAD_CLASS_BY_CODE: readonly NetworkRoadClass[] = [
@@ -59,6 +65,9 @@ const ROAD_CLASS_BY_CODE: readonly NetworkRoadClass[] = [
   'tertiary',
   'minor',
   'service',
+  'cycleway',
+  'track',
+  'path',
 ];
 
 const ARV1_MAGIC = 0x41525631; // "ARV1"

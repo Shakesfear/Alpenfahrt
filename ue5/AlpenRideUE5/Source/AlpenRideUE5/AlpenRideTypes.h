@@ -16,6 +16,8 @@ struct FAlpenRideStation
     UPROPERTY(BlueprintReadOnly) float RoadWidthM = 6.5f;
     UPROPERTY(BlueprintReadOnly) FString Surface = TEXT("asphalt");
     UPROPERTY(BlueprintReadOnly) FString Structure = TEXT("normal");
+    UPROPERTY(BlueprintReadOnly) FString RoadClass = TEXT("secondary");
+    UPROPERTY(BlueprintReadOnly) int32 Lanes = 2;
 };
 
 USTRUCT(BlueprintType)

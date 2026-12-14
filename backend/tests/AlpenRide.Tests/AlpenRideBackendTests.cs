@@ -487,4 +487,113 @@ public sealed class AlpenRideBackendTests
             }
         }
     }
+
+    [Fact]
+    public void SwissRoadAligner_AssignsAuthenticRoadClassWidthAndGravelSurface()
+    {
+        var stations = new List<RouteStation>();
+        for (int i = 0; i <= 29; i++)
+        {
+            stations.Add(new RouteStation
+            {
+                DistanceM = i * 10.0,
+                East = 2_660_000,
+                North = 1_260_000 + i * 10.0,
+                ElevationM = 450.0,
+                RoadWidthM = 6.0,
+                Surface = i is >= 25 and <= 29 ? "cobblestone" : "asphalt",
+            });
+        }
+        var route = new RoutePackage
+        {
+            Id = "road-class-test",
+            IsSwiss = true,
+            OriginLV95 = new LV95Coordinate(2_660_000, 1_260_000, 450.0),
+            Stations = stations,
+        };
+
+        // 0..90m: primary (code 2), 100..160m: cycleway/Radweg (code 7), 170..230m: unpaved gravel track (code 9), 240..290m: minor cobblestone (code 5)
+        var roads = new List<ProcessedRoadPolyline>
+        {
+            new() { ClassCode = 2, PointsLV95 = [(2_660_000, 1_260_000), (2_660_000, 1_260_095)] },
+            new() { ClassCode = 7, PointsLV95 = [(2_660_000, 1_260_095), (2_660_000, 1_260_165)] },
+            new() { ClassCode = 9, PointsLV95 = [(2_660_000, 1_260_165), (2_660_000, 1_260_235)] },
+            new() { ClassCode = 5, PointsLV95 = [(2_660_000, 1_260_235), (2_660_000, 1_260_295)] },
+        };
+
+        int snapped = SwissRoadAligner.AlignRouteToMvtRoads(route, roads);
+        Assert.Equal(30, snapped);
+        Assert.Equal("primary", route.Stations[3].RoadClass);
+        Assert.Equal(6.8, route.Stations[3].RoadWidthM);
+        Assert.Equal("asphalt", route.Stations[3].Surface);
+
+        Assert.Equal("cycleway", route.Stations[13].RoadClass);
+        Assert.Equal(2.6, route.Stations[13].RoadWidthM);
+        Assert.Equal("asphalt", route.Stations[13].Surface);
+
+        Assert.Equal("path", route.Stations[20].RoadClass);
+        Assert.Equal(2.8, route.Stations[20].RoadWidthM);
+        Assert.Equal("gravel", route.Stations[20].Surface);
+
+        // Cobblestone surface & width preserved on historic pass roads like Via Tremola
+        Assert.Equal("minor", route.Stations[27].RoadClass);
+        Assert.Equal("cobblestone", route.Stations[27].Surface);
+        Assert.Equal(6.0, route.Stations[27].RoadWidthM);
+    }
+
+    [Fact]
+    public void OsmRoadClassifier_DistinguishesTwoLaneTertiarySingleLaneFarmRoadCyclewayAndGravel()
+    {
+        var stations = new List<RouteStation>();
+        for (int i = 0; i <= 39; i++)
+        {
+            stations.Add(new RouteStation
+            {
+                DistanceM = i * 10.0,
+                East = 2_665_000,
+                North = 1_260_000 + i * 10.0,
+                ElevationM = 420.0,
+                RoadWidthM = 6.0,
+                Surface = "asphalt",
+            });
+        }
+        var route = new RoutePackage
+        {
+            Id = "osm-class-test",
+            IsSwiss = true,
+            OriginLV95 = new LV95Coordinate(2_665_000, 1_260_000, 420.0),
+            Stations = stations,
+        };
+
+        var ways = new List<AlpenRide.Api.Services.OsmRoadWay>
+        {
+            // 0..90m: 2-lane Swiss tertiary with bike lane (like Hertensteinstrasse!)
+            new("tertiary", 2, null, "asphalt", null, true, false, false, [(2_665_000, 1_260_000), (2_665_000, 1_260_095)]),
+            // 100..190m: narrow Swiss residential street (no centerline)
+            new("residential", null, null, "asphalt", null, false, false, false, [(2_665_000, 1_260_095), (2_665_000, 1_260_195)]),
+            // 200..290m: dedicated paved bike path (Radweg)
+            new("cycleway", null, null, "asphalt", null, false, false, true, [(2_665_000, 1_260_195), (2_665_000, 1_260_295)]),
+            // 300..390m: unpaved gravel forest track (grade2)
+            new("track", null, null, null, "grade2", false, false, false, [(2_665_000, 1_260_295), (2_665_000, 1_260_395)]),
+        };
+
+        int matched = AlpenRide.Api.Services.OsmRoadClassifierService.ApplyOsmWaysToRoute(route, ways);
+        Assert.Equal(40, matched);
+
+        Assert.Equal("tertiary", route.Stations[4].RoadClass);
+        Assert.Equal(2, route.Stations[4].Lanes);
+        Assert.True(route.Stations[4].RoadWidthM >= 6.4); // includes Radstreifen!
+
+        Assert.Equal("residential", route.Stations[14].RoadClass);
+        Assert.Equal(1, route.Stations[14].Lanes);
+        Assert.Equal(4.4, route.Stations[14].RoadWidthM);
+
+        Assert.Equal("cycleway", route.Stations[24].RoadClass);
+        Assert.Equal(2.6, route.Stations[24].RoadWidthM);
+        Assert.Equal("asphalt", route.Stations[24].Surface);
+
+        Assert.Equal("track", route.Stations[35].RoadClass);
+        Assert.Equal(2.9, route.Stations[35].RoadWidthM);
+        Assert.Equal("gravel", route.Stations[35].Surface);
+    }
 }

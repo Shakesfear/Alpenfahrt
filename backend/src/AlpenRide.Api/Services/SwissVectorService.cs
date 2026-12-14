@@ -473,14 +473,15 @@ public sealed class SwissVectorService
                 }
                 if (onRoutePts >= rp.PointsLV95.Count - 1) continue;
 
+                if (rp.ClassCode >= 7) continue; // Keep footpaths/cycleways/unpaved tracks off vehicle side-road asphalt mesh
                 double w = rp.ClassCode switch
                 {
-                    0 or 1 => 9.0,
-                    2 => 7.0,
-                    3 => 6.2,
+                    0 or 1 => 7.6,
+                    2 => 6.8,
+                    3 => 6.0,
                     4 => 5.4,
-                    5 => 4.4,
-                    _ => 3.5,
+                    5 => 4.3,
+                    _ => 3.4,
                 };
                 sideRoads.Add(new Ue5SideRoad(w, pts));
             }

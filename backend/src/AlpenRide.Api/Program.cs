@@ -71,7 +71,7 @@ builder.Services.AddSingleton(_ =>
         MaxConnectionsPerServer = 24,
         AutomaticDecompression = System.Net.DecompressionMethods.All,
     };
-    var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+    var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(45) };
     client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "AlpenRide/1.0 (.NET 9 Swiss Cycling Simulator)");
     return client;
 });
@@ -81,6 +81,7 @@ builder.Services.AddSingleton<WeatherService>();
 builder.Services.AddSingleton<TileProxyService>();
 builder.Services.AddSingleton<TerrainTileService>();
 builder.Services.AddSingleton<SwissVectorService>();
+builder.Services.AddSingleton<OsmRoadClassifierService>();
 builder.Services.AddSingleton<Ue5BridgeHub>();
 
 var app = builder.Build();
@@ -154,6 +155,7 @@ foreach (var summary in db.ListRoutes())
 }
 
 var hydratedRoutes = new ConcurrentDictionary<string, byte>();
+var osmClassifyInFlight = new ConcurrentDictionary<string, byte>();
 
 app.MapGet("/api/health", (AppDatabase database) => Results.Json(new
 {
@@ -249,6 +251,7 @@ app.MapGet("/api/routes/{id}", async (
     RoadSnapService roadSnap,
     SwisstopoElevationService eleService,
     SwissVectorService vectorSvc,
+    OsmRoadClassifierService osmClassifier,
     TerrainTileService terrainSvc,
     CancellationToken ct) =>
 {
@@ -256,7 +259,9 @@ app.MapGet("/api/routes/{id}", async (
     if (route == null) return Results.NotFound(new { error = "Route not found" });
 
     bool needsRoadSnap = route.RoadSnapped != true;
-    if (route.IsSwiss && (needsRoadSnap || hydratedRoutes.TryAdd(route.Id, 1)))
+    bool needsRoadClass = route.Stations.Any(s => string.IsNullOrEmpty(s.RoadClass));
+    bool needsOsmClass = route.OsmRoadClassified != true;
+    if (route.IsSwiss && (needsRoadSnap || needsRoadClass || (needsOsmClass && hydratedRoutes.TryAdd(route.Id, 1))))
     {
         if (needsRoadSnap)
         {
@@ -294,6 +299,8 @@ app.MapGet("/api/routes/{id}", async (
                     st.Surface = src.Surface;
                     st.Structure = src.Structure;
                     st.RoadWidthM = src.RoadWidthM;
+                    st.RoadClass = src.RoadClass;
+                    st.Lanes = src.Lanes;
                     st.PlaceName = src.PlaceName;
                 }
                 rebuilt.RoadSnapped = true;
@@ -352,7 +359,52 @@ app.MapGet("/api/routes/{id}", async (
         }
     }
 
+    // Never block GET /api/routes/{id} on slow Overpass calls: enrich in background & persist to SQLite!
+    if (needsOsmClass && osmClassifyInFlight.TryAdd(route.Id, 1))
+    {
+        var routeIdCopy = route.Id;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var bgRoute = database.GetRoute(routeIdCopy);
+                if (bgRoute != null && bgRoute.OsmRoadClassified != true)
+                {
+                    int matched = await osmClassifier.ClassifyRouteAsync(bgRoute, CancellationToken.None);
+                    if (matched > 0)
+                    {
+                        database.SaveRoute(bgRoute, routeIdCopy.StartsWith("swiss-", StringComparison.Ordinal));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[OsmRoadClassifier] Background classification error for {routeIdCopy}: {ex.Message}");
+            }
+            finally
+            {
+                osmClassifyInFlight.TryRemove(routeIdCopy, out _);
+            }
+        });
+    }
+
     return Results.Json(new { route }, AlpenJson.Options);
+});
+
+app.MapPost("/api/routes/{id}/classify-roads", async (
+    string id,
+    AppDatabase database,
+    OsmRoadClassifierService osmClassifier,
+    CancellationToken ct) =>
+{
+    var route = database.GetRoute(id);
+    if (route == null) return Results.NotFound(new { error = "Route not found" });
+    int matched = await osmClassifier.ClassifyRouteAsync(route, ct);
+    if (matched > 0)
+    {
+        database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
+    }
+    return Results.Json(new { routeId = route.Id, osmRoadClassified = route.OsmRoadClassified ?? false, matched }, AlpenJson.Options);
 });
 
 app.MapGet("/api/routes/{id}/buildings", (string id, AppDatabase database) =>
@@ -495,6 +547,8 @@ app.MapPost("/api/routes/import", async (
     AppDatabase database,
     RoadSnapService roadSnap,
     SwisstopoElevationService eleService,
+    SwissVectorService vectorSvc,
+    OsmRoadClassifierService osmClassifier,
     TerrainTileService terrainSvc,
     CancellationToken ct) =>
 {
@@ -557,6 +611,17 @@ app.MapPost("/api/routes/import", async (
         GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
     }
 
+    int osmMatchedStations = 0;
+    if (body.SkipOsmEnrichment != true)
+    {
+        if (route.IsSwiss)
+        {
+            var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
+            SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
+        }
+        osmMatchedStations = await osmClassifier.ClassifyRouteAsync(route, ct);
+    }
+
     database.SaveRoute(route, isBundled: false);
     terrainSvc.InvalidateRoute(route.Id);
     sw.Stop();
@@ -571,7 +636,7 @@ app.MapPost("/api/routes/import", async (
             elevationFetchedFromApi = fetched,
             elevationFallbackUsed = fallback,
             osmCacheHit = false,
-            osmMatchedStations = 0,
+            osmMatchedStations,
             warnings = Array.Empty<string>(),
         },
     });
