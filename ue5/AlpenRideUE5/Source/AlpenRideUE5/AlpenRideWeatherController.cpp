@@ -398,8 +398,8 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             const FLinearColor NightCol(0.35f, 0.48f, 0.82f);
             DLC->SetLightColor(FMath::Lerp(NightCol, DayCol, Daylight));
 
-            float DayLux = 14.5f * (1.0f - Cloud * 0.56f);
-            if (bIsFoehn) DayLux = 16.0f;
+            float DayLux = 12.8f * (1.0f - Cloud * 0.54f);
+            if (bIsFoehn) DayLux = 14.5f;
             else if (bIsStorm) DayLux = 1.6f;
             else if (bIsFog) DayLux = 3.2f;
             else if (bIsSnow) DayLux = 4.5f;
@@ -410,12 +410,12 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
     }
 
-    // 2. SkyLight ambient bounce (physically balanced against 14.5 lux sun — rich contrast with legible shadows!)
+    // 2. SkyLight ambient bounce (open, airy natural Swiss outdoor daylight shadows!)
     if (SkyLight && SkyLight->GetLightComponent())
     {
         USkyLightComponent* SLC = SkyLight->GetLightComponent();
-        float SkyIntensity = FMath::Lerp(0.16f, 1.12f, Daylight);
-        FLinearColor LowerBounce = FMath::Lerp(FLinearColor(0.02f, 0.04f, 0.10f, 1.0f), FLinearColor(0.11f, 0.22f, 0.10f, 1.0f), Daylight);
+        float SkyIntensity = FMath::Lerp(0.18f, 1.78f, Daylight);
+        FLinearColor LowerBounce = FMath::Lerp(FLinearColor(0.02f, 0.04f, 0.10f, 1.0f), FLinearColor(0.13f, 0.19f, 0.12f, 1.0f), Daylight);
 
         if (bIsStorm && !bIsNight)
         {
@@ -443,6 +443,20 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         SLC->RecaptureSky();
     }
 
+    // 2b. Soft natural Swiss summer sky scattering (pale bright horizon instead of dark cobalt!)
+    if (SkyAtmosphere)
+    {
+        if (USkyAtmosphereComponent* SAC = SkyAtmosphere->FindComponentByClass<USkyAtmosphereComponent>())
+        {
+            const float MieScale = bIsFoehn ? 0.0045f : (bIsNight ? 0.0035f : 0.0115f);
+            const float RayScale = bIsFoehn ? 0.0331f : 0.0245f;
+            SAC->SetMieScatteringScale(MieScale);
+            SAC->SetRayleighScatteringScale(RayScale);
+            SAC->SetAerialPespectiveViewDistanceScale(bIsFoehn ? 0.85f : 1.25f);
+            SAC->MarkRenderStateDirty();
+        }
+    }
+
     // 3. Altitude-Tracking Exponential Height Fog (crystal-clear near/mid foreground, subtle distant Alpine blue!)
     if (HeightFog && HeightFog->GetComponent())
     {
@@ -459,12 +473,13 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
 
         UExponentialHeightFogComponent* Fog = HeightFog->GetComponent();
-        float Density = FMath::Lerp(0.00024f, 0.042f, FogFrac);
-        float Falloff = FMath::Lerp(0.12f, 0.002f, FMath::Max(FogFrac, Cloud * 0.65f));
-        float StartDistCm = FMath::Lerp(18000.0f, 250.0f, FogFrac);
-        float MaxOpacity = FMath::Lerp(0.42f, 0.95f, FogFrac);
+        float Density = FMath::Lerp(0.00036f, 0.042f, FogFrac);
+        float Falloff = FMath::Lerp(0.10f, 0.002f, FMath::Max(FogFrac, Cloud * 0.65f));
+        float StartDistCm = FMath::Lerp(14000.0f, 250.0f, FogFrac);
+        float MaxOpacity = FMath::Lerp(0.54f, 0.95f, FogFrac);
 
-        FLinearColor FogCol = FMath::Lerp(FLinearColor(0.48f, 0.70f, 0.96f), FLinearColor(1.0f, 0.52f, 0.22f), Golden * 0.85f);
+        // Soft bright Swiss summer aerial haze (pale milky sky-blue/white near horizon, NOT electric cobalt!)
+        FLinearColor FogCol = FMath::Lerp(FLinearColor(0.68f, 0.76f, 0.86f), FLinearColor(1.0f, 0.56f, 0.28f), Golden * 0.85f);
         if (bIsNight)
         {
             FogCol = FLinearColor(0.015f, 0.028f, 0.075f);
@@ -533,16 +548,17 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
 
         S.AutoExposureMinBrightness = 0.65f;
         S.AutoExposureMaxBrightness = 2.40f;
-        S.FilmSlope = 0.90f;
-        S.FilmToe = 0.55f;
-        S.AmbientOcclusionIntensity = 0.60f;
-        S.AmbientOcclusionRadius = 180.0f;
+        S.FilmSlope = 0.86f;
+        S.FilmToe = 0.52f;
+        S.AmbientOcclusionIntensity = 0.42f;
+        S.AmbientOcclusionRadius = 150.0f;
 
-        float EvBias = FMath::Lerp(-1.35f, -0.05f, Daylight);
+        // Natural photographic Swiss outdoor camera grade (balanced saturation, crisp airy highlights!)
+        float EvBias = FMath::Lerp(-1.35f, 0.10f, Daylight);
         FLinearColor Tint = FLinearColor::White;
-        double Sat = 1.16;
-        double Con = 1.10;
-        FVector4 Gamma(0.97, 0.98, 1.00, 1.0);
+        double Sat = 0.98;
+        double Con = 1.03;
+        FVector4 Gamma(0.99, 0.99, 1.00, 1.0);
         if (bIsNight)
         {
             EvBias = -1.35f;

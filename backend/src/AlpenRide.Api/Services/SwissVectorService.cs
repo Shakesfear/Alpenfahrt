@@ -110,17 +110,17 @@ public sealed class SwissVectorService
             minN = maxN = fallback.North;
         }
 
-        // Load only the MVT tiles covering this 1.86 km corridor + 1-tile margin (~4..12 tiles, <2ms from cache!)
+        // Load the MVT tiles covering this corridor + 2-tile margin (~3.3km radius — blankets full valley ridges like Lägern!)
         var neededCoords = new HashSet<(int X, int Y)>();
-        int stStep = Math.Max(1, winStations.Count / 60);
+        int stStep = Math.Max(1, winStations.Count / 36);
         for (int i = 0; i < winStations.Count; i += stStep)
         {
             var s = winStations[i];
             var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(s.Lon, s.Lat, SwissVectorTileProcessor.MvtZoom);
             int tx = (int)Math.Floor(txF);
             int ty = (int)Math.Floor(tyF);
-            for (int dx = -1; dx <= 1; dx++)
-                for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+                for (int dy = -2; dy <= 2; dy++)
                     neededCoords.Add((tx + dx, ty + dy));
         }
 
@@ -200,20 +200,29 @@ public sealed class SwissVectorService
             return nearestEdgeDistM >= 2.8;
         }
 
-        const int maxChunkTrees = 7200;
+        bool HasNearbyBuilding(double lat, double lon, double ringM)
+        {
+            double dLat = ringM / 111320.0;
+            double dLon = ringM / (111320.0 * Math.Max(0.2, Math.Cos(lat * Math.PI / 180.0)));
+            return ((SampleMask(lat + dLat, lon) & LandcoverBits.Building) != 0)
+                || ((SampleMask(lat - dLat, lon) & LandcoverBits.Building) != 0)
+                || ((SampleMask(lat, lon + dLon) & LandcoverBits.Building) != 0)
+                || ((SampleMask(lat, lon - dLon) & LandcoverBits.Building) != 0);
+        }
 
-        // Multi-tier true 2D organic forest grid (near 9.5m dense woodland, mid 19m hillsides, far 34m mountain ridges)
-        void SampleGridTier(double cellSizeM, double minRoadDistM, double maxRoadDistM, double padM, bool allowSparseOpenRoadside)
+        // Multi-tier true 2D organic forest grid with dedicated per-tier caps so distant ridges (like Lägern!) are NEVER starved by near trees!
+        void SampleGridTier(double cellSizeM, double minRoadDistM, double maxRoadDistM, double padM, bool allowSparseOpenRoadside, bool allowVillageOrchard, int tierMaxTrees)
         {
             double pad = maxRoadDistM + 30.0;
             int gx0 = (int)Math.Floor((minE - pad) / cellSizeM);
             int gx1 = (int)Math.Ceiling((maxE + pad) / cellSizeM);
             int gy0 = (int)Math.Floor((minN - pad) / cellSizeM);
             int gy1 = (int)Math.Ceiling((maxN + pad) / cellSizeM);
+            int tierAdded = 0;
 
-            for (int gx = gx0; gx <= gx1 && trees.Count < maxChunkTrees; gx++)
+            for (int gx = gx0; gx <= gx1 && tierAdded < tierMaxTrees; gx++)
             {
-                for (int gy = gy0; gy <= gy1 && trees.Count < maxChunkTrees; gy++)
+                for (int gy = gy0; gy <= gy1 && tierAdded < tierMaxTrees; gy++)
                 {
                     uint h = (uint)(gx * 73856093 ^ gy * 19349663 ^ (int)(cellSizeM * 100) * 83492791);
                     h ^= h >> 13;
@@ -231,33 +240,44 @@ public sealed class SwissVectorService
                     var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pe, pn, nearEle);
                     byte m = SampleMask(lat, lon);
                     bool inForest = (m & LandcoverBits.Forest) != 0;
-                    bool sparseOpen = !inForest && allowSparseOpenRoadside && edgeDistM <= 26.0 && nearEle < 1750.0 && ((h >> 12) % 14 == 0);
-                    if (!inForest && !sparseOpen) continue;
-                    if (!IsClearOfRoadBuildingWater(lat, lon, padM)) continue;
+                    bool sparseOpen = !inForest && allowSparseOpenRoadside && edgeDistM <= 26.0 && nearEle < 1750.0 && ((h >> 12) % 18 == 0);
+                    // Natural Swiss orchard & garden trees tucked around villages & farmsteads!
+                    bool villageOrchard = !inForest && !sparseOpen && allowVillageOrchard && nearEle < 1150.0 && ((h >> 12) % 3 == 0) && HasNearbyBuilding(lat, lon, 28.0);
+                    if (!inForest && !sparseOpen && !villageOrchard) continue;
+                    if (!IsClearOfRoadBuildingWater(lat, lon, villageOrchard ? 8.5 : padM)) continue;
 
                     int sp;
-                    if (nearEle > 1250.0)
+                    if (villageOrchard)
+                        sp = 2; // Rounded broadleaf fruit/garden trees around Swiss villages!
+                    else if (nearEle > 1250.0)
                         sp = ((h >> 16) % 3 == 0) ? 1 : 0; // High-altitude Alpine spruce & larch/pine
+                    else if (nearEle < 850.0)
+                        sp = ((h >> 16) % 10 < 7) ? 2 : (((h >> 16) % 10 < 9) ? 0 : 1); // Lush Swiss Mittelland / Jura broadleaf beech/oak canopy (~70%)!
                     else if (inForest)
-                        sp = ((h >> 16) % 5 < 2) ? 0 : (((h >> 16) % 5 < 4) ? 2 : 1); // Mixed Swiss spruce/beech/pine woodland
+                        sp = ((h >> 16) % 5 < 2) ? 0 : (((h >> 16) % 5 < 4) ? 2 : 1); // Pre-Alpine mixed spruce/beech woodland
                     else
-                        sp = ((h >> 16) % 2 == 0) ? 2 : 0;
+                        sp = 2;
 
-                    double scale = (maxRoadDistM > 300.0 ? 1.15 : 0.92) + (((h >> 20) & 0x3F) / 63.0) * 0.78;
+                    double baseScale = maxRoadDistM > 1050.0 ? 2.65 : (maxRoadDistM > 450.0 ? 1.65 : (maxRoadDistM > 180.0 ? 1.24 : 0.98));
+                    if (sp == 2) baseScale *= 1.22; // Fuller rounded deciduous beech/oak crowns
+                    double scale = baseScale + (((h >> 20) & 0x3F) / 63.0) * (maxRoadDistM > 1050.0 ? 1.35 : 0.74);
                     double yaw = ((h >> 26) & 0x3F) * (360.0 / 64.0);
                     trees.Add(new Ue5TreePlacement(
                         Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(nearEle, 1),
                         sp, Math.Round(scale, 2), Math.Round(yaw, 1)));
+                    tierAdded++;
                 }
             }
         }
 
         // Tier 1 (NEAREST FIRST!): Lush dense Swiss forest right beside the road (3m .. 165m, 9.5m organic spacing!)
-        SampleGridTier(cellSizeM: 9.5,  minRoadDistM: 3.0,   maxRoadDistM: 165.0,  padM: 3.2, allowSparseOpenRoadside: true);
-        // Tier 2: Mid-distance forested slopes (165m .. 480m, 19m spacing)
-        SampleGridTier(cellSizeM: 19.0, minRoadDistM: 165.0, maxRoadDistM: 480.0,  padM: 3.5, allowSparseOpenRoadside: false);
-        // Tier 3: Distant Swiss mountain ridges (480m .. 1050m, 34m spacing)
-        SampleGridTier(cellSizeM: 34.0, minRoadDistM: 480.0, maxRoadDistM: 1050.0, padM: 4.0, allowSparseOpenRoadside: false);
+        SampleGridTier(cellSizeM: 9.5,  minRoadDistM: 3.0,    maxRoadDistM: 165.0,  padM: 3.2, allowSparseOpenRoadside: true,  allowVillageOrchard: false, tierMaxTrees: 3600);
+        // Tier 2: Mid-distance forested slopes & village orchards (165m .. 480m, 19m spacing)
+        SampleGridTier(cellSizeM: 19.0, minRoadDistM: 165.0,  maxRoadDistM: 480.0,  padM: 3.5, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 3200);
+        // Tier 3: Valley-edge ridges & village backdrops (480m .. 1080m, 29m spacing)
+        SampleGridTier(cellSizeM: 29.0, minRoadDistM: 480.0,  maxRoadDistM: 1080.0, padM: 4.0, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 3400);
+        // Tier 4: Distant mountain forest ridges like Lägern across the valley (1080m .. 3150m, 42m dense interlocking canopy!)
+        SampleGridTier(cellSizeM: 42.0, minRoadDistM: 1080.0, maxRoadDistM: 3150.0, padM: 5.0, allowSparseOpenRoadside: false, allowVillageOrchard: false, tierMaxTrees: 5800);
 
         return new Ue5ForestChunkPayload(routeId, centerDistM, trees);
     }
