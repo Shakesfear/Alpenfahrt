@@ -782,7 +782,7 @@ export const App: React.FC = () => {
       };
       setWeather(data.weather);
       setLiveWeatherStatus(
-        `Live (${data.weather.temperatureC.toFixed(1)}°C, ${Math.round(data.weather.windSpeedMs * 3.6)} km/h wind)`,
+        `Live (${data.weather.temperatureC.toFixed(1)}°C · Snow >${Math.round(data.weather.freezingLevelM)}m · ${Math.round(data.weather.windSpeedMs * 3.6)} km/h wind)`,
       );
     } catch {
       setLiveWeatherStatus('Live weather unavailable — using preset');

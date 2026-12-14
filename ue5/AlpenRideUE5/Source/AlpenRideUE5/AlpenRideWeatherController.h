@@ -10,11 +10,16 @@ class ASkyLight;
 class ASkyAtmosphere;
 class AExponentialHeightFog;
 class APostProcessVolume;
+class UInstancedStaticMeshComponent;
+class UStaticMeshComponent;
+class UMaterialParameterCollection;
+class UMaterialInstanceDynamic;
 
 /**
  * Live-drives UE5 DirectionalLight (Swiss latitude solar arc + Golden Hour + Alpine Night),
  * SkyLight bounce, ExponentialHeightFog (altitude-tracking Swiss valley Hochnebel / Snow / Storm),
- * and PostProcessVolume exposure from AlpenRide's WeatherState WebSocket broadcasts.
+ * PostProcessVolume exposure, MPC_AlpenWeather altitude snowline, 3D Alpine Starfield + Moon,
+ * and 3D falling Snowflakes / Rain streaks from AlpenRide's WeatherState WebSocket broadcasts.
  */
 UCLASS()
 class ALPENRIDEUE5_API AAlpenRideWeatherController : public AActor
@@ -39,15 +44,45 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Atmosphere")
     TObjectPtr<APostProcessVolume> PostProcessVolume;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NightSky")
+    TObjectPtr<UInstancedStaticMeshComponent> StarfieldISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NightSky")
+    TObjectPtr<UStaticMeshComponent> MoonMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
+    TObjectPtr<UInstancedStaticMeshComponent> PrecipISM;
+
     void ApplyCurrentWeather();
 
 protected:
     virtual void BeginPlay() override;
+    virtual void Tick(float DeltaTime) override;
 
 private:
+    void BuildStarfieldAndPrecip();
+    void UpdateWeatherMPC();
     void ApplyWeather(const FAlpenRideWeatherState& Weather);
+    void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
 
+    UPROPERTY()
+    TObjectPtr<UMaterialParameterCollection> WeatherMPC;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> PrecipMatDyn;
+
     FAlpenRideWeatherState CachedWeather;
+    double RouteOriginElevationM = 1175.0;
+    double RiderElevationM = 1175.0;
     double LastFogAnchorZ = -1e9;
+    bool bNightStarsVisible = false;
+    bool bPrecipActive = false;
+    bool bPrecipIsSnow = true;
+    bool bBuiltSkyEffects = false;
+
+    TArray<FVector> PrecipRelOffsets;
+    TArray<float> PrecipSpeeds;
+    TArray<float> PrecipPhases;
+    float PrecipTimeSec = 0.0f;
 };

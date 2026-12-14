@@ -8,6 +8,13 @@
 #include "Engine/ExponentialHeightFog.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/PostProcessVolume.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -16,54 +23,181 @@
 
 AAlpenRideWeatherController::AAlpenRideWeatherController()
 {
-    PrimaryActorTick.bCanEverTick = false;
+    PrimaryActorTick.bCanEverTick = true;
+
+    USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("WeatherRoot"));
+    SetRootComponent(Root);
+
+    StarfieldISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("AlpineStarfieldISM"));
+    StarfieldISM->SetupAttachment(Root);
+    StarfieldISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    StarfieldISM->SetCastShadow(false);
+    StarfieldISM->bAffectDistanceFieldLighting = false;
+    StarfieldISM->bDisallowNanite = true;
+    StarfieldISM->bNeverDistanceCull = true;
+    StarfieldISM->SetBoundsScale(1000.0f);
+    StarfieldISM->SetVisibility(false);
+
+    MoonMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("AlpineMoonMesh"));
+    MoonMesh->SetupAttachment(Root);
+    MoonMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    MoonMesh->SetCastShadow(false);
+    MoonMesh->bNeverDistanceCull = true;
+    MoonMesh->SetBoundsScale(1000.0f);
+    MoonMesh->SetVisibility(false);
+
+    PrecipISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("AlpinePrecipISM"));
+    PrecipISM->SetupAttachment(Root);
+    PrecipISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    PrecipISM->SetCastShadow(false);
+    PrecipISM->bAffectDistanceFieldLighting = false;
+    PrecipISM->bDisallowNanite = true;
+    PrecipISM->SetVisibility(false);
+}
+
+void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
+{
+    if (bBuiltSkyEffects) return;
+    bBuiltSkyEffects = true;
+
+    WeatherMPC = LoadObject<UMaterialParameterCollection>(
+        nullptr, TEXT("/Game/AlpenRide/Materials/MPC_AlpenWeather.MPC_AlpenWeather"));
+
+    UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    UMaterialInterface* StarMat = LoadObject<UMaterialInterface>(
+        nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpineStar.M_AlpineStar"));
+    UMaterialInterface* PrecipMat = LoadObject<UMaterialInterface>(
+        nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpinePrecip.M_AlpinePrecip"));
+
+    if (Sphere && StarfieldISM)
+    {
+        StarfieldISM->SetStaticMesh(Sphere);
+        if (StarMat) StarfieldISM->SetMaterial(0, StarMat);
+
+        // 760 crisp Alpine night stars (520 distributed over the sky hemisphere + 240 dense along a tilted Milky Way band!)
+        // Place at 48 km (4,800,000 cm) so stars sit strictly BEHIND distant Swiss Alpine peaks in reversed-Z depth!
+        constexpr double StarDistCm = 4800000.0;
+        TArray<FTransform> StarXforms;
+        StarXforms.Reserve(760);
+
+        for (int32 i = 0; i < 760; ++i)
+        {
+            uint32 h = static_cast<uint32>(i * 747796405u + 2891336453u);
+            h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+            h = (h >> 22u) ^ h;
+
+            const float U1 = static_cast<float>(h & 0xFFFFu) / 65535.0f;
+            const float U2 = static_cast<float>((h >> 16) & 0xFFFFu) / 65535.0f;
+
+            FVector Dir;
+            if (i < 520)
+            {
+                // Uniform upper-hemisphere star distribution (altitude 6 deg .. 89 deg)
+                const float SinEl = 0.10f + U1 * 0.895f;
+                const float CosEl = FMath::Sqrt(FMath::Max(0.0f, 1.0f - SinEl * SinEl));
+                const float Az = U2 * 2.0f * PI;
+                Dir = FVector(CosEl * FMath::Cos(Az), CosEl * FMath::Sin(Az), SinEl);
+            }
+            else
+            {
+                // Tilted Swiss Alpine Milky Way band sweeping NE -> SW across the zenith
+                const float Along = (U1 - 0.5f) * PI * 0.92f;
+                const float Spread = ((U2 - 0.5f) + (((h >> 8) & 0xFF) / 255.0f - 0.5f)) * 0.22f;
+                FVector Local(FMath::Sin(Along), FMath::Sin(Spread), FMath::Cos(Along) * FMath::Cos(Spread));
+                Dir = FRotator(18.0f, 38.0f, 24.0f).RotateVector(Local).GetSafeNormal();
+                if (Dir.Z < 0.08f) Dir.Z = FMath::Abs(Dir.Z) + 0.12f;
+                Dir.Normalize();
+            }
+
+            // Varying apparent star magnitudes (crisp pinpoints + ~32 brighter 1st-magnitude beacon stars)
+            const float MagRand = static_cast<float>((h >> 4) & 0xFFu) / 255.0f;
+            const float StarScale = (i % 24 == 0)
+                ? (145.0f + MagRand * 95.0f)
+                : (65.0f + MagRand * 65.0f);
+            StarXforms.Add(FTransform(FRotator::ZeroRotator, Dir * StarDistCm, FVector(StarScale)));
+        }
+        StarfieldISM->AddInstances(StarXforms, false);
+    }
+
+    if (Sphere && MoonMesh)
+    {
+        MoonMesh->SetStaticMesh(Sphere);
+        if (PrecipMat)
+        {
+            UMaterialInstanceDynamic* MoonDyn = UMaterialInstanceDynamic::Create(PrecipMat, this);
+            if (MoonDyn)
+            {
+                MoonDyn->SetVectorParameterValue(TEXT("PrecipColor"), FLinearColor(10.0f, 10.6f, 12.2f, 1.0f));
+                MoonMesh->SetMaterial(0, MoonDyn);
+            }
+        }
+        // High luminous Alpine Moon in the SSW night sky (45 km away, behind all mountains)
+        const FVector MoonDir = FVector(-0.45f, 0.58f, 0.68f).GetSafeNormal();
+        MoonMesh->SetRelativeLocation(MoonDir * 4500000.0);
+        MoonMesh->SetRelativeScale3D(FVector(1750.0f));
+    }
+
+    if (Sphere && PrecipISM)
+    {
+        PrecipISM->SetStaticMesh(Sphere);
+        if (PrecipMat)
+        {
+            PrecipMatDyn = UMaterialInstanceDynamic::Create(PrecipMat, this);
+            if (PrecipMatDyn)
+            {
+                PrecipISM->SetMaterial(0, PrecipMatDyn);
+            }
+        }
+
+        constexpr int32 NumParticles = 320;
+        PrecipRelOffsets.Reserve(NumParticles);
+        PrecipSpeeds.Reserve(NumParticles);
+        PrecipPhases.Reserve(NumParticles);
+        TArray<FTransform> InitXforms;
+        InitXforms.Reserve(NumParticles);
+
+        for (int32 i = 0; i < NumParticles; ++i)
+        {
+            uint32 h = static_cast<uint32>(i * 2654435761u ^ 0x9e3779b9u);
+            h ^= h >> 16;
+            const float X = ((static_cast<float>(h & 0x3FFu) / 1023.0f) - 0.5f) * 3400.0f;
+            const float Y = ((static_cast<float>((h >> 10) & 0x3FFu) / 1023.0f) - 0.5f) * 3400.0f;
+            const float Z = ((static_cast<float>((h >> 20) & 0x3FFu) / 1023.0f) - 0.35f) * 1800.0f;
+            PrecipRelOffsets.Add(FVector(X, Y, Z));
+            PrecipSpeeds.Add(0.75f + static_cast<float>(h & 0x3Fu) / 128.0f);
+            PrecipPhases.Add(static_cast<float>((h >> 6) & 0xFFu) * 0.025f);
+            InitXforms.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.05f)));
+        }
+        PrecipISM->AddInstances(InitXforms, false);
+    }
 }
 
 void AAlpenRideWeatherController::BeginPlay()
 {
     Super::BeginPlay();
+    BuildStarfieldAndPrecip();
 
     if (UWorld* World = GetWorld())
     {
         if (!SunLight)
         {
-            for (TActorIterator<ADirectionalLight> It(World); It; ++It)
-            {
-                SunLight = *It;
-                break;
-            }
+            for (TActorIterator<ADirectionalLight> It(World); It; ++It) { SunLight = *It; break; }
         }
         if (!SkyLight)
         {
-            for (TActorIterator<ASkyLight> It(World); It; ++It)
-            {
-                SkyLight = *It;
-                break;
-            }
+            for (TActorIterator<ASkyLight> It(World); It; ++It) { SkyLight = *It; break; }
         }
         if (!SkyAtmosphere)
         {
-            for (TActorIterator<ASkyAtmosphere> It(World); It; ++It)
-            {
-                SkyAtmosphere = *It;
-                break;
-            }
+            for (TActorIterator<ASkyAtmosphere> It(World); It; ++It) { SkyAtmosphere = *It; break; }
         }
         if (!HeightFog)
         {
-            for (TActorIterator<AExponentialHeightFog> It(World); It; ++It)
-            {
-                HeightFog = *It;
-                break;
-            }
+            for (TActorIterator<AExponentialHeightFog> It(World); It; ++It) { HeightFog = *It; break; }
         }
         if (!PostProcessVolume)
         {
-            for (TActorIterator<APostProcessVolume> It(World); It; ++It)
-            {
-                PostProcessVolume = *It;
-                break;
-            }
+            for (TActorIterator<APostProcessVolume> It(World); It; ++It) { PostProcessVolume = *It; break; }
         }
     }
 
@@ -72,7 +206,12 @@ void AAlpenRideWeatherController::BeginPlay()
         if (UAlpenRideBridgeSubsystem* Bridge = GI->GetSubsystem<UAlpenRideBridgeSubsystem>())
         {
             Bridge->OnWeatherUpdated.AddUObject(this, &AAlpenRideWeatherController::ApplyWeather);
+            Bridge->OnRouteLoaded.AddUObject(this, &AAlpenRideWeatherController::HandleRouteLoaded);
             Bridge->OnRiderPoseUpdated.AddUObject(this, &AAlpenRideWeatherController::HandlePoseUpdated);
+            if (Bridge->HasActiveRoute())
+            {
+                RouteOriginElevationM = Bridge->GetActiveRoute().OriginElevationM;
+            }
             ApplyWeather(Bridge->GetLatestWeather());
         }
     }
@@ -83,8 +222,16 @@ void AAlpenRideWeatherController::ApplyCurrentWeather()
     ApplyWeather(CachedWeather);
 }
 
-void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& /*Pose*/)
+void AAlpenRideWeatherController::HandleRouteLoaded(const FAlpenRideRouteData& Route)
 {
+    RouteOriginElevationM = Route.OriginElevationM;
+    RiderElevationM = Route.OriginElevationM;
+    UpdateWeatherMPC();
+}
+
+void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
+{
+    RiderElevationM = Pose.ElevationM;
     if (!HeightFog) return;
     UWorld* World = GetWorld();
     if (!World) return;
@@ -102,9 +249,83 @@ void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& /
     }
 }
 
+void AAlpenRideWeatherController::UpdateWeatherMPC()
+{
+    UWorld* World = GetWorld();
+    if (!World || !WeatherMPC) return;
+    UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(WeatherMPC);
+    if (!Inst) return;
+
+    const bool bIsSnowPreset = (CachedWeather.Preset == TEXT("high_pass_snow"));
+    const bool bIsLive = (CachedWeather.Preset == TEXT("live"));
+    const bool bIsStorm = (CachedWeather.Preset == TEXT("thunderstorm"));
+
+    // Compute world-space Z (cm relative to CesiumGeoreference origin) for the live Freezing Level (Nullgradgrenze)!
+    double EffectiveFreezeM = (CachedWeather.FreezingLevelM > 100.0f) ? CachedWeather.FreezingLevelM : 2600.0;
+    if (bIsSnowPreset)
+    {
+        EffectiveFreezeM = FMath::Min(EffectiveFreezeM, RiderElevationM - 150.0);
+    }
+
+    const float SnowLineZCm = static_cast<float>((EffectiveFreezeM - RouteOriginElevationM) * 100.0);
+    const float SnowAmount = (bIsSnowPreset || (bIsLive && EffectiveFreezeM < 2200.0)) ? 1.0f : 0.85f;
+    const float Wetness = bIsStorm ? 0.85f : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f);
+
+    Inst->SetVectorParameterValue(TEXT("SnowParams"), FLinearColor(SnowLineZCm, SnowAmount, Wetness, 0.0f));
+}
+
+void AAlpenRideWeatherController::Tick(float DeltaTime)
+{
+    Super::Tick(DeltaTime);
+
+    UWorld* World = GetWorld();
+    if (!World) return;
+    APlayerController* PC = World->GetFirstPlayerController();
+    APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+    if (!Pawn) return;
+
+    const FVector CamPos = Pawn->GetActorLocation();
+    // Keep starfield dome, moon & precipitation box centered cleanly around the cyclist!
+    if (bNightStarsVisible || bPrecipActive)
+    {
+        SetActorLocation(CamPos);
+    }
+
+    if (bPrecipActive && PrecipISM && PrecipRelOffsets.Num() > 0)
+    {
+        PrecipTimeSec += DeltaTime;
+        const float FallSpeedCmS = bPrecipIsSnow ? 155.0f : 1550.0f;
+        const float WindCmS = FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f) * (bPrecipIsSnow ? 38.0f : 65.0f);
+        const float WindRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+        const FVector WindVec(FMath::Sin(WindRad) * WindCmS, -FMath::Cos(WindRad) * WindCmS, 0.0f);
+
+        const FVector Scale = bPrecipIsSnow ? FVector(0.065f, 0.065f, 0.065f) : FVector(0.018f, 0.018f, 0.58f);
+        const FRotator StreakRot = bPrecipIsSnow ? FRotator::ZeroRotator : FRotator(10.0f, 0.0f, 0.0f);
+
+        TArray<FTransform> Xforms;
+        Xforms.SetNumUninitialized(PrecipRelOffsets.Num());
+        for (int32 i = 0; i < PrecipRelOffsets.Num(); ++i)
+        {
+            FVector& P = PrecipRelOffsets[i];
+            const float Spd = PrecipSpeeds[i];
+            P.Z -= FallSpeedCmS * Spd * DeltaTime;
+            P.X += (WindVec.X + (bPrecipIsSnow ? FMath::Sin(PrecipTimeSec * 2.2f + PrecipPhases[i]) * 55.0f : 0.0f)) * DeltaTime;
+            P.Y += (WindVec.Y + (bPrecipIsSnow ? FMath::Cos(PrecipTimeSec * 1.9f + PrecipPhases[i]) * 55.0f : 0.0f)) * DeltaTime;
+
+            if (P.Z < -450.0f) P.Z += 1800.0f;
+            if (P.X > 1700.0f) P.X -= 3400.0f; else if (P.X < -1700.0f) P.X += 3400.0f;
+            if (P.Y > 1700.0f) P.Y -= 3400.0f; else if (P.Y < -1700.0f) P.Y += 3400.0f;
+
+            Xforms[i] = FTransform(StreakRot, P, Scale);
+        }
+        PrecipISM->BatchUpdateInstancesTransforms(0, Xforms, false, true, true);
+    }
+}
+
 void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Weather)
 {
     CachedWeather = Weather;
+    UpdateWeatherMPC();
 
     const float Hour = FMath::Clamp(Weather.TimeOfDayHours, 0.0f, 24.0f);
     // Swiss latitude (~46.6 deg N): Sunrise ~6:00, Solar Noon ~13:00 (+58 deg), Sunset ~20:00, Night below horizon (-18 deg)
@@ -116,9 +337,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     }
     const float AzimDeg = 102.0f + (Hour - 6.0f) * 11.5f;
 
-    // Daylight [0..1]: 0 at true night (Elev <= -6 deg), 1 above +12 deg
     const float Daylight = FMath::Clamp((ElevDeg + 6.0f) / 18.0f, 0.0f, 1.0f);
-    // Golden Hour peak around Elev 2..12 deg
     const float Golden = FMath::Clamp(1.0f - FMath::Abs(ElevDeg - 6.5f) / 11.5f, 0.0f, 1.0f) * FMath::Clamp((ElevDeg + 4.0f) / 6.0f, 0.0f, 1.0f);
 
     const bool bIsStorm = (Weather.Preset == TEXT("thunderstorm"));
@@ -130,7 +349,22 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     const float Cloud = FMath::Clamp(Weather.CloudCover, 0.0f, 1.0f);
     const float FogFrac = FMath::Clamp(Weather.FogDensity, 0.0f, 1.0f);
 
-    // 1. Directional Sun Light (UE5 Atmosphere Sun: negative pitch points DOWN from sky, positive pitch puts sun BELOW horizon for true night!)
+    // 0. Alpine Night Starfield & Moon visibility + Snow/Rain particle state!
+    bNightStarsVisible = bIsNight || (Daylight < 0.22f);
+    if (StarfieldISM) StarfieldISM->SetVisibility(bNightStarsVisible);
+    if (MoonMesh) MoonMesh->SetVisibility(bNightStarsVisible);
+
+    bPrecipIsSnow = bIsSnow || (RiderElevationM >= Weather.FreezingLevelM - 150.0);
+    bPrecipActive = bIsSnow || bIsStorm || (Weather.PrecipitationMmH > 0.15f);
+    if (PrecipISM) PrecipISM->SetVisibility(bPrecipActive);
+    if (PrecipMatDyn)
+    {
+        PrecipMatDyn->SetVectorParameterValue(
+            TEXT("PrecipColor"),
+            bPrecipIsSnow ? FLinearColor(2.2f, 2.3f, 2.6f, 1.0f) : FLinearColor(0.85f, 0.95f, 1.15f, 1.0f));
+    }
+
+    // 1. Directional Sun Light (negative pitch = sun in sky; positive pitch = sun BELOW horizon for true night sky!)
     if (SunLight && SunLight->GetLightComponent())
     {
         UDirectionalLightComponent* DLC = Cast<UDirectionalLightComponent>(SunLight->GetLightComponent());
@@ -139,18 +373,9 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         if (DLC)
         {
             FLinearColor DayCol = FMath::Lerp(FLinearColor(1.0f, 0.96f, 0.90f), FLinearColor(1.0f, 0.45f, 0.16f), Golden * 0.85f);
-            if (bIsStorm)
-            {
-                DayCol = FLinearColor(0.62f, 0.70f, 0.82f);
-            }
-            else if (bIsSnow)
-            {
-                DayCol = FLinearColor(0.84f, 0.91f, 1.0f);
-            }
-            else if (bIsFog)
-            {
-                DayCol = FLinearColor(0.92f, 0.94f, 0.96f);
-            }
+            if (bIsStorm) DayCol = FLinearColor(0.62f, 0.70f, 0.82f);
+            else if (bIsSnow) DayCol = FLinearColor(0.84f, 0.91f, 1.0f);
+            else if (bIsFog) DayCol = FLinearColor(0.92f, 0.94f, 0.96f);
 
             const FLinearColor NightCol(0.35f, 0.48f, 0.82f);
             DLC->SetLightColor(FMath::Lerp(NightCol, DayCol, Daylight));
@@ -167,7 +392,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
     }
 
-    // 2. SkyLight ambient bounce (re-capture so sky dome & shaded chalets match time of day + storms immediately!)
+    // 2. SkyLight ambient bounce
     if (SkyLight && SkyLight->GetLightComponent())
     {
         USkyLightComponent* SLC = SkyLight->GetLightComponent();
@@ -200,7 +425,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         SLC->RecaptureSky();
     }
 
-    // 3. Altitude-Tracking Exponential Height Fog (always anchored at rider Z so fog/storm/snow works at 400m AND 2,300m!)
+    // 3. Altitude-Tracking Exponential Height Fog (note: low MaxOpacity at night so stars shine cleanly overhead!)
     if (HeightFog && HeightFog->GetComponent())
     {
         if (UWorld* World = GetWorld())
@@ -224,11 +449,11 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         FLinearColor FogCol = FMath::Lerp(FLinearColor(0.58f, 0.76f, 0.96f), FLinearColor(1.0f, 0.54f, 0.25f), Golden * 0.85f);
         if (bIsNight)
         {
-            FogCol = FLinearColor(0.025f, 0.045f, 0.11f);
-            Density = FMath::Max(Density, 0.0035f);
-            Falloff = 0.006f;
-            MaxOpacity = 0.90f;
-            StartDistCm = 1000.0f;
+            FogCol = FLinearColor(0.018f, 0.032f, 0.085f);
+            Density = 0.0018f;
+            Falloff = 0.06f; // Keep valley haze low so overhead stars & Milky Way sparkle crystal-clear!
+            MaxOpacity = 0.55f;
+            StartDistCm = 1400.0f;
         }
         else if (bIsStorm)
         {
@@ -249,10 +474,10 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         else if (bIsSnow)
         {
             FogCol = FLinearColor(0.86f, 0.91f, 0.98f);
-            Density = FMath::Max(Density, 0.032f);
+            Density = FMath::Max(Density, 0.026f);
             Falloff = 0.002f;
-            MaxOpacity = 0.94f;
-            StartDistCm = 260.0f;
+            MaxOpacity = 0.92f;
+            StartDistCm = 350.0f;
         }
         else if (bIsFoehn)
         {
@@ -272,7 +497,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         Fog->MarkRenderStateDirty();
     }
 
-    // 4. PostProcessVolume fixed-range exposure & cinematic color grading (prevents AutoExposure from erasing Night & Thunderstorms!)
+    // 4. PostProcessVolume fixed-range exposure & cinematic color grading
     if (PostProcessVolume)
     {
         FPostProcessSettings& S = PostProcessVolume->Settings;
@@ -281,7 +506,6 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         S.bOverride_AutoExposureBias = true;
         S.bOverride_SceneColorTint = true;
 
-        // Tight physical EV clamp so night stays dark and storms stay moody instead of auto-brightening back to midday!
         S.AutoExposureMinBrightness = 0.75f;
         S.AutoExposureMaxBrightness = 2.20f;
 
@@ -321,6 +545,6 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         S.SceneColorTint = Tint;
     }
 
-    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Weather applied: preset=%s time=%.2fh elev=%.1fdeg fog=%.2f cloud=%.2f night=%d"),
-        *Weather.Preset, Hour, ElevDeg, FogFrac, Cloud, bIsNight ? 1 : 0);
+    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Weather applied: preset=%s time=%.2fh elev=%.1fdeg freeze=%.0fm stars=%d precip=%d(snow=%d)"),
+        *Weather.Preset, Hour, ElevDeg, Weather.FreezingLevelM, bNightStarsVisible ? 1 : 0, bPrecipActive ? 1 : 0, bPrecipIsSnow ? 1 : 0);
 }

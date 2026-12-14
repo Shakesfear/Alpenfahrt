@@ -26,15 +26,94 @@ def inspect_function(path):
     return fn
 
 
-def build_terrain_detail_material():
-    dest = "/Game/AlpenRide/Materials"
-    name = "M_SwissTerrainDetail"
+def get_or_create_material(name, dest):
     path = f"{dest}/{name}"
     if eal.does_asset_exist(path):
-        eal.delete_asset(path)
+        mat = unreal.load_asset(path)
+        if mat:
+            mat_lib.delete_all_material_expressions(mat)
+            return mat, path
+    mat = asset_tools.create_asset(name, dest, unreal.Material, unreal.MaterialFactoryNew())
+    return mat, path
 
-    factory = unreal.MaterialFactoryNew()
-    mat = asset_tools.create_asset(name, dest, unreal.Material, factory)
+
+def build_weather_mpc_and_sky_materials():
+    dest = "/Game/AlpenRide/Materials"
+
+    # 1. Global MaterialParameterCollection MPC_AlpenWeather (driven live by AAlpenRideWeatherController!)
+    mpc_name = "MPC_AlpenWeather"
+    mpc_path = f"{dest}/{mpc_name}"
+    if eal.does_asset_exist(mpc_path):
+        mpc = unreal.load_asset(mpc_path)
+    else:
+        mpc_factory = unreal.MaterialParameterCollectionFactoryNew()
+        mpc = asset_tools.create_asset(mpc_name, dest, unreal.MaterialParameterCollection, mpc_factory)
+    if not mpc:
+        raise RuntimeError(f"Failed to load or create {mpc_path}")
+
+    existing_vecs = list(mpc.get_editor_property("vector_parameters"))
+    vec_param = None
+    for vp in existing_vecs:
+        if str(vp.get_editor_property("parameter_name")) == "SnowParams":
+            vec_param = vp
+            break
+    if vec_param is None:
+        vec_param = unreal.CollectionVectorParameter()
+        vec_param.set_editor_property("parameter_name", "SnowParams")
+    # Default: SnowLineZCm = 140000 cm (+1400m above origin), SnowAmount = 0.85, Wetness = 0.0, NightGlow = 0.0
+    vec_param.set_editor_property("default_value", unreal.LinearColor(140000.0, 0.85, 0.0, 0.0))
+    mpc.set_editor_property("vector_parameters", [vec_param])
+    eal.save_asset(mpc_path, only_if_is_dirty=False)
+    unreal.log(f"[AlpenTerrain] Built & saved {mpc_path}")
+
+    # 2. Unlit Emissive Alpine Night Starfield Material (M_AlpineStar) with natural star color temperatures!
+    star_mat, star_path = get_or_create_material("M_AlpineStar", dest)
+    star_mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+    star_mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    star_mat.set_editor_property("used_with_instanced_static_meshes", True)
+
+    per_rand = mat_lib.create_material_expression(star_mat, unreal.MaterialExpressionPerInstanceRandom, -520, -80)
+    star_hlsl = mat_lib.create_material_expression(star_mat, unreal.MaterialExpressionCustom, -240, -80)
+    star_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    star_hlsl.set_editor_property("description", "AlpineStarColor")
+    si = unreal.CustomInput()
+    si.set_editor_property("input_name", "R")
+    star_hlsl.set_editor_property("inputs", [si])
+    star_hlsl.set_editor_property("code", """
+// Natural stellar color temperatures: blue-white Vega/Rigel, crisp white Sirius/Polaris, warm gold Arcturus/Betelgeuse
+float3 blueStar = float3(0.68, 0.84, 1.00);
+float3 whiteStar = float3(0.98, 0.98, 1.00);
+float3 goldStar = float3(1.00, 0.84, 0.58);
+float3 col = (R < 0.35) ? lerp(blueStar, whiteStar, R / 0.35) : lerp(whiteStar, goldStar, (R - 0.35) / 0.65);
+float mag = 12.0 + pow(frac(R * 17.31), 2.2) * 55.0; // Crisp pinpoint brilliance visible in night sky!
+return col * mag;
+""")
+    must_connect_expr(per_rand, "", star_hlsl, "R")
+    must_connect_prop(star_hlsl, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mat_lib.recompile_material(star_mat)
+    eal.save_asset(star_path, only_if_is_dirty=False)
+    unreal.log(f"[AlpenTerrain] Built & saved {star_path}")
+
+    # 3. Unlit Soft Snow / Rain Particle Material (M_AlpinePrecip)
+    p_mat, precip_path = get_or_create_material("M_AlpinePrecip", dest)
+    p_mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+    p_mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    p_mat.set_editor_property("used_with_instanced_static_meshes", True)
+    p_col = mat_lib.create_material_expression(p_mat, unreal.MaterialExpressionVectorParameter, -260, -60)
+    p_col.set_editor_property("parameter_name", "PrecipColor")
+    p_col.set_editor_property("default_value", unreal.LinearColor(1.8, 1.9, 2.1, 1.0))
+    must_connect_prop(p_col, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mat_lib.recompile_material(p_mat)
+    eal.save_asset(precip_path, only_if_is_dirty=False)
+    unreal.log(f"[AlpenTerrain] Built & saved {precip_path}")
+
+    return mpc
+
+
+def build_terrain_detail_material():
+    mpc = build_weather_mpc_and_sky_materials()
+    dest = "/Game/AlpenRide/Materials"
+    mat, path = get_or_create_material("M_SwissTerrainDetail", dest)
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
     mat.set_editor_property("tangent_space_normal", False)  # World-space triplanar normals — zero quantized-mesh tangent seams!
@@ -208,12 +287,16 @@ return float4(rockUV.x, rockUV.y, grassUV.x, grassUV.y);
     s_grass_n.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
     must_connect_expr(grass_uv, "", s_grass_n, "UVs")
 
-    # 4. Slope-Aware Alpine Cliff & Close-Range Grass Albedo + Roughness HLSL
+    # 4. Slope-Aware Alpine Cliff, Close-Range Grass & Live Altitude Snowline Albedo + Roughness HLSL
+    snow_param = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -520, -440)
+    snow_param.set_editor_property("collection", mpc)
+    snow_param.set_editor_property("parameter_name", "SnowParams")
+
     albedo_hlsl = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, -180)
     albedo_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     albedo_hlsl.set_editor_property("description", "SwissSlopeTriplanarAlbedo")
     a_inputs = []
-    for nm in ["WP", "CP", "WN", "OrthoCol", "RockCol", "StoneCol", "GrassCol"]:
+    for nm in ["WP", "CP", "WN", "OrthoCol", "RockCol", "StoneCol", "GrassCol", "SnowParams"]:
         ci = unreal.CustomInput()
         ci.set_editor_property("input_name", nm)
         a_inputs.append(ci)
@@ -222,8 +305,9 @@ return float4(rockUV.x, rockUV.y, grassUV.x, grassUV.y);
 float distM = length(WP - CP) * 0.01;
 float slope = 1.0 - saturate(WN.z); // 0=flat, 0.15=~32deg, 0.30=~45deg, 0.50=~60deg
 
-// Macro organic noise so cliff/grass transitions look completely natural, never linear bands
+// Macro organic noise so cliff/grass/snow transitions look completely natural, never linear bands
 float n1 = frac(sin(dot(floor(WP.xy / 350.0), float2(127.1, 311.7))) * 43758.5453);
+float nMacro = sin(WP.x * 0.00018) * cos(WP.y * 0.00021) + 0.5 * sin((WP.x + WP.y) * 0.00045);
 float strata = 0.88 + 0.24 * sin(WP.z * 0.018 + sin(WP.x * 0.004) * 2.5);
 
 // 1. Steep roadside cliff / cutbank rock mask (>26deg..42deg within 320m of rider!)
@@ -243,15 +327,36 @@ alpineCliff = lerp(alpineCliff, GrassCol * float3(0.75, 0.88, 0.62), mossCrevice
 
 // 2. Close-range meadow/verge micro-detail (0..130m) so roadside banks look crisp & tactile, not flat satellite pixels!
 float nearGrassFade = saturate((130.0 - distM) / 100.0);
-float grassDetail = dot(GrassCol, float3(0.3, 0.55, 0.15)) * 2.15; // centered around ~1.0
+float grassDetail = dot(GrassCol, float3(0.3, 0.55, 0.15)) * 2.15;
 float3 detailedOrtho = ortho * lerp(1.0, clamp(grassDetail, 0.58, 1.48), nearGrassFade * 0.72);
-// Blend subtle real grass fiber color into close-up green embankments (<45m)
 float isGreenish = smoothstep(0.0, 0.10, ortho.g - ortho.r * 0.88);
 float veryNear = saturate((48.0 - distM) / 36.0);
 detailedOrtho = lerp(detailedOrtho, lerp(detailedOrtho, GrassCol * 0.88, 0.42), isGreenish * veryNear);
 
 float3 finalCol = lerp(detailedOrtho, alpineCliff, cliffMask);
 float finalRough = lerp(0.92, 0.84, cliffMask);
+
+// 3. Live Swiss Winter Mountain Snow driven by MPC_AlpenWeather.SnowParams (X=SnowLineZCm, Y=SnowAmount, Z=Wetness)!
+float snowLineZ = SnowParams.x;
+float snowAmount = saturate(SnowParams.y);
+float wetness = saturate(SnowParams.z);
+
+// Organic windblown altitude snowline transition (~150m transition band + aspect drift)
+float altAboveSnowCm = (WP.z - snowLineZ) + nMacro * 5500.0 + (n1 - 0.5) * 1800.0;
+float altSnow = smoothstep(-2500.0, 12500.0, altAboveSnowCm);
+// Snow settles thickly on meadows & alpine ridges while leaving steep >55deg granite cliff walls streaked with snow
+float slopeSnow = smoothstep(0.44, 0.08, slope + nMacro * 0.05);
+float snowMask = saturate(altSnow * slopeSnow * snowAmount);
+
+float snowSparkle = 0.94 + 0.06 * sin(WP.x * 0.09) * cos(WP.y * 0.09);
+float3 snowCol = float3(0.86, 0.90, 0.96) * snowSparkle;
+finalCol = lerp(finalCol, snowCol, snowMask);
+finalRough = lerp(finalRough, 0.46, snowMask);
+
+// Subtle wet darkening in rain/thunderstorm
+finalCol *= lerp(1.0, 0.76, wetness * (1.0 - snowMask));
+finalRough = lerp(finalRough, 0.34, wetness * (1.0 - snowMask));
+
 return float4(finalCol, finalRough);
 """)
     must_connect_expr(wpos, "", albedo_hlsl, "WP")
@@ -268,6 +373,7 @@ return float4(finalCol, finalRough);
     must_connect_expr(s_rock_d, "", albedo_hlsl, "RockCol")
     must_connect_expr(s_stone_d, "", albedo_hlsl, "StoneCol")
     must_connect_expr(s_grass_d, "", albedo_hlsl, "GrassCol")
+    must_connect_expr(snow_param, "", albedo_hlsl, "SnowParams")
 
     col_rgb = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 140, -240)
     col_rgb.set_editor_property("r", True); col_rgb.set_editor_property("g", True)

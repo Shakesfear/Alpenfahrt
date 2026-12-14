@@ -802,11 +802,27 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
     constexpr int32 MaxTraces = 36; // <0.18ms per tick!
     int32 TracesUsed = 0;
 
+    // Determine live snowline elevation so green roadside grass is suppressed under winter snow!
+    double GrassMaxEleM = 2150.0;
+    if (UGameInstance* GI = GetGameInstance())
+    {
+        if (UAlpenRideBridgeSubsystem* Bridge = GI->GetSubsystem<UAlpenRideBridgeSubsystem>())
+        {
+            const FAlpenRideWeatherState& W = Bridge->GetLatestWeather();
+            double SnowLineM = (W.FreezingLevelM > 100.0f) ? W.FreezingLevelM : 2600.0;
+            if (W.Preset == TEXT("high_pass_snow"))
+            {
+                SnowLineM = FMath::Min(SnowLineM, CurrentRoute.OriginElevationM - 150.0);
+            }
+            GrassMaxEleM = FMath::Min(GrassMaxEleM, SnowLineM + 80.0);
+        }
+    }
+
     for (int32 i = GStart; i <= GEnd && TracesUsed < MaxTraces; ++i)
     {
         if (StationGrassSeeded[i]) continue;
-        // Skip very high rocky summits (>2150m) & tunnels
-        if (CurrentRoute.Stations[i].ElevationM > 2150.0 || CurrentRoute.Stations[i].Structure == TEXT("tunnel"))
+        // Skip snowy winter elevations, very high rocky summits (>2150m), & tunnels
+        if (CurrentRoute.Stations[i].ElevationM > GrassMaxEleM || CurrentRoute.Stations[i].Structure == TEXT("tunnel"))
         {
             StationGrassSeeded[i] = 1;
             continue;
