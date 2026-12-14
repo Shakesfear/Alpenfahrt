@@ -204,7 +204,7 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     AssignMesh(RoadsideShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_02/shrub_02/StaticMeshes/shrub_02_a.shrub_02_a"));
     AssignMesh(HedgeShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_03/shrub_03_1k/StaticMeshes/shrub_03_a.shrub_03_a"));
     AssignMesh(ForestFerns, TEXT("/Game/AlpenRide/Foliage/fern_02/fern_02/StaticMeshes/fern_02_a.fern_02_a"));
-    AssignMesh(GrassClumps, TEXT("/Game/AlpenRide/Foliage/grass_medium_01/grass_medium_01_1k/StaticMeshes/grass_medium_01_tall_a_LOD0.grass_medium_01_tall_a_LOD0"));
+    AssignMesh(GrassClumps, TEXT("/Game/AlpenRide/Foliage/grass_medium_01/grass_medium_01_1k/StaticMeshes/grass_medium_01_large_a_LOD0.grass_medium_01_large_a_LOD0"));
     AssignMesh(DenseGrassB, TEXT("/Game/AlpenRide/Foliage/grass_medium_02/grass_medium_02_1k/StaticMeshes/grass_medium_02_a.grass_medium_02_a"));
     AssignMesh(AlpineRocks, TEXT("/Game/AlpenRide/Foliage/rock_07/rock_07/StaticMeshes/rock_07.rock_07"));
 
@@ -838,7 +838,7 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
                 // Only place lush grass on walkable slopes (not vertical rock faces)
                 if (Hit.ImpactNormal.Z < 0.65f) continue;
 
-                const float Scale = 2.6f + (static_cast<float>((h >> 16) & 0x3F) / 63.0f) * 1.8f;
+                const float Scale = 3.2f + (static_cast<float>((h >> 16) & 0x3F) / 63.0f) * 2.0f;
                 const float Yaw = static_cast<float>((h >> 22) & 0x3F) * (360.0f / 64.0f);
                 const FTransform Xform(FRotator(0.0f, Yaw, 0.0f), Hit.Location - FVector(0.0, 0.0, 2.0), FVector(Scale));
                 if ((h & 1u) == 0u || !DenseGrassB || !DenseGrassB->GetStaticMesh())
