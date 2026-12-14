@@ -131,7 +131,11 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     TallMeadowD = MakeFoliageISM(this, Root, TEXT("TallMeadowD"), false, 14000);
     for (UInstancedStaticMeshComponent* G : { GrassClumps.Get(), DenseGrassB.Get(), MeadowGrassC.Get(), TallMeadowD.Get() })
     {
-        if (G) G->WorldPositionOffsetDisableDistance = 6500; // Crisp live wind wave up to 65m; zero distant VSM thrash!
+        if (G)
+        {
+            G->WorldPositionOffsetDisableDistance = 6500; // Crisp live wind wave up to 65m; zero distant VSM thrash!
+            G->bVisibleInRayTracing = false;              // Prevent 10k tiny grass tufts from triggering RTAS SBT rebuild hitches!
+        }
     }
     AlpineRocks = MakeFoliageISM(this, Root, TEXT("AlpineRocks"), true, 32000);
 
@@ -317,7 +321,7 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
             if (!Item.bIsTree) Item.bPlaced = false;
         }
         LastGrassClearDistM = LastRiderDistanceM;
-        GrassSettleTimerSec = 1.8f;
+        GrassSettleTimerSec = 0.9f;
         bRoadWindowDirty = true;
 
         // If rider jumped > 900m, reset distant trees & fetch a fresh high-density Swiss forest chunk right around the new km!
@@ -429,7 +433,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LastGroundOffsetCm = 0.0;
     bHasGroundOffset = false;
     LastGrassClearDistM = -1e9;
-    GrassSettleTimerSec = 1.6f;
+    GrassSettleTimerSec = 0.9f;
     LocalRoadRefreshCursor = 0;
     for (int32 v = 0; v < 4; ++v)
     {
@@ -1128,18 +1132,19 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         }
     };
 
-    // 1. Seed 10,000-instance Alpine meadow via 1-trace -> 5-tuft tangent-plane micro-patches (<0.20ms CPU, ZERO stutter!)
-    constexpr int32 MaxTraces = 40;
+    // 1. Seed 10,000-instance Alpine meadow outward from rider (ahead first!) via slope-safe tangent micro-patches!
+    constexpr int32 MaxTraces = 48;
     int32 TracesUsed = 0;
 
-    for (int32 i = GStart; i <= GEnd && TracesUsed < MaxTraces; ++i)
+    auto SeedStationGrass = [&](int32 i)
     {
-        if (StationGrassSeeded[i]) continue;
-        if (StationGrounded[i] < 2) continue;
+        if (i < GStart || i > GEnd || TracesUsed >= MaxTraces) return;
+        if (StationGrassSeeded[i]) return;
+        if (StationGrounded[i] < 2) return;
         if (CurrentRoute.Stations[i].ElevationM > GrassMaxEleM || CurrentRoute.Stations[i].Structure == TEXT("tunnel"))
         {
             StationGrassSeeded[i] = 1;
-            continue;
+            return;
         }
 
         const FVector& C = CachedRoadCenters[i];
@@ -1150,8 +1155,6 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         bool bAnyHit = false;
         for (const float Side : { -1.0f, 1.0f })
         {
-            // 7 micro-patches per side per 10m station x 5 tufts/patch = 70 lush overlapping tufts per 10m of road!
-            // Dense right at the asphalt verge (35cm..600cm) tapering naturally out to 22m into Swiss meadows!
             static const float BandOffsets[7] = { 42.0f, 115.0f, 220.0f, 380.0f, 650.0f, 1120.0f, 1780.0f };
             for (int32 g = 0; g < 7 && TracesUsed < MaxTraces; ++g)
             {
@@ -1170,14 +1173,15 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
                 if (FMath::Abs(Hit.Location.Z - C.Z) > 360.0) continue;
 
                 bAnyHit = true;
-                if (Hit.ImpactNormal.Z < 0.70f) continue;
+                if (Hit.ImpactNormal.Z < 0.74f) continue;
 
-                // Build orthonormal tangent basis on Hit.ImpactNormal so all 5 tufts hug the exact hillside slope!
+                // Only expand multi-tuft micro-patches on gently sloped meadows (>0.86 normal Z); keep exact hit on steeper banks so no tuft hangs past a cliff lip!
                 const FVector Nrm = Hit.ImpactNormal.GetSafeNormal();
                 const FVector T1 = FVector::CrossProduct(Nrm, FMath::Abs(Nrm.X) < 0.9f ? FVector::ForwardVector : FVector::RightVector).GetSafeNormal();
                 const FVector T2 = FVector::CrossProduct(Nrm, T1).GetSafeNormal();
-                const float PatchSpread = (g < 3) ? 85.0f : 145.0f;
-                const int32 TuftsInPatch = (g < 4) ? 5 : 4;
+                const bool bFlatMeadow = (Nrm.Z > 0.86f);
+                const float PatchSpread = bFlatMeadow ? ((g < 3) ? 62.0f : 95.0f) : 20.0f;
+                const int32 TuftsInPatch = bFlatMeadow ? ((g < 4) ? 5 : 4) : 1;
 
                 for (int32 t = 0; t < TuftsInPatch; ++t)
                 {
@@ -1186,17 +1190,15 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
                     th ^= th >> 22u;
 
                     const float Ang = (static_cast<float>(th & 0xFFu) / 255.0f) * 2.0f * PI;
-                    const float Rad = (t == 0) ? 0.0f : (25.0f + (static_cast<float>((th >> 8) & 0xFFu) / 255.0f) * PatchSpread);
+                    const float Rad = (t == 0) ? 0.0f : (18.0f + (static_cast<float>((th >> 8) & 0xFFu) / 255.0f) * PatchSpread);
                     const FVector Offset = (T1 * FMath::Cos(Ang) + T2 * FMath::Sin(Ang)) * Rad;
                     const FVector TuftPos = Hit.Location + Offset;
 
-                    // Keep verge tufts strictly off the asphalt carriageway!
                     const double DistFromCenter = FMath::Abs(FVector::DotProduct(TuftPos - C, R));
                     if (DistFromCenter < HalfW + 28.0) continue;
 
                     const uint8 VarIdx = static_cast<uint8>((th >> 16) & 3u);
                     const float R01 = static_cast<float>((th >> 18) & 0x3Fu) / 63.0f;
-                    // Natural overlapping meadow scales: low lush cushions (0,2) = 1.6..2.6x; tall meadow plumes (1,3) = 1.0..1.75x
                     const float Scale = (VarIdx == 0 || VarIdx == 2) ? (1.60f + R01 * 1.00f) : (1.00f + R01 * 0.75f);
                     const float Yaw = static_cast<float>((th >> 24) & 0x3Fu) * (360.0f / 64.0f);
                     UpsertGrassInstance(VarIdx, CurrentRoute.Stations[i].DistanceM, TuftPos, Nrm, Scale, Yaw);
@@ -1207,7 +1209,11 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         {
             StationGrassSeeded[i] = 1;
         }
-    }
+    };
+
+    // Seed right ahead of the rider FIRST (CenterIdx .. GEnd), then slightly behind!
+    for (int32 i = CenterIdx; i <= GEnd && TracesUsed < MaxTraces; ++i) SeedStationGrass(i);
+    for (int32 i = CenterIdx - 1; i >= GStart && TracesUsed < MaxTraces; --i) SeedStationGrass(i);
 
     // 2. Smooth in-place ground verifier: re-snap 16 active grass tufts per tick if Cesium refines a tile underneath!
     int32 TotalSlots = 0;

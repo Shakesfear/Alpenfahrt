@@ -77,24 +77,16 @@ void AAlpenRideGameMode::StartPlay()
         SLC->RecaptureSky();
     }
 
-    // 4. Ray-Marched 3D Volumetric Alpine Clouds (weather-driven M_AlpenVolumetricCloud with fallback)
+    // 4. Ray-Marched 3D Volumetric Alpine Clouds (Engine multi-scattering material — avoids NaN blackouts!)
     AVolumetricCloud* Clouds = World->SpawnActor<AVolumetricCloud>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
     if (Clouds)
     {
         if (UVolumetricCloudComponent* VCC = Clouds->FindComponentByClass<UVolumetricCloudComponent>())
         {
-            VCC->SetLayerBottomAltitude(2.4f); // Real Swiss Alpine cumulus base ~2,400m above valley
-            VCC->SetLayerHeight(5.2f);
-            VCC->SetTracingStartMaxDistance(180.0f);
-            VCC->SetTracingMaxDistance(120.0f);
-            UMaterialInterface* CloudMat = LoadObject<UMaterialInterface>(
-                nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpenVolumetricCloud.M_AlpenVolumetricCloud"));
-            if (!CloudMat)
-            {
-                CloudMat = LoadObject<UMaterialInterface>(
-                    nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst"));
-            }
-            if (CloudMat)
+            VCC->SetLayerBottomAltitude(2.8f);
+            VCC->SetLayerHeight(5.0f);
+            if (UMaterialInterface* CloudMat = LoadObject<UMaterialInterface>(
+                nullptr, TEXT("/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst")))
             {
                 VCC->SetMaterial(CloudMat);
             }
@@ -148,7 +140,7 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Ground trees, grass, side roads & camera onto swissALTI3D (zero-thrash with patched Cesium3DTileset)
-        SwissTerrain->SetMaximumScreenSpaceError(6.5); // High-precision Alpine terrain contours on RTX 5090 (patched zero-thrash collision!)
+        SwissTerrain->SetMaximumScreenSpaceError(9.0); // Crisp Alpine contours with ZERO VSM Non-Nanite queue overflow!
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
         SwissTerrain->EnableFrustumCulling = true;
