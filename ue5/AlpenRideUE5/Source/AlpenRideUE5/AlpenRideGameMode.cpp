@@ -136,7 +136,7 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetMaximumScreenSpaceError(3.5); // Crisp 50cm swissALTI3D + instant distant Alpine peaks at 60-100 FPS!
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
-        SwissTerrain->LoadingDescendantLimit = 64;
+        SwissTerrain->LoadingDescendantLimit = 24; // Avoid Chaos physics-mesh cooking spikes while cycling fast
         SwissTerrain->MaximumCachedBytes = 2LL * 1024LL * 1024LL * 1024LL;
 
         if (UMaterialInterface* TerrainMat = LoadObject<UMaterialInterface>(

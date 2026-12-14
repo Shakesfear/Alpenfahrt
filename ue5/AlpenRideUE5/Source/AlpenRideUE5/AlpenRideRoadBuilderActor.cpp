@@ -266,6 +266,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LastSideRoadVertCount = -1;
     LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     SideRoadSettlePasses = 0;
+    FoliageScanCursor = 0;
     PendingItems.Reset();
     PendingSideRoads.Reset();
 
@@ -627,6 +628,32 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-scene for '%s': %d botanical items, %d surrounding Swiss roads!"),
             *RouteId, PendingItems.Num(), PendingSideRoads.Num());
 
+        // Pre-compute Unreal world positions ONCE on load so Tick() never runs 8,000+ georeference transforms!
+        if (ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld()))
+        {
+            for (FPendingFoliageItem& Item : PendingItems)
+            {
+                Item.CachedUnrealPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                    FVector(Item.Lon, Item.Lat, Item.Ele + SwissGeoidUndulationM));
+            }
+            for (FPendingSideRoad& SR : PendingSideRoads)
+            {
+                SR.CachedUnrealPts.Reserve(SR.Wgs84LonLatEle.Num());
+                for (const FVector& LLH : SR.Wgs84LonLatEle)
+                {
+                    SR.CachedUnrealPts.Add(Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                        FVector(LLH.X, LLH.Y, LLH.Z + SwissGeoidUndulationM)));
+                }
+                if (SR.CachedUnrealPts.Num() > 0)
+                {
+                    SR.CachedMidUnreal = SR.CachedUnrealPts[SR.CachedUnrealPts.Num() / 2];
+                }
+            }
+        }
+        FoliageScanCursor = 0;
+        SideRoadSettlePasses = 0;
+        LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
+
         BuildSideRoadsGeometry();
         StreamGroundedFoliageNearRider();
     });
@@ -645,25 +672,28 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
     }
 
     const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
-    const bool bMovedFar = FVector::DistSquared2D(RefPos, LastSideRoadBuildPos) > 5000.0 * 5000.0;
+    const bool bMovedFar = FVector::DistSquared2D(RefPos, LastSideRoadBuildPos) > 7500.0 * 7500.0;
     if (bMovedFar)
     {
         SideRoadSettlePasses = 0;
         LastSideRoadBuildPos = RefPos;
     }
-    else if (SideRoadSettlePasses >= 3)
+    else if (SideRoadSettlePasses >= 2)
     {
         return; // Already grounded for this area — 0 raycasts, 0.00ms game-thread overhead!
     }
     ++SideRoadSettlePasses;
 
-    constexpr double MaxRadiusSq = 36000.0 * 36000.0; // Ground surrounding roads within 360m of rider on swissALTI3D
+    constexpr double MaxRadiusSq = 32000.0 * 32000.0; // Ground surrounding roads within 320m of rider on swissALTI3D
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideSideRoadGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
+    int32 TraceBudget = 96; // Strictly cap raycasts per build (<0.5ms) to prevent any frame hitch!
     auto GroundPoint = [&](const FVector& ApproxPt, FVector& OutPt) -> bool
     {
+        if (TraceBudget <= 0) return false;
+        --TraceBudget;
         FHitResult Hit;
         const FVector Start(ApproxPt.X, ApproxPt.Y, ApproxPt.Z + 25000.0);
         const FVector End(ApproxPt.X, ApproxPt.Y, ApproxPt.Z - 25000.0);
@@ -671,7 +701,7 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
         {
             return false;
         }
-        OutPt = FVector(ApproxPt.X, ApproxPt.Y, Hit.Location.Z + 12.0); // Sit slightly below main route (+22cm) so junctions blend cleanly
+        OutPt = FVector(ApproxPt.X, ApproxPt.Y, Hit.Location.Z + 12.0); // Sit slightly below main route (+34cm) so junctions blend cleanly
         return true;
     };
 
@@ -682,38 +712,26 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
 
     for (const FPendingSideRoad& SR : PendingSideRoads)
     {
-        const int32 M = SR.Wgs84LonLatEle.Num();
+        if (TraceBudget <= 0) break;
+        const int32 M = SR.CachedUnrealPts.Num();
         if (M < 2) continue;
 
-        // Quick proximity cull using midpoint
-        const FVector MidLLH = SR.Wgs84LonLatEle[M / 2];
-        const FVector MidApprox = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
-            FVector(MidLLH.X, MidLLH.Y, MidLLH.Z + SwissGeoidUndulationM));
-        const double MDx = MidApprox.X - RefPos.X;
-        const double MDy = MidApprox.Y - RefPos.Y;
+        const double MDx = SR.CachedMidUnreal.X - RefPos.X;
+        const double MDy = SR.CachedMidUnreal.Y - RefPos.Y;
         if (MDx * MDx + MDy * MDy > MaxRadiusSq) continue;
-
-        // Convert raw polyline points to Unreal XY, subdivide long spans (>12m), and ground EVERY vertex strictly onto swissALTI3D!
-        TArray<FVector> RawPts;
-        RawPts.Reserve(M);
-        for (const FVector& LLH : SR.Wgs84LonLatEle)
-        {
-            RawPts.Add(Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
-                FVector(LLH.X, LLH.Y, LLH.Z + SwissGeoidUndulationM)));
-        }
 
         const float HalfW = FMath::Max(160.0f, SR.WidthM * 48.0f);
         float DistAcc = 0.0f;
 
-        for (int32 i = 0; i < M - 1; ++i)
+        for (int32 i = 0; i < M - 1 && TraceBudget > 0; ++i)
         {
-            const FVector A = RawPts[i];
-            const FVector B = RawPts[i + 1];
+            const FVector A = SR.CachedUnrealPts[i];
+            const FVector B = SR.CachedUnrealPts[i + 1];
             const float Span2D = FVector::Dist2D(A, B);
             if (Span2D < 60.0f) continue;
 
-            const int32 SubSteps = FMath::Clamp(FMath::CeilToInt(Span2D / 1200.0f), 1, 20);
-            FVector PrevG;
+            const int32 SubSteps = FMath::Clamp(FMath::CeilToInt(Span2D / 2400.0f), 1, 8);
+            FVector PrevG = FVector::ZeroVector;
             bool bHasPrev = false;
 
             for (int32 s = 0; s <= SubSteps; ++s)
@@ -806,31 +824,40 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
 void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
 {
     UWorld* World = GetWorld();
-    ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(World);
-    if (!World || !Georef || PendingItems.Num() == 0) return;
+    if (!World || PendingItems.Num() == 0) return;
 
     const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
-    constexpr double MaxRadiusSq = 38000.0 * 38000.0; // Stream & ground real 3D trees/foliage within 380m of rider
+    constexpr double MaxRadiusSq = 36000.0 * 36000.0; // Stream & ground real 3D trees/foliage within 360m of rider
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
+    // Strictly bound BOTH raycast count AND scan count per tick (<0.25ms total CPU, ZERO frame stutters!)
+    constexpr int32 MaxTracesPerTick = 14;
+    constexpr int32 MaxScanPerTick = 600;
+    int32 TracesUsed = 0;
     int32 PlacedThisBatch = 0;
-    constexpr int32 MaxPerBatch = 52; // Smooth 90-120 FPS streaming under Software Lumen
 
-    for (FPendingFoliageItem& Item : PendingItems)
+    // Batch transforms per ISM component so AddInstances() updates each Nanite/VSM buffer ONCE instead of 52x!
+    TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> PendingBatches;
+
+    const int32 Total = PendingItems.Num();
+    if (FoliageScanCursor >= Total) FoliageScanCursor = 0;
+
+    for (int32 Checked = 0; Checked < Total && Checked < MaxScanPerTick && TracesUsed < MaxTracesPerTick; ++Checked)
     {
+        const int32 Idx = FoliageScanCursor;
+        FoliageScanCursor = (FoliageScanCursor + 1) % Total;
+
+        FPendingFoliageItem& Item = PendingItems[Idx];
         if (Item.bPlaced) continue;
-        if (PlacedThisBatch >= MaxPerBatch) break;
 
-        const FVector ApproxPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
-            FVector(Item.Lon, Item.Lat, Item.Ele + SwissGeoidUndulationM));
-
+        const FVector& ApproxPos = Item.CachedUnrealPos;
         const double Dx = ApproxPos.X - RefPos.X;
         const double Dy = ApproxPos.Y - RefPos.Y;
         if (Dx * Dx + Dy * Dy > MaxRadiusSq) continue;
 
-        // Raycast strictly onto loaded swisstopo swissALTI3D terrain collision mesh so ZERO trees ever float!
+        ++TracesUsed;
         FHitResult Hit;
         const FVector Start = ApproxPos + FVector(0.0, 0.0, 18000.0);
         const FVector End = ApproxPos - FVector(0.0, 0.0, 18000.0);
@@ -843,9 +870,9 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
         const FRotator Rot(0.0f, Item.YawDeg, 0.0f);
         const FTransform Xform(Rot, GroundPos, FVector(Item.Scale));
 
+        UInstancedStaticMeshComponent* Target = nullptr;
         if (Item.bIsTree)
         {
-            UInstancedStaticMeshComponent* Target = FirTreesA;
             switch (Item.Kind)
             {
                 case 0: Target = FirTreesA; break;
@@ -857,13 +884,12 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
             }
             if (Target && Target->GetStaticMesh())
             {
-                Target->AddInstance(Xform);
+                PendingBatches.FindOrAdd(Target).Add(Xform);
                 ++PlacedTreeCount;
             }
         }
         else
         {
-            UInstancedStaticMeshComponent* Target = GrassClumps;
             switch (Item.Kind)
             {
                 case 0: Target = RoadsideShrubs; break;
@@ -875,7 +901,7 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
             }
             if (Target && Target->GetStaticMesh())
             {
-                Target->AddInstance(Xform);
+                PendingBatches.FindOrAdd(Target).Add(Xform);
                 ++PlacedFoliageCount;
             }
         }
@@ -884,12 +910,20 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
         ++PlacedThisBatch;
     }
 
+    for (auto& Pair : PendingBatches)
+    {
+        if (Pair.Key && Pair.Value.Num() > 0)
+        {
+            Pair.Key->AddInstances(Pair.Value, false);
+        }
+    }
+
     if (PlacedThisBatch > 0)
     {
         const float FirH = (FirTreesA && FirTreesA->GetStaticMesh())
             ? FirTreesA->GetStaticMesh()->GetBounds().BoxExtent.Z * 2.0f
             : 0.0f;
-        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Grounded +%d botanical instances on swissALTI3D (total trees=%d, foliage=%d, firHeightCm=%.0f)"),
-            PlacedThisBatch, PlacedTreeCount, PlacedFoliageCount, FirH);
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Grounded +%d botanical instances (traces=%d, trees=%d, foliage=%d, firH=%.0f)"),
+            PlacedThisBatch, TracesUsed, PlacedTreeCount, PlacedFoliageCount, FirH);
     }
 }

@@ -14,7 +14,8 @@ struct FPendingFoliageItem
     double Lat = 0.0;
     double Lon = 0.0;
     double Ele = 0.0;
-    int32 Kind = 0; // Trees: 0=FirA, 1=FirB, 2=PineA, 3=PineB, 4=Broadleaf | Foliage: 0=Shrub, 1=Fern, 2=Rock, 3=Grass
+    FVector CachedUnrealPos = FVector::ZeroVector;
+    int32 Kind = 0; // Trees: 0=FirA, 1=FirB, 2=PineA, 3=PineB, 4=BroadleafA, 5=BroadleafB | Foliage: 0=Shrub, 1=Fern, 2=Rock, 3=GrassA, 4=Hedge, 5=GrassB
     float Scale = 1.0f;
     float YawDeg = 0.0f;
     bool bIsTree = true;
@@ -24,6 +25,8 @@ struct FPendingFoliageItem
 struct FPendingSideRoad
 {
     float WidthM = 5.0f;
+    FVector CachedMidUnreal = FVector::ZeroVector;
+    TArray<FVector> CachedUnrealPts;
     TArray<FVector> Wgs84LonLatEle; // X=Lon, Y=Lat, Z=EleM
 };
 
@@ -150,6 +153,7 @@ private:
     FVector LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     int32 LastSideRoadVertCount = -1;
     int32 SideRoadSettlePasses = 0;
+    int32 FoliageScanCursor = 0;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;
