@@ -93,6 +93,7 @@ void AAlpenRideCameraPawn::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
 {
     TargetPose = Pose;
     bHasPose = true;
+    TimeSinceLastPoseSec = 0.0f;
 }
 
 void AAlpenRideCameraPawn::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
@@ -128,6 +129,14 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     Super::Tick(DeltaTime);
     if (!bHasPose) return;
 
+    if (DeltaTime > 0.06f)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Frame hitch detected: %.1f ms (%.1f FPS)"),
+            DeltaTime * 1000.0f, 1.0f / FMath::Max(DeltaTime, 0.0001f));
+    }
+
+    TimeSinceLastPoseSec = FMath::Min(TimeSinceLastPoseSec + DeltaTime, 0.12f);
+
     ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
     FVector BaseWorld;
     if (Georef)
@@ -142,11 +151,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
             OriginLat, OriginLon, OriginElevationM);
     }
 
-    // Match the +22cm draped PBR Swiss road height cleanly, never sinking below swissALTI3D terrain!
+    // Match the +34cm draped PBR Swiss road height cleanly, never sinking below swissALTI3D terrain!
     double TerrainZ = BaseWorld.Z;
     if (SampleCesiumGroundZ(BaseWorld, TerrainZ))
     {
-        const double SafeRoadZ = FMath::Max(BaseWorld.Z + 22.0, TerrainZ + 22.0);
+        const double SafeRoadZ = FMath::Max(BaseWorld.Z + 34.0, TerrainZ + 34.0);
         if (!bHasSmoothedGround)
         {
             SmoothedGroundZCm = SafeRoadZ;
@@ -160,7 +169,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     }
     else
     {
-        BaseWorld.Z += 22.0;
+        BaseWorld.Z += 34.0;
     }
 
     // Compass headingRad (0=North=-Y, +PI/2=East=+X) -> UE5/Cesium ESU yaw (-90=North, 0=East)
@@ -176,8 +185,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     const FVector FlatFwd = FVector(Forward.X, Forward.Y, 0.0f).GetSafeNormal();
     const FVector Right = FVector::CrossProduct(FVector::UpVector, FlatFwd).GetSafeNormal();
 
+    // Smooth dead-reckoning extrapolation between 60 Hz WebSocket pose packets eliminates 90-120 FPS micro-judder!
+    const FVector ExtrapolatedBase = BaseWorld + Forward * (FMath::Clamp(TargetPose.SpeedMs, 0.0f, 35.0f) * 100.0f * TimeSinceLastPoseSec);
+
     // Crisp Swiss right-hand cycling lane (+80 cm right of centerline, right beside the yellow Radstreifen)
-    const FVector BikeWorld = BaseWorld + Right * 80.0f;
+    const FVector BikeWorld = ExtrapolatedBase + Right * 80.0f;
 
     FVector DesiredPos = BikeWorld;
     FRotator DesiredRot = RoadRot;

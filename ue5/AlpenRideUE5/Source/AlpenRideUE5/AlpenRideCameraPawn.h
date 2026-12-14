@@ -51,6 +51,7 @@ private:
     bool bInitialized = false;
     bool bHasSmoothedGround = false;
     double SmoothedGroundZCm = 0.0;
+    float TimeSinceLastPoseSec = 0.0f;
     float DroneAngleRad = 0.0f;
     float CurrentTimeOfDayHours = 9.0f;
     FVector SmoothPos = FVector(65.0f, 0.0f, 150.0f);

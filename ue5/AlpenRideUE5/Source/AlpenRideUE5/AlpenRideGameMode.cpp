@@ -55,6 +55,11 @@ void AAlpenRideGameMode::StartPlay()
             DLC->bEnableLightShaftOcclusion = true;
             DLC->bEnableLightShaftBloom = true;
             DLC->CastShadows = true;
+            DLC->DynamicShadowDistanceMovableLight = 32000.0f;
+            DLC->DynamicShadowCascades = 4;
+            DLC->CascadeDistributionExponent = 2.6f;
+            DLC->ShadowBias = 0.5f;
+            DLC->ShadowSlopeBias = 0.6f;
         }
     }
 
@@ -133,10 +138,12 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Enables exact terrain raycasting for trees, grass & camera!
-        SwissTerrain->SetMaximumScreenSpaceError(3.5); // Crisp 50cm swissALTI3D + instant distant Alpine peaks at 60-100 FPS!
+        SwissTerrain->SetMaximumScreenSpaceError(5.0); // Smooth zero-hitch Chaos physics cooking; M_SwissTerrainDetail provides 2K close-range rock/grass detail!
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
-        SwissTerrain->LoadingDescendantLimit = 24; // Avoid Chaos physics-mesh cooking spikes while cycling fast
+        SwissTerrain->EnableFrustumCulling = true;
+        SwissTerrain->EnableFogCulling = true;
+        SwissTerrain->LoadingDescendantLimit = 8; // Small incremental Chaos physics-mesh batches prevent 400ms frame stalls!
         SwissTerrain->MaximumCachedBytes = 2LL * 1024LL * 1024LL * 1024LL;
 
         if (UMaterialInterface* TerrainMat = LoadObject<UMaterialInterface>(

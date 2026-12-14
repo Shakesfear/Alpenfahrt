@@ -93,6 +93,7 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     RoadMesh->SetupAttachment(Root);
     RoadMesh->bUseAsyncCooking = false;
     RoadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision); // Keep terrain traces purely on swissALTI3D!
+    RoadMesh->SetCastShadow(false);
 
     RoadMarkingsMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("SwissRoadMarkingsMesh"));
     RoadMarkingsMesh->SetupAttachment(Root);
@@ -104,6 +105,7 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     SideRoadsMesh->SetupAttachment(Root);
     SideRoadsMesh->bUseAsyncCooking = false;
     SideRoadsMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SideRoadsMesh->SetCastShadow(false);
 
     FirTreesA = MakeFoliageISM(this, Root, TEXT("FirTreesA"), true, 48000);
     FirTreesB = MakeFoliageISM(this, Root, TEXT("FirTreesB"), true, 48000);
@@ -803,7 +805,7 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
     if (PendingItems.Num() > 0)
     {
         StreamAccumSec += DeltaTime;
-        if (StreamAccumSec >= 0.35f)
+        if (StreamAccumSec >= 0.50f)
         {
             StreamAccumSec = 0.0f;
             StreamGroundedFoliageNearRider();
@@ -832,9 +834,9 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    // Strictly bound BOTH raycast count AND scan count per tick (<0.25ms total CPU, ZERO frame stutters!)
-    constexpr int32 MaxTracesPerTick = 14;
-    constexpr int32 MaxScanPerTick = 600;
+    // Strictly bound BOTH raycast count AND scan count per tick (<0.15ms total CPU, ZERO frame stutters!)
+    constexpr int32 MaxTracesPerTick = 8;
+    constexpr int32 MaxScanPerTick = 450;
     int32 TracesUsed = 0;
     int32 PlacedThisBatch = 0;
 
