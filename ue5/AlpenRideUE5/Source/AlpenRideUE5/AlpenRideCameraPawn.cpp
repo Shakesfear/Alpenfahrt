@@ -111,13 +111,13 @@ bool AAlpenRideCameraPawn::SampleCesiumGroundZ(const FVector& ApproxWorldPos, do
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideGroundSnap), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 3000.0);
-    const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 3000.0);
+    const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 25000.0);
+    const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 25000.0);
 
     FHitResult Hit;
     if (World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_Visibility, QueryParams))
     {
-        if (FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z) < 2000.0)
+        if (FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z) < 20000.0)
         {
             OutGroundZCm = Hit.Location.Z;
             return true;

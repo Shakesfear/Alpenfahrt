@@ -305,9 +305,12 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
 
     const int32 N = Route.Stations.Num();
     CachedRoadCenters.Reset(N);
+    CachedRawRoadZ.Reset(N);
     CachedRoadRights.Reset(N);
     CachedRoadCumLenCm.SetNumUninitialized(N);
     StationGrounded.Init(0, N);
+    LastGroundOffsetCm = 0.0;
+    bHasGroundOffset = false;
 
     // +28cm vertical lift over swissALTI3D DEM prevents quantized-mesh chords from poking through hairpins while slimmer stone skirts seal both edges!
     constexpr double RoadLiftCm = 28.0;
@@ -320,6 +323,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
             : Wgs84ToUnrealCm(St.Latitude, St.Longitude, St.ElevationM, Route.OriginLat, Route.OriginLon, Route.OriginElevationM);
         P.Z += RoadLiftCm;
         CachedRoadCenters.Add(P);
+        CachedRawRoadZ.Add(P.Z);
     }
 
     for (int32 i = 0; i < N; ++i)
@@ -635,36 +639,73 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideRoadGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    constexpr int32 MaxTraces = 48; // <0.25ms per tick!
+    constexpr int32 MaxTraces = 64; // <0.30ms per tick!
     int32 TracesUsed = 0;
     int32 NewlyGrounded = 0;
     int32 MinChanged = N;
     int32 MaxChanged = -1;
 
-    for (int32 i = GStart; i <= GEnd && TracesUsed < MaxTraces; ++i)
+    // Ground OUTWARD from rider (ahead first, then behind) so the road directly ahead is ALWAYS grounded first!
+    auto TryGroundStation = [&](int32 i)
     {
-        if (StationGrounded[i]) continue;
-
+        if (i < GStart || i > GEnd || StationGrounded[i] || TracesUsed >= MaxTraces) return;
         ++TracesUsed;
         const FVector& Cur = CachedRoadCenters[i];
         FHitResult Hit;
-        const FVector Start(Cur.X, Cur.Y, Cur.Z + 18000.0);
-        const FVector End(Cur.X, Cur.Y, Cur.Z - 18000.0);
+        const FVector Start(Cur.X, Cur.Y, CachedRawRoadZ[i] + 30000.0);
+        const FVector End(Cur.X, Cur.Y, CachedRawRoadZ[i] - 30000.0);
         if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams))
         {
-            if (FMath::Abs(Hit.Location.Z - Cur.Z) < 3500.0) // Correct up to +-35m GPX barometric drift & false bridge jumps!
+            const double NewZ = Hit.Location.Z + 28.0;
+            if (FMath::Abs(NewZ - CachedRawRoadZ[i]) < 20000.0) // Pure swissALTI3D hit (covers +-200m Alpine spline/baro drift!)
             {
-                CachedRoadCenters[i].Z = Hit.Location.Z + 28.0;
+                CachedRoadCenters[i].Z = NewZ;
                 StationGrounded[i] = 1;
+                LastGroundOffsetCm = NewZ - CachedRawRoadZ[i];
+                bHasGroundOffset = true;
                 ++NewlyGrounded;
                 MinChanged = FMath::Min(MinChanged, i);
                 MaxChanged = FMath::Max(MaxChanged, i);
             }
         }
+    };
+
+    const int32 MaxSpan = FMath::Max(GEnd - CenterIdx, CenterIdx - GStart);
+    for (int32 Step = 0; Step <= MaxSpan && TracesUsed < MaxTraces; ++Step)
+    {
+        TryGroundStation(CenterIdx + Step);
+        if (Step > 0) TryGroundStation(CenterIdx - Step);
     }
 
     if (NewlyGrounded > 0)
     {
+        // Propagate nearest grounded terrain offset to any still-ungrounded stations in the visible window so NO frontier step/wall can EVER appear!
+        const int32 PropStart = FMath::Max(0, CenterIdx - 60);
+        const int32 PropEnd = FMath::Min(N - 1, CenterIdx + 260);
+        double CurOffset = bHasGroundOffset ? LastGroundOffsetCm : 0.0;
+        for (int32 i = PropStart; i <= PropEnd; ++i)
+        {
+            if (StationGrounded[i])
+            {
+                CurOffset = CachedRoadCenters[i].Z - CachedRawRoadZ[i];
+            }
+            else
+            {
+                CachedRoadCenters[i].Z = CachedRawRoadZ[i] + CurOffset;
+            }
+        }
+        for (int32 i = PropEnd; i >= PropStart; --i)
+        {
+            if (StationGrounded[i])
+            {
+                CurOffset = CachedRoadCenters[i].Z - CachedRawRoadZ[i];
+            }
+            else if (i < MinChanged)
+            {
+                CachedRoadCenters[i].Z = CachedRawRoadZ[i] + CurOffset;
+            }
+        }
+
         // Smooth grounded station heights (2 passes) so road transitions stay silky-smooth across terrain triangles!
         const int32 SmoothLo = FMath::Max(1, MinChanged - 2);
         const int32 SmoothHi = FMath::Min(N - 2, MaxChanged + 2);

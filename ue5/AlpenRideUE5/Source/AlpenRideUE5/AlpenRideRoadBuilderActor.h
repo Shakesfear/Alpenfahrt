@@ -160,9 +160,12 @@ private:
     int32 FoliageScanCursor = 0;
 
     TArray<FVector> CachedRoadCenters;
+    TArray<double> CachedRawRoadZ;
     TArray<FVector> CachedRoadRights;
     TArray<double> CachedRoadCumLenCm;
     TArray<uint8> StationGrounded;
+    double LastGroundOffsetCm = 0.0;
+    bool bHasGroundOffset = false;
     int32 LastRoadWindowStart = -1;
     int32 LastRoadWindowEnd = -1;
     bool bRoadWindowDirty = false;
