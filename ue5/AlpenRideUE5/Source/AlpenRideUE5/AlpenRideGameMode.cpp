@@ -34,7 +34,7 @@ void AAlpenRideGameMode::StartPlay()
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
     // 1. UE 5.9 Physical SkyAtmosphere (Rayleigh + Mie Swiss High-Altitude Scattering)
-    World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
+    ASkyAtmosphere* SkyAtmo = World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
 
     // 2. Physically-Based Alpine Directional Sun Light (Atmosphere Sun + Soft Shadows + God Rays)
     ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(
@@ -211,7 +211,11 @@ void AAlpenRideGameMode::StartPlay()
     if (WeatherCtrl)
     {
         WeatherCtrl->SunLight = Sun;
+        WeatherCtrl->SkyLight = SkyLight;
+        WeatherCtrl->SkyAtmosphere = SkyAtmo;
         WeatherCtrl->HeightFog = Fog;
+        WeatherCtrl->PostProcessVolume = PPV;
+        WeatherCtrl->ApplyCurrentWeather();
     }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned UE 5.9 AAA Swiss Alpine Stack (swissALTI3D + SWISSIMAGE 10cm + swissBUILDINGS3D + PBR Roads + Real 3D Forests)!"));

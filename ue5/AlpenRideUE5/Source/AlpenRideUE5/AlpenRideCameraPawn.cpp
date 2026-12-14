@@ -24,11 +24,12 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
     BikeHeadlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("BikeHeadlight"));
     BikeHeadlight->SetupAttachment(Camera);
     BikeHeadlight->SetRelativeLocation(FVector(50.0f, 0.0f, -48.0f));
-    BikeHeadlight->SetRelativeRotation(FRotator(-4.5f, 0.0f, 0.0f));
-    BikeHeadlight->SetLightColor(FLinearColor(1.0f, 0.94f, 0.82f));
-    BikeHeadlight->SetAttenuationRadius(6500.0f);
-    BikeHeadlight->SetOuterConeAngle(34.0f);
-    BikeHeadlight->SetInnerConeAngle(18.0f);
+    BikeHeadlight->SetRelativeRotation(FRotator(-6.0f, 0.0f, 0.0f));
+    BikeHeadlight->SetLightColor(FLinearColor(1.0f, 0.95f, 0.85f));
+    BikeHeadlight->SetAttenuationRadius(11000.0f);
+    BikeHeadlight->SetOuterConeAngle(38.0f);
+    BikeHeadlight->SetInnerConeAngle(16.0f);
+    BikeHeadlight->bUseInverseSquaredFalloff = false;
     BikeHeadlight->SetIntensity(0.0f);
 }
 
@@ -243,6 +244,6 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     Camera->FieldOfView = FMath::FInterpTo(Camera->FieldOfView, TargetFov, DeltaTime, 4.0f);
 
     const bool bInTunnel = (TargetPose.Structure == TEXT("tunnel"));
-    const bool bIsNight = (CurrentTimeOfDayHours < 6.5f || CurrentTimeOfDayHours > 19.6f);
-    BikeHeadlight->SetIntensity((bInTunnel || bIsNight) ? 34000.0f : 0.0f);
+    const bool bIsNight = (CurrentTimeOfDayHours < 6.4f || CurrentTimeOfDayHours > 19.75f);
+    BikeHeadlight->SetIntensity((bInTunnel || bIsNight) ? 28.0f : 0.0f);
 }
