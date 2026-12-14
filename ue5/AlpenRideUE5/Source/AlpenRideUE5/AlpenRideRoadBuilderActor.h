@@ -146,6 +146,9 @@ private:
     FVector LastRiderWorldPos = FVector::ZeroVector;
     bool bHasRiderPos = false;
     float StreamAccumSec = 0.0f;
+    float SideRoadAccumSec = 0.0f;
+    FVector LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
+    int32 LastSideRoadVertCount = -1;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;

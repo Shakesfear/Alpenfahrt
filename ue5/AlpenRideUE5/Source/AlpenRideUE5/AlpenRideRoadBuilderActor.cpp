@@ -263,6 +263,8 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     bHasRoute = true;
     PlacedTreeCount = 0;
     PlacedFoliageCount = 0;
+    LastSideRoadVertCount = -1;
+    LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     PendingItems.Reset();
     PendingSideRoads.Reset();
 
@@ -632,9 +634,33 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
 
 void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
 {
-    SideRoadsMesh->ClearAllMeshSections();
-    ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
-    if (!Georef || PendingSideRoads.Num() == 0) return;
+    UWorld* World = GetWorld();
+    ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(World);
+    if (!World || !Georef || PendingSideRoads.Num() == 0)
+    {
+        SideRoadsMesh->ClearAllMeshSections();
+        LastSideRoadVertCount = 0;
+        return;
+    }
+
+    const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
+    constexpr double MaxRadiusSq = 38000.0 * 38000.0; // Ground surrounding roads within 380m of rider on swissALTI3D
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideSideRoadGround), true, this);
+    QueryParams.bReturnPhysicalMaterial = false;
+
+    auto GroundPoint = [&](const FVector& ApproxPt, FVector& OutPt) -> bool
+    {
+        FHitResult Hit;
+        const FVector Start(ApproxPt.X, ApproxPt.Y, ApproxPt.Z + 25000.0);
+        const FVector End(ApproxPt.X, ApproxPt.Y, ApproxPt.Z - 25000.0);
+        if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams))
+        {
+            return false;
+        }
+        OutPt = FVector(ApproxPt.X, ApproxPt.Y, Hit.Location.Z + 12.0); // Sit slightly below main route (+22cm) so junctions blend cleanly
+        return true;
+    };
 
     TArray<FVector> Verts;
     TArray<int32> Tris;
@@ -646,44 +672,90 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
         const int32 M = SR.Wgs84LonLatEle.Num();
         if (M < 2) continue;
 
-        TArray<FVector> Pts;
-        Pts.Reserve(M);
+        // Quick proximity cull using midpoint
+        const FVector MidLLH = SR.Wgs84LonLatEle[M / 2];
+        const FVector MidApprox = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+            FVector(MidLLH.X, MidLLH.Y, MidLLH.Z + SwissGeoidUndulationM));
+        const double MDx = MidApprox.X - RefPos.X;
+        const double MDy = MidApprox.Y - RefPos.Y;
+        if (MDx * MDx + MDy * MDy > MaxRadiusSq) continue;
+
+        // Convert raw polyline points to Unreal XY, subdivide long spans (>12m), and ground EVERY vertex strictly onto swissALTI3D!
+        TArray<FVector> RawPts;
+        RawPts.Reserve(M);
         for (const FVector& LLH : SR.Wgs84LonLatEle)
         {
-            FVector P = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
-                FVector(LLH.X, LLH.Y, LLH.Z + SwissGeoidUndulationM));
-            P.Z += 16.0; // Sit slightly below main route road (+22cm) so junctions blend cleanly with zero z-fighting!
-            Pts.Add(P);
+            RawPts.Add(Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                FVector(LLH.X, LLH.Y, LLH.Z + SwissGeoidUndulationM)));
         }
 
-        const float HalfW = FMath::Max(180.0f, SR.WidthM * 50.0f);
+        const float HalfW = FMath::Max(160.0f, SR.WidthM * 48.0f);
         float DistAcc = 0.0f;
+
         for (int32 i = 0; i < M - 1; ++i)
         {
-            const FVector P0 = Pts[i];
-            const FVector P1 = Pts[i + 1];
-            const FVector Fwd = FVector(P1.X - P0.X, P1.Y - P0.Y, 0.0f);
-            const float SegLen = Fwd.Size();
-            if (SegLen < 50.0f) continue;
-            const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd / SegLen).GetSafeNormal();
+            const FVector A = RawPts[i];
+            const FVector B = RawPts[i + 1];
+            const float Span2D = FVector::Dist2D(A, B);
+            if (Span2D < 60.0f) continue;
 
-            const int32 Base = Verts.Num();
-            Verts.Add(P0 - Right * HalfW);
-            Verts.Add(P0 + Right * HalfW);
-            Verts.Add(P1 - Right * HalfW);
-            Verts.Add(P1 + Right * HalfW);
+            const int32 SubSteps = FMath::Clamp(FMath::CeilToInt(Span2D / 1200.0f), 1, 20);
+            FVector PrevG;
+            bool bHasPrev = false;
 
-            const float V0 = DistAcc * 0.0025f;
-            DistAcc += SegLen;
-            const float V1 = DistAcc * 0.0025f;
-            UVs.Add(FVector2D(0.0f, V0));
-            UVs.Add(FVector2D(1.0f, V0));
-            UVs.Add(FVector2D(0.0f, V1));
-            UVs.Add(FVector2D(1.0f, V1));
+            for (int32 s = 0; s <= SubSteps; ++s)
+            {
+                const float Alpha = static_cast<float>(s) / static_cast<float>(SubSteps);
+                const FVector SampleApprox = FMath::Lerp(A, B, Alpha);
+                FVector CurG;
+                if (!GroundPoint(SampleApprox, CurG))
+                {
+                    bHasPrev = false;
+                    continue;
+                }
 
-            AddQuadUpward(Tris, Verts, Base + 0, Base + 2, Base + 1, Base + 3);
+                if (bHasPrev)
+                {
+                    const FVector Fwd = FVector(CurG.X - PrevG.X, CurG.Y - PrevG.Y, 0.0f);
+                    const float SegLen = Fwd.Size();
+                    const float Slope = FMath::Abs(CurG.Z - PrevG.Z) / FMath::Max(SegLen, 1.0f);
+
+                    // Reject impossible ski-jump / cliff-wall ramps (>24% longitudinal grade) so no side road ever flies into the sky!
+                    if (SegLen >= 50.0f && Slope <= 0.24f)
+                    {
+                        const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd / SegLen).GetSafeNormal();
+                        const int32 Base = Verts.Num();
+                        Verts.Add(PrevG - Right * HalfW);
+                        Verts.Add(PrevG + Right * HalfW);
+                        Verts.Add(CurG - Right * HalfW);
+                        Verts.Add(CurG + Right * HalfW);
+
+                        const float V0 = DistAcc * 0.0025f;
+                        DistAcc += SegLen;
+                        const float V1 = DistAcc * 0.0025f;
+                        UVs.Add(FVector2D(0.0f, V0));
+                        UVs.Add(FVector2D(1.0f, V0));
+                        UVs.Add(FVector2D(0.0f, V1));
+                        UVs.Add(FVector2D(1.0f, V1));
+
+                        AddQuadUpward(Tris, Verts, Base + 0, Base + 2, Base + 1, Base + 3);
+                    }
+                }
+
+                PrevG = CurG;
+                bHasPrev = true;
+            }
         }
     }
+
+    if (Verts.Num() == LastSideRoadVertCount && FVector::DistSquared2D(RefPos, LastSideRoadBuildPos) < 2500.0 * 2500.0)
+    {
+        return; // Unchanged — skip redundant ProcMesh rebuild
+    }
+
+    LastSideRoadVertCount = Verts.Num();
+    LastSideRoadBuildPos = RefPos;
+    SideRoadsMesh->ClearAllMeshSections();
 
     if (Verts.Num() > 0)
     {
@@ -697,13 +769,25 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
 void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
-    if (PendingItems.Num() == 0) return;
 
-    StreamAccumSec += DeltaTime;
-    if (StreamAccumSec >= 0.35f)
+    if (PendingItems.Num() > 0)
     {
-        StreamAccumSec = 0.0f;
-        StreamGroundedFoliageNearRider();
+        StreamAccumSec += DeltaTime;
+        if (StreamAccumSec >= 0.35f)
+        {
+            StreamAccumSec = 0.0f;
+            StreamGroundedFoliageNearRider();
+        }
+    }
+
+    if (PendingSideRoads.Num() > 0)
+    {
+        SideRoadAccumSec += DeltaTime;
+        if (SideRoadAccumSec >= 1.5f)
+        {
+            SideRoadAccumSec = 0.0f;
+            BuildSideRoadsGeometry();
+        }
     }
 }
 
