@@ -141,6 +141,7 @@ private:
     void FetchUe5SceneData(const FString& RouteId);
     void BuildRoadWindowGeometry();
     void GroundRoadNearRider();
+    void StreamRollingRoadsideGrass();
     void BuildSideRoadsGeometry();
     void StreamGroundedFoliageNearRider();
     void EnsureAssetsLoaded();
@@ -152,6 +153,7 @@ private:
     double LastRiderDistanceM = 0.0;
     bool bHasRiderPos = false;
     float StreamAccumSec = 0.0f;
+    float GrassAccumSec = 0.0f;
     float SideRoadAccumSec = 0.0f;
     float RoadGroundAccumSec = 0.0f;
     FVector LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
@@ -161,14 +163,17 @@ private:
 
     TArray<FVector> CachedRoadCenters;
     TArray<double> CachedRawRoadZ;
+    TArray<double> StationFloorZ;
     TArray<FVector> CachedRoadRights;
     TArray<double> CachedRoadCumLenCm;
-    TArray<uint8> StationGrounded;
+    TArray<uint8> StationGrounded; // 0=ungrounded, 1=far grounded, 2=high-LOD close grounded
+    TArray<uint8> StationGrassSeeded;
     double LastGroundOffsetCm = 0.0;
     bool bHasGroundOffset = false;
     int32 LastRoadWindowStart = -1;
     int32 LastRoadWindowEnd = -1;
     bool bRoadWindowDirty = false;
+    double LastGrassClearDistM = -1e9;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;

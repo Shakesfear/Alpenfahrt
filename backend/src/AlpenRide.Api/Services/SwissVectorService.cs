@@ -137,8 +137,14 @@ public sealed class SwissVectorService
 
         // 1. Sample real Swiss forest trees + roadside urban trees, shrubs, ferns, grass & rocks along the route corridor
         var seenCell = new HashSet<long>();
-        int stationStep = Math.Max(1, route.Stations.Count / 1600);
-        for (int i = 0; i < route.Stations.Count && trees.Count < 6500; i += stationStep)
+        // 1. Real Swiss forests (near 7..180m + distant hillsides 180..980m) & roadside foliage distributed EVENLY across the full route!
+        int maxTrees = 16000;
+        int maxFoliage = 12000;
+        int stationStep = Math.Max(1, route.Stations.Count / 950);
+        int perStationTreeBudget = Math.Max(14, maxTrees / Math.Max(1, (route.Stations.Count + stationStep - 1) / stationStep));
+        int perStationFoliageBudget = Math.Max(8, maxFoliage / Math.Max(1, (route.Stations.Count + stationStep - 1) / stationStep));
+
+        for (int i = 0; i < route.Stations.Count; i += stationStep)
         {
             var st = route.Stations[i];
             double sinH = Math.Sin(st.HeadingRad);
@@ -146,30 +152,38 @@ public sealed class SwissVectorService
             double rx = cosH;
             double ry = -sinH;
 
+            int treesHere = 0;
+            int foliageHere = 0;
+
             for (int side = -1; side <= 1; side += 2)
             {
-                for (int band = 0; band < 10 && trees.Count < 6500; band++)
+                // 16 lateral bands: bands 0..6 cover 7..140m roadside/near forest; bands 7..15 cover 160..980m distant Swiss hillsides!
+                for (int band = 0; band < 16 && trees.Count < maxTrees && treesHere < perStationTreeBudget; band++)
                 {
                     uint h = (uint)(i * 73856093 ^ (band + 1) * 19349663 ^ (side + 3) * 83492791);
                     h ^= h >> 13;
                     h *= 0x5bd1e995;
                     h ^= h >> 15;
-                    double jitterAlong = ((h & 0xFF) / 255.0 - 0.5) * 10.0;
-                    double latDist = 6.5 + band * 16.0 + (((h >> 8) & 0xFF) / 255.0) * 12.0;
+                    double jitterAlong = ((h & 0xFF) / 255.0 - 0.5) * (band < 7 ? 12.0 : 48.0);
+                    double latDist = (band < 7)
+                        ? (7.0 + band * 18.0 + (((h >> 8) & 0xFF) / 255.0) * 14.0)
+                        : (160.0 + (band - 7) * 95.0 + (((h >> 8) & 0xFF) / 255.0) * 75.0);
 
                     double pe = st.East + rx * (side * latDist) + sinH * jitterAlong;
                     double pn = st.North + ry * (side * latDist) + cosH * jitterAlong;
 
-                    long cellKey = ((long)Math.Floor(pe / 8.0) << 32) ^ (uint)(int)Math.Floor(pn / 8.0);
+                    double cellSize = band < 7 ? 9.0 : 22.0;
+                    long cellKey = ((long)Math.Floor(pe / cellSize) << 32) ^ (uint)(int)Math.Floor(pn / cellSize);
                     if (!seenCell.Add(cellKey)) continue;
 
-                    if (NearAnyRouteStation(pe, pn, 3.2, out double nearEle, out _)) continue;
+                    if (NearAnyRouteStation(pe, pn, 3.5, out double nearEle, out _)) continue;
 
                     var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pe, pn, nearEle);
                     byte m = SampleMask(lat, lon);
                     bool inForest = (m & LandcoverBits.Forest) != 0;
                     bool allowRoadsideTree = !inForest && band <= 2 && nearEle < 1750.0 && ((h >> 12) % 3 == 0);
-                    if (!inForest && !allowRoadsideTree) continue;
+                    bool allowDistantCluster = !inForest && band >= 7 && nearEle < 1850.0 && ((h >> 12) % 5 == 0);
+                    if (!inForest && !allowRoadsideTree && !allowDistantCluster) continue;
                     if (!IsClearOfRoadBuildingWater(lat, lon, inForest ? 4.0 : 3.5)) continue;
 
                     int sp;
@@ -180,27 +194,27 @@ public sealed class SwissVectorService
                     else
                         sp = (int)((h >> 16) % 3);
 
-                    double scale = 0.85 + (((h >> 20) & 0x3F) / 63.0) * 0.65;
+                    double scale = (band >= 7 ? 1.15 : 0.88) + (((h >> 20) & 0x3F) / 63.0) * 0.72;
                     double yaw = ((h >> 26) & 0x3F) * (360.0 / 64.0);
                     trees.Add(new Ue5TreePlacement(
                         Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(nearEle, 1),
                         sp, Math.Round(scale, 2), Math.Round(yaw, 1)));
+                    treesHere++;
                 }
 
-                // Lush dense roadside grass clumps (grass_medium_01 + grass_medium_02), hedge shrubs (shrub_02 + shrub_03), ferns & boulders
-                if (foliage.Count < 9500)
+                // Roadside shrubs, hedges, ferns, boulders & meadow grass clumps evenly across ALL stations!
+                if (foliage.Count < maxFoliage && foliageHere < perStationFoliageBudget)
                 {
-                    for (int f = 0; f < 8 && foliage.Count < 9500; f++)
+                    for (int f = 0; f < 6 && foliage.Count < maxFoliage && foliageHere < perStationFoliageBudget; f++)
                     {
                         uint fh = (uint)(i * 2654435761u ^ (f + 7) * 2246822519u ^ (side + 5) * 3266489917u);
                         fh ^= fh >> 16;
-                        // Tight dense grass/boulder border right outside the curb (0.8m..5m) + lush verge (5m..16m)
-                        double latDist = st.RoadWidthM * 0.5 + ((f < 4) ? (0.8 + ((fh & 0xFF) / 255.0) * 4.0) : (4.5 + ((fh & 0xFF) / 255.0) * 12.0));
-                        double along = (((fh >> 8) & 0xFF) / 255.0 - 0.5) * 10.0;
+                        double latDist = st.RoadWidthM * 0.5 + ((f < 3) ? (0.9 + ((fh & 0xFF) / 255.0) * 4.5) : (5.0 + ((fh & 0xFF) / 255.0) * 14.0));
+                        double along = (((fh >> 8) & 0xFF) / 255.0 - 0.5) * 12.0;
 
                         double pe = st.East + rx * (side * latDist) + sinH * along;
                         double pn = st.North + ry * (side * latDist) + cosH * along;
-                        if (NearAnyRouteStation(pe, pn, 0.75, out double nearEle, out _)) continue;
+                        if (NearAnyRouteStation(pe, pn, 0.8, out double nearEle, out _)) continue;
 
                         var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pe, pn, nearEle);
                         if (!IsClearOfRoadBuildingWater(lat, lon, 1.4)) continue;
@@ -209,23 +223,24 @@ public sealed class SwissVectorService
                         int kind;
                         uint rMod = (fh >> 16) % 6;
                         if ((m & LandcoverBits.RockScree) != 0 || nearEle > 1850.0)
-                            kind = (rMod < 4) ? 2 : 3; // Nanite alpine boulders (rock_07) + hardy alpine grass tufts
-                        else if (nearEle > 1050.0 && f < 4)
-                            kind = (rMod < 2) ? 2 : ((rMod < 4) ? 3 : ((rMod == 4) ? 5 : 1)); // Steep mountain pass verges: 3D granite boulders + grass tufts + ferns!
+                            kind = (rMod < 4) ? 2 : 3;
+                        else if (nearEle > 1050.0 && f < 3)
+                            kind = (rMod < 2) ? 2 : ((rMod < 4) ? 3 : ((rMod == 4) ? 5 : 1));
                         else if ((m & LandcoverBits.Forest) != 0)
-                            kind = (rMod < 2) ? 1 : ((rMod < 4) ? 0 : 4); // fern_02 / shrub_02 / shrub_03 hedge
-                        else if (f < 4)
-                            kind = (rMod < 3) ? 3 : 5; // dense roadside 3D grass clumps (grass_medium_01 + grass_medium_02)
+                            kind = (rMod < 2) ? 1 : ((rMod < 4) ? 0 : 4);
+                        else if (f < 3)
+                            kind = (rMod < 3) ? 3 : 5;
                         else
-                            kind = (rMod == 0) ? 0 : ((rMod == 1) ? 4 : ((rMod < 4) ? 3 : 5)); // hedges + shrubs + meadow grass
+                            kind = (rMod == 0) ? 0 : ((rMod == 1) ? 4 : ((rMod < 4) ? 3 : 5));
 
                         double scale = (kind == 3 || kind == 5)
-                            ? 1.8 + (((fh >> 20) & 0x3F) / 63.0) * 1.4
+                            ? 2.4 + (((fh >> 20) & 0x3F) / 63.0) * 1.8
                             : (kind == 2 ? 0.75 + (((fh >> 20) & 0x3F) / 63.0) * 1.15 : 0.95 + (((fh >> 20) & 0x3F) / 63.0) * 0.95);
                         double yaw = ((fh >> 26) & 0x3F) * (360.0 / 64.0);
                         foliage.Add(new Ue5FoliagePlacement(
                             Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(nearEle, 1),
                             kind, Math.Round(scale, 2), Math.Round(yaw, 1)));
+                        foliageHere++;
                     }
                 }
             }
