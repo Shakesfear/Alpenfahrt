@@ -29,6 +29,7 @@ public sealed class OsmRoadClassifierService
 {
     private readonly AppDatabase _db;
     private readonly HttpClient _http;
+    private static readonly SemaphoreSlim OverpassGate = new(1, 1);
     private static readonly string[] Endpoints =
     [
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -81,9 +82,12 @@ public sealed class OsmRoadClassifierService
 
     private async Task<(List<OsmRoadWay> Ways, bool Complete)> FetchWaysFromOverpassAsync(RoutePackage route, CancellationToken ct)
     {
+        await OverpassGate.WaitAsync(ct);
+        try
+        {
         var stations = route.Stations;
-        // Group stations into compact ~2.0km corridor bounding boxes (each box completes in ~1-3s on Overpass
-        // and is individually cached in SQLite `overpass_cache` so partial progress is never lost!)
+        // Group stations into ~5.5km corridor bounding boxes (3x fewer Overpass calls on 140km+ routes,
+        // each box individually cached in SQLite `overpass_cache` so partial progress is never lost!)
         const double padDeg = 0.0012; // ~130m margin around route corridor
         var boxes = new List<(double S, double W, double N, double E)>();
         int idx = 0;
@@ -92,7 +96,7 @@ public sealed class OsmRoadClassifierService
             double startDist = stations[idx].DistanceM;
             double minLat = stations[idx].Lat, maxLat = stations[idx].Lat;
             double minLon = stations[idx].Lon, maxLon = stations[idx].Lon;
-            while (idx < stations.Count && stations[idx].DistanceM - startDist <= 2000.0)
+            while (idx < stations.Count && stations[idx].DistanceM - startDist <= 5500.0)
             {
                 var st = stations[idx];
                 if (st.Lat < minLat) minLat = st.Lat;
@@ -107,6 +111,7 @@ public sealed class OsmRoadClassifierService
         const string hwRegex = "^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|cycleway|track|path)$";
         var dedupById = new Dictionary<long, OsmRoadWay>();
         int succeededBoxes = 0;
+        int consecutiveFailures = 0;
 
         for (int b = 0; b < boxes.Count; b++)
         {
@@ -126,12 +131,19 @@ public sealed class OsmRoadClassifierService
                         dedupById.TryAdd(syntheticId, w);
                     }
                     succeededBoxes++;
+                    consecutiveFailures = 0;
                     continue;
                 }
             }
 
+            if (consecutiveFailures >= 3)
+            {
+                Console.WriteLine($"[OsmRoadClassifier] Public Overpass mirrors overloaded — stopping early after {succeededBoxes}/{boxes.Count} boxes (swisstopo MVT classes already active).");
+                break;
+            }
+
             string query = string.Create(CultureInfo.InvariantCulture,
-                $"[out:json][timeout:18];way[\"highway\"~\"{hwRegex}\"]({box.S:F4},{box.W:F4},{box.N:F4},{box.E:F4});out tags geom;");
+                $"[out:json][timeout:10];way[\"highway\"~\"{hwRegex}\"]({box.S:F4},{box.W:F4},{box.N:F4},{box.E:F4});out tags geom;");
 
             bool boxOk = false;
             foreach (var ep in Endpoints)
@@ -139,7 +151,7 @@ public sealed class OsmRoadClassifierService
                 try
                 {
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    cts.CancelAfter(TimeSpan.FromSeconds(18));
+                    cts.CancelAfter(TimeSpan.FromSeconds(10));
                     using var content = new StringContent(
                         "data=" + Uri.EscapeDataString(query),
                         System.Text.Encoding.UTF8,
@@ -160,6 +172,7 @@ public sealed class OsmRoadClassifierService
                     _db.PutExpiringJson("overpass_cache", "corridor_key", boxKey, SerializeWays(localBox.Values.ToList()), ttlMs: 180L * 24 * 3600 * 1000);
                     boxOk = true;
                     succeededBoxes++;
+                    consecutiveFailures = 0;
                     break;
                 }
                 catch (Exception ex)
@@ -168,15 +181,24 @@ public sealed class OsmRoadClassifierService
                 }
             }
 
-            if (boxOk && b + 1 < boxes.Count)
+            if (!boxOk)
             {
-                await Task.Delay(180, ct);
+                consecutiveFailures++;
+            }
+            else if (b + 1 < boxes.Count)
+            {
+                await Task.Delay(250, ct);
             }
         }
 
         bool complete = succeededBoxes >= Math.Max(1, (int)Math.Ceiling(boxes.Count * 0.85));
         Console.WriteLine($"[OsmRoadClassifier] Classified '{route.Name}' with {dedupById.Count} OSM ways ({succeededBoxes}/{boxes.Count} boxes, complete={complete}).");
         return (dedupById.Values.ToList(), complete);
+        }
+        finally
+        {
+            OverpassGate.Release();
+        }
     }
 
     private static void ParseOverpassResponse(string json, Dictionary<long, OsmRoadWay> output)

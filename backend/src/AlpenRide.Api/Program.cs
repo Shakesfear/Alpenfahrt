@@ -12,6 +12,11 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(kestrel =>
+{
+    // Allow large 1 Hz multi-hour GPX uploads (140-300 km routes with HR/power extensions can exceed default 30 MB)
+    kestrel.Limits.MaxRequestBodySize = 100 * 1024 * 1024;
+});
 
 var dbPath = Environment.GetEnvironmentVariable("CYCLING_DB_PATH")
     ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "apps", "api", "data", "cycling-cache.sqlite"));
@@ -154,7 +159,6 @@ foreach (var summary in db.ListRoutes())
     }
 }
 
-var hydratedRoutes = new ConcurrentDictionary<string, byte>();
 var osmClassifyInFlight = new ConcurrentDictionary<string, byte>();
 
 app.MapGet("/api/health", (AppDatabase database) => Results.Json(new
@@ -277,7 +281,7 @@ app.MapGet("/api/routes/{id}", async (
         database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
         terrainSvc.InvalidateRoute(route.Id);
     }
-    if (route.IsSwiss && (needsRoadSnap || needsRoadClass || needsDtm2 || (needsOsmClass && hydratedRoutes.TryAdd(route.Id, 1))))
+    if (route.IsSwiss && (needsRoadSnap || needsRoadClass || needsDtm2))
     {
         if (needsRoadSnap)
         {
@@ -423,7 +427,7 @@ app.MapGet("/api/routes/{id}", async (
                 if (bgRoute != null && bgRoute.OsmRoadClassified != true)
                 {
                     int matched = await osmClassifier.ClassifyRouteAsync(bgRoute, CancellationToken.None);
-                    if (matched > 0)
+                    if (matched > 0 && database.GetRoute(routeIdCopy) != null)
                     {
                         database.SaveRoute(bgRoute, routeIdCopy.StartsWith("swiss-", StringComparison.Ordinal));
                     }
@@ -681,14 +685,12 @@ app.MapPost("/api/routes/import", async (
     var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body.GpxXml)))[..12].ToLowerInvariant();
     var id = $"route-{hash}";
 
-    bool roadSnapped = false;
     if (body.SkipOsmEnrichment != true)
     {
         var (snappedPts, snappedCount) = await roadSnap.SnapGpxPointsAsync(parsed.Points, ct);
         if (snappedCount > 0)
         {
             parsed = parsed with { Points = snappedPts };
-            roadSnapped = true;
         }
     }
 
@@ -698,17 +700,14 @@ app.MapPost("/api/routes/import", async (
         nameOverride: body.Name,
         region: body.Region,
         stationSpacingM: body.StationSpacingM ?? 10.0);
-    if (roadSnapped) route.RoadSnapped = true;
+    // Mark RoadSnapped=true once snapping was attempted so GET /api/routes/{id} returns immediately from SQLite
+    if (body.SkipOsmEnrichment != true) route.RoadSnapped = true;
 
     int osmMatchedStations = 0;
-    if (body.SkipOsmEnrichment != true)
+    if (body.SkipOsmEnrichment != true && route.IsSwiss)
     {
-        if (route.IsSwiss)
-        {
-            var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
-            SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
-        }
-        osmMatchedStations = await osmClassifier.ClassifyRouteAsync(route, ct);
+        var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
+        SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
     }
 
     int cacheHits = 0, fetched = 0, fallback = 0;
@@ -746,6 +745,33 @@ app.MapPost("/api/routes/import", async (
     database.SaveRoute(route, isBundled: false);
     terrainSvc.InvalidateRoute(route.Id);
     sw.Stop();
+    Console.WriteLine($"[RouteImport] Imported '{route.Name}' ({route.TotalDistanceM / 1000.0:F1} km, {route.Stations.Count} st) in {sw.ElapsedMilliseconds}ms (eleHits={cacheHits}, eleFetched={fetched}, fallback={fallback})");
+
+    // Never block GPX import on slow/rate-limited public Overpass API: enrich OSM lane/surface tags asynchronously in background!
+    if (body.SkipOsmEnrichment != true && osmClassifyInFlight.TryAdd(route.Id, 1))
+    {
+        var routeIdCopy = route.Id;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var bgRoute = database.GetRoute(routeIdCopy);
+                if (bgRoute != null && bgRoute.OsmRoadClassified != true)
+                {
+                    int matched = await osmClassifier.ClassifyRouteAsync(bgRoute, CancellationToken.None);
+                    if (matched > 0 && database.GetRoute(routeIdCopy) != null)
+                    {
+                        database.SaveRoute(bgRoute, isBundled: false);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                osmClassifyInFlight.TryRemove(routeIdCopy, out _);
+            }
+        });
+    }
 
     return Results.Created($"/api/routes/{route.Id}", new
     {

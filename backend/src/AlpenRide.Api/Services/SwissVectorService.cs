@@ -41,7 +41,7 @@ public sealed class SwissVectorService
         CancellationToken ct)
     {
         if (!route.IsSwiss || route.Stations.Count == 0) return [];
-        var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct);
+        var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct, includeNeighbors: false);
         var roads = new List<ProcessedRoadPolyline>(2048);
         foreach (var t in orderedTiles)
             roads.AddRange(t.RoadPolylines);
@@ -709,12 +709,13 @@ public sealed class SwissVectorService
         return new Ue5ScenePayload(routeId, trees, foliage, sideRoads, waterPolys);
     }
 
-    private async Task<List<ProcessedVectorTile>> LoadOrderedTilesForRouteAsync(RoutePackage route, CancellationToken ct)
+    private async Task<List<ProcessedVectorTile>> LoadOrderedTilesForRouteAsync(
+        RoutePackage route, CancellationToken ct, bool includeNeighbors = true)
     {
-        // Collect direct route tiles first, then adjacent neighbor tiles within 48% of borders (up to 44 tiles)
+        // Collect direct route tiles first, then adjacent neighbor tiles within 48% of borders
         var direct = new Dictionary<string, (int X, int Y)>();
         var neighbors = new Dictionary<string, (int X, int Y)>();
-        int step = Math.Max(1, route.Stations.Count / 220);
+        int step = Math.Max(1, route.Stations.Count / 600);
 
         void AddNeighbor(int nx, int ny)
         {
@@ -736,20 +737,25 @@ public sealed class SwissVectorService
                 neighbors.Remove(key);
             }
 
-            double fx = txF - tx;
-            double fy = tyF - ty;
-            bool w = fx < 0.48, e = fx > 0.52, n = fy < 0.48, so = fy > 0.52;
-            if (w) AddNeighbor(tx - 1, ty);
-            if (e) AddNeighbor(tx + 1, ty);
-            if (n) AddNeighbor(tx, ty - 1);
-            if (so) AddNeighbor(tx, ty + 1);
-            if (w && n) AddNeighbor(tx - 1, ty - 1);
-            if (e && n) AddNeighbor(tx + 1, ty - 1);
-            if (w && so) AddNeighbor(tx - 1, ty + 1);
-            if (e && so) AddNeighbor(tx + 1, ty + 1);
+            if (includeNeighbors)
+            {
+                double fx = txF - tx;
+                double fy = tyF - ty;
+                bool w = fx < 0.48, e = fx > 0.52, n = fy < 0.48, so = fy > 0.52;
+                if (w) AddNeighbor(tx - 1, ty);
+                if (e) AddNeighbor(tx + 1, ty);
+                if (n) AddNeighbor(tx, ty - 1);
+                if (so) AddNeighbor(tx, ty + 1);
+                if (w && n) AddNeighbor(tx - 1, ty - 1);
+                if (e && n) AddNeighbor(tx + 1, ty - 1);
+                if (w && so) AddNeighbor(tx - 1, ty + 1);
+                if (e && so) AddNeighbor(tx + 1, ty + 1);
+            }
         }
 
-        var tileList = direct.Values.Concat(neighbors.Values).Take(180).ToList();
+        var tileList = includeNeighbors
+            ? direct.Values.Concat(neighbors.Values).Take(280).ToList()
+            : direct.Values.Take(320).ToList();
         var processed = new ConcurrentBag<ProcessedVectorTile>();
 
         await Parallel.ForEachAsync(

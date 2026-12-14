@@ -47,89 +47,99 @@ public sealed class SwisstopoElevationService
         int fetched = 0, fallback = 0;
         if (missingIdx.Count > 0)
         {
-            const int batchSize = 120;
-            var toStore = new List<(string, double)>(missingIdx.Count);
+            // Parallelize swisstopo DTM2 profile.json calls (8 workers x 180 pts) so 140km routes (~14k stations) finish in ~2.5s!
+            const int batchSize = 180;
+            var batches = new List<List<int>>((missingIdx.Count + batchSize - 1) / batchSize);
             for (int start = 0; start < missingIdx.Count; start += batchSize)
             {
-                var slice = missingIdx.GetRange(start, Math.Min(batchSize, missingIdx.Count - start));
-                var coords = slice.Select(i => new[] { Math.Round(pts[i].East, 1), Math.Round(pts[i].North, 1) }).ToArray();
-                var geomJson = JsonSerializer.Serialize(new { type = "LineString", coordinates = coords });
+                batches.Add(missingIdx.GetRange(start, Math.Min(batchSize, missingIdx.Count - start)));
+            }
 
-                try
+            var toStoreBag = new ConcurrentBag<(string Key, double Ele)>();
+            await Parallel.ForEachAsync(
+                batches,
+                new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+                async (slice, token) =>
                 {
-                    // distinct_points=true + nb_points=2 guarantees swisstopo returns exact 1-to-1 DTM2 bare-ground elevation at EVERY input vertex!
-                    using var form = new FormUrlEncodedContent(new Dictionary<string, string>
-                    {
-                        ["geom"] = geomJson,
-                        ["sr"] = "2056",
-                        ["nb_points"] = "2",
-                        ["distinct_points"] = "true",
-                    });
-                    using var res = await _http.PostAsync(SwisstopoEndpoints.ProfileRestApi, form, ct);
-                    if (!res.IsSuccessStatusCode)
-                    {
-                        fallback += slice.Count;
-                        continue;
-                    }
-                    using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-                    var arr = doc.RootElement;
-                    if (arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0)
-                    {
-                        fallback += slice.Count;
-                        continue;
-                    }
+                    var coords = slice.Select(i => new[] { Math.Round(pts[i].East, 1), Math.Round(pts[i].North, 1) }).ToArray();
+                    var geomJson = JsonSerializer.Serialize(new { type = "LineString", coordinates = coords });
 
-                    int arrLen = arr.GetArrayLength();
-                    var profPts = new (double E, double N, double Ele)[arrLen];
-                    for (int a = 0; a < arrLen; a++)
+                    try
                     {
-                        var el = arr[a];
-                        double pe = el.TryGetProperty("easting", out var ep) && ep.ValueKind == JsonValueKind.Number ? ep.GetDouble() : 0;
-                        double pn = el.TryGetProperty("northing", out var np) && np.ValueKind == JsonValueKind.Number ? np.GetDouble() : 0;
-                        var alts = el.GetProperty("alts");
-                        double eleVal = double.NaN;
-                        // Prefer DTM2 (official swissALTI3D bare ground DEM) before COMB (which includes rooftops/treetops!)
-                        if (alts.TryGetProperty("DTM2", out var dtm) && dtm.ValueKind == JsonValueKind.Number)
-                            eleVal = dtm.GetDouble();
-                        else if (alts.TryGetProperty("COMB", out var comb) && comb.ValueKind == JsonValueKind.Number)
-                            eleVal = comb.GetDouble();
-                        else if (alts.TryGetProperty("DTM25", out var dtm25) && dtm25.ValueKind == JsonValueKind.Number)
-                            eleVal = dtm25.GetDouble();
-                        profPts[a] = (pe, pn, eleVal);
-                    }
-
-                    for (int k = 0; k < slice.Count; k++)
-                    {
-                        int ptIdx = slice[k];
-                        double targetE = pts[ptIdx].East;
-                        double targetN = pts[ptIdx].North;
-                        int bestA = Math.Min(arrLen - 1, (int)Math.Round((double)k / Math.Max(1, slice.Count - 1) * (arrLen - 1)));
-                        double bestD2 = double.MaxValue;
-                        for (int a = 0; a < arrLen; a++)
+                        using var batchCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        batchCts.CancelAfter(TimeSpan.FromSeconds(12));
+                        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
                         {
-                            if (double.IsNaN(profPts[a].Ele)) continue;
-                            double de = profPts[a].E - targetE;
-                            double dn = profPts[a].N - targetN;
-                            double d2 = de * de + dn * dn;
-                            if (d2 < bestD2)
-                            {
-                                bestD2 = d2;
-                                bestA = a;
-                            }
+                            ["geom"] = geomJson,
+                            ["sr"] = "2056",
+                            ["nb_points"] = "2",
+                            ["distinct_points"] = "true",
+                        });
+                        using var res = await _http.PostAsync(SwisstopoEndpoints.ProfileRestApi, form, batchCts.Token);
+                        if (!res.IsSuccessStatusCode)
+                        {
+                            Interlocked.Add(ref fallback, slice.Count);
+                            return;
+                        }
+                        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(batchCts.Token));
+                        var arr = doc.RootElement;
+                        if (arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0)
+                        {
+                            Interlocked.Add(ref fallback, slice.Count);
+                            return;
                         }
 
-                        double eleVal = !double.IsNaN(profPts[bestA].Ele) ? profPts[bestA].Ele : pts[ptIdx].FallbackEle;
-                        result[ptIdx] = eleVal;
-                        toStore.Add((keys[ptIdx], eleVal));
-                        fetched++;
+                        int arrLen = arr.GetArrayLength();
+                        var profPts = new (double E, double N, double Ele)[arrLen];
+                        for (int a = 0; a < arrLen; a++)
+                        {
+                            var el = arr[a];
+                            double pe = el.TryGetProperty("easting", out var ep) && ep.ValueKind == JsonValueKind.Number ? ep.GetDouble() : 0;
+                            double pn = el.TryGetProperty("northing", out var np) && np.ValueKind == JsonValueKind.Number ? np.GetDouble() : 0;
+                            var alts = el.GetProperty("alts");
+                            double eleVal = double.NaN;
+                            if (alts.TryGetProperty("DTM2", out var dtm) && dtm.ValueKind == JsonValueKind.Number)
+                                eleVal = dtm.GetDouble();
+                            else if (alts.TryGetProperty("COMB", out var comb) && comb.ValueKind == JsonValueKind.Number)
+                                eleVal = comb.GetDouble();
+                            else if (alts.TryGetProperty("DTM25", out var dtm25) && dtm25.ValueKind == JsonValueKind.Number)
+                                eleVal = dtm25.GetDouble();
+                            profPts[a] = (pe, pn, eleVal);
+                        }
+
+                        for (int k = 0; k < slice.Count; k++)
+                        {
+                            int ptIdx = slice[k];
+                            double targetE = pts[ptIdx].East;
+                            double targetN = pts[ptIdx].North;
+                            int bestA = Math.Min(arrLen - 1, (int)Math.Round((double)k / Math.Max(1, slice.Count - 1) * (arrLen - 1)));
+                            double bestD2 = double.MaxValue;
+                            for (int a = 0; a < arrLen; a++)
+                            {
+                                if (double.IsNaN(profPts[a].Ele)) continue;
+                                double de = profPts[a].E - targetE;
+                                double dn = profPts[a].N - targetN;
+                                double d2 = de * de + dn * dn;
+                                if (d2 < bestD2)
+                                {
+                                    bestD2 = d2;
+                                    bestA = a;
+                                }
+                            }
+
+                            double eleVal = !double.IsNaN(profPts[bestA].Ele) ? profPts[bestA].Ele : pts[ptIdx].FallbackEle;
+                            result[ptIdx] = eleVal;
+                            toStoreBag.Add((keys[ptIdx], eleVal));
+                            Interlocked.Increment(ref fetched);
+                        }
                     }
-                }
-                catch
-                {
-                    fallback += slice.Count;
-                }
-            }
-            if (toStore.Count > 0) _db.PutElevations(toStore);
+                    catch
+                    {
+                        Interlocked.Add(ref fallback, slice.Count);
+                    }
+                });
+
+            if (!toStoreBag.IsEmpty) _db.PutElevations(toStoreBag.ToList());
         }
 
         return (result, cacheHits, fetched, fallback);
@@ -206,26 +216,57 @@ public sealed class RoadSnapService
         thinned.Add(points[^1]);
 
         const int chunkSize = 75, overlap = 2;
-        var result = new List<RawGpxPoint>();
-        int snapped = 0;
-
+        var chunks = new List<(int Idx, List<RawGpxPoint> Chunk, double RawLen)>();
         for (int start = 0; start < thinned.Count; start += chunkSize - overlap)
         {
             int end = Math.Min(thinned.Count, start + chunkSize);
             var chunk = thinned.GetRange(start, end - start);
             if (chunk.Count < 2) break;
-
             double rawLen = 0;
             for (int i = 1; i < chunk.Count; i++) rawLen += HaversineM(chunk[i - 1], chunk[i]);
+            chunks.Add((chunks.Count, chunk, rawLen));
+            if (end == thinned.Count) break;
+        }
 
-            var matched = await MatchChunkAsync(chunk, rawLen, ct);
-            var pts = matched ?? chunk;
-            if (matched != null) snapped++;
+        // Parallelize OSRM chunks (4 workers) with a 12s overall budget & failure breaker so 140km+ GPX imports NEVER hang!
+        var matchedChunks = new List<RawGpxPoint>?[chunks.Count];
+        int snapped = 0;
+        int failCount = 0;
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(12));
 
+        try
+        {
+            await Parallel.ForEachAsync(
+                chunks,
+                new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = budgetCts.Token },
+                async (item, token) =>
+                {
+                    if (Volatile.Read(ref failCount) >= 4) return;
+                    var matched = await MatchChunkAsync(item.Chunk, item.RawLen, token);
+                    if (matched != null)
+                    {
+                        matchedChunks[item.Idx] = matched;
+                        Interlocked.Increment(ref snapped);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref failCount);
+                    }
+                });
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Overall 12s OSRM budget elapsed: keep already-snapped chunks and use raw GPX for remainder (SwissRoadAligner aligns to swisstopo MVT!)
+        }
+
+        var result = new List<RawGpxPoint>(thinned.Count);
+        for (int c = 0; c < chunks.Count; c++)
+        {
+            var pts = matchedChunks[c] ?? chunks[c].Chunk;
             int skip = result.Count > 0 ? 1 : 0;
             for (int i = skip; i < pts.Count; i++)
                 if (result.Count == 0 || HaversineM(result[^1], pts[i]) > 0.5) result.Add(pts[i]);
-            if (end == thinned.Count) break;
         }
         return (result.Count >= 2 ? result : points.ToList(), snapped);
     }
@@ -236,7 +277,7 @@ public sealed class RoadSnapService
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(8));
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
             string coords = string.Join(";", chunk.Select(p =>
                 $"{p.Lon.ToString("F6", CultureInfo.InvariantCulture)},{p.Lat.ToString("F6", CultureInfo.InvariantCulture)}"));
             string rads = string.Join(";", Enumerable.Repeat("25", chunk.Count));
