@@ -34,6 +34,11 @@ public:
         const FString& RouteId,
         double NewRiderDistM,
         const FAlpenRideRouteData& Route);
+    void HandleOriginRebase(
+        int32 StationCount,
+        const FString& RouteId,
+        double NewRiderDistM,
+        ACesiumGeoreference* Georef);
 
     void SetSceneFoliageItems(TArray<FPendingFoliageItem>&& InNonTreeFoliage, ACesiumGeoreference* Georef);
     void FetchForestChunkBinary(const FString& RouteId, double CenterDistM);

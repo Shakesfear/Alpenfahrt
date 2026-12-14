@@ -408,7 +408,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
 
     double SafeRoadZ = BaseWorld.Z + 36.0;
     bool bGotGround = false;
-    if (CachedRoadBuilder.IsValid() && CachedRoadBuilder->SampleGroundedRoadZ(TargetPose.DistanceM, SafeRoadZ))
+    if (CachedRoadBuilder.IsValid() && CachedRoadBuilder->SampleGroundedRoadZ(TargetPose.DistanceM, BaseWorld, SafeRoadZ))
     {
         bGotGround = true;
     }

@@ -25,6 +25,7 @@ public:
     void ResetForRoute();
     void InvalidateSettle();
     void SetWaterPolys(TArray<FPendingWaterPoly>&& InWaterPolys, ACesiumGeoreference* Georef);
+    void ReprojectToGeoref(ACesiumGeoreference* Georef);
     void BuildGeometry(const FVector& RefPos, UMaterialInterface* WaterMat);
     bool HasPendingWater() const { return PendingWaterPolys.Num() > 0; }
     int32 GetWaterCount() const { return PendingWaterPolys.Num(); }

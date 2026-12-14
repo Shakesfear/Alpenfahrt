@@ -98,7 +98,7 @@ public sealed class Ue5BridgeHub
                         }
                         else
                         {
-                            if (_activeControllerId == null || msgType == "route_loaded")
+                            if (_activeControllerId == null || msgType == "route_loaded" || msgType == "route_ref")
                             {
                                 _activeControllerId = id;
                             }
@@ -108,8 +108,8 @@ public sealed class Ue5BridgeHub
 
                     if (shouldForward)
                     {
-                        CacheOutboundState(msg);
-                        await BroadcastToMapAsync(_ue5Sockets, msg, ct);
+                        var outbound = NormalizeAndCacheOutboundState(msg, msgType);
+                        await BroadcastToMapAsync(_ue5Sockets, outbound, ct);
                     }
                 }
                 else
@@ -223,28 +223,36 @@ public sealed class Ue5BridgeHub
         }
     }
 
-    private void CacheOutboundState(string json)
+    private string NormalizeAndCacheOutboundState(string json, string? msgType)
     {
         try
         {
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("type", out var tProp)) return;
-            var msgType = tProp.GetString();
-            lock (_cacheLock)
+            if (msgType is "route_loaded" or "route_ref")
             {
-                if (msgType == "route_loaded")
+                var routeId = TryGetStringProperty(json, "routeId");
+                if (!string.IsNullOrWhiteSpace(routeId))
                 {
-                    _lastRouteJson = json;
-                    if (doc.RootElement.TryGetProperty("routeId", out var rProp))
+                    // Always send a compact ~70-byte route_ref over WebSocket so UE5 fetches full stations
+                    // over localhost HTTP (/api/routes/{id}/ue5-route) with zero WebSocket frame size limits!
+                    var refJson = JsonSerializer.Serialize(new { type = "route_ref", routeId });
+                    lock (_cacheLock)
                     {
-                        _lastRouteId = rProp.GetString();
+                        _lastRouteId = routeId;
+                        _lastRouteJson = refJson;
                     }
+                    return refJson;
                 }
-                else if (msgType == "weather_update")
+            }
+            else if (msgType == "weather_update")
+            {
+                lock (_cacheLock)
                 {
                     _lastWeatherJson = json;
                 }
-                else if (msgType == "rider_profile")
+            }
+            else if (msgType == "rider_profile")
+            {
+                lock (_cacheLock)
                 {
                     _lastProfileJson = json;
                 }
@@ -254,6 +262,7 @@ public sealed class Ue5BridgeHub
         {
             // Ignore malformed JSON cache inspect
         }
+        return json;
     }
 
     private void CaptureUe5Info(string json)

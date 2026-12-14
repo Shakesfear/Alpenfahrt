@@ -242,6 +242,36 @@ void UAlpenRideFoliageComponent::HandleBigJump(
     }
 }
 
+void UAlpenRideFoliageComponent::HandleOriginRebase(
+    int32 StationCount,
+    const FString& RouteId,
+    double NewRiderDistM,
+    ACesiumGeoreference* Georef)
+{
+    ++ForestGeneration;
+    bForestFetchInFlight = false;
+    LastForestFetchDistM = -1e9;
+    FoliageScanCursor = 0;
+
+    ClearAllTreeInstances();
+    ClearAllGrassAndNearFoliage();
+    StationGrassSeeded.Init(0, StationCount);
+    GrassSettleTimerSec = 0.9f;
+
+    PendingItems.RemoveAll([](const FPendingFoliageItem& It) { return It.bIsTree; });
+    for (FPendingFoliageItem& Item : PendingItems)
+    {
+        Item.bPlaced = false;
+        if (Georef)
+        {
+            Item.CachedUnrealPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                FVector(Item.Lon, Item.Lat, Item.Ele + AlpenRideMath::SwissGeoidUndulationM));
+        }
+    }
+
+    FetchForestChunkBinary(RouteId, NewRiderDistM);
+}
+
 void UAlpenRideFoliageComponent::SetSceneFoliageItems(
     TArray<FPendingFoliageItem>&& InNonTreeFoliage, ACesiumGeoreference* Georef)
 {

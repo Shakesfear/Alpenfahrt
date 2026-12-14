@@ -245,7 +245,7 @@ bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
     return IsNearAnySideRoad(WorldPt, ExtraClearanceCm);
 }
 
-bool AAlpenRideRoadBuilderActor::SampleGroundedRoadZ(double DistanceM, double& OutRoadZ) const
+bool AAlpenRideRoadBuilderActor::SampleGroundedRoadZ(double DistanceM, const FVector& QueryWorldPos, double& OutRoadZ) const
 {
     const int32 N = CachedRoadCenters.Num();
     if (!bHasRoute || N < 2 || CurrentRoute.Stations.Num() != N || StationGrounded.Num() != N)
@@ -261,7 +261,13 @@ bool AAlpenRideRoadBuilderActor::SampleGroundedRoadZ(double DistanceM, double& O
     const double D0 = CurrentRoute.Stations[I0].DistanceM;
     const double D1 = CurrentRoute.Stations[I1].DistanceM;
     const double Alpha = (D1 > D0 + 1e-3) ? FMath::Clamp((DistanceM - D0) / (D1 - D0), 0.0, 1.0) : 0.0;
-    OutRoadZ = FMath::Lerp(CachedRoadCenters[I0].Z, CachedRoadCenters[I1].Z, Alpha);
+    const FVector InterpPt = FMath::Lerp(CachedRoadCenters[I0], CachedRoadCenters[I1], Alpha);
+    // Reject road Z if horizontal position doesn't match the loaded route (>150m mismatch during route switch!)
+    if (FVector::DistSquared2D(InterpPt, QueryWorldPos) > 15000.0 * 15000.0)
+    {
+        return false;
+    }
+    OutRoadZ = InterpPt.Z;
     return true;
 }
 
@@ -308,6 +314,23 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         LastRiderWorldPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
             FVector(Pose.Longitude, Pose.Latitude, Pose.ElevationM + SwissGeoidUndulationM));
         bHasRiderPos = true;
+
+        // 4km Dynamic Floating Origin: keep Unreal world coordinates within +-4km of (0,0,0) across 140-500km Swiss tours!
+        // Eliminates Earth-curvature tilt/drop, VSM/shadow precision loss, and world-bounds clipping completely.
+        if (bHasRoute && CurrentRoute.Stations.Num() >= 2 && FVector2D(LastRiderWorldPos.X, LastRiderWorldPos.Y).Size() > 400000.0)
+        {
+            const int32 MatchIdx = FindStationIndexNearDist(Pose.DistanceM);
+            const FAlpenRideStation& MatchSt = CurrentRoute.Stations[MatchIdx];
+            const double DLatM = (Pose.Latitude - MatchSt.Latitude) * 111320.0;
+            const double DLonM = (Pose.Longitude - MatchSt.Longitude) * 111320.0 * FMath::Max(0.2, FMath::Cos(FMath::DegreesToRadians(MatchSt.Latitude)));
+            if (DLatM * DLatM + DLonM * DLonM < 250.0 * 250.0)
+            {
+                RebaseGeoreferenceOrigin(Pose.Longitude, Pose.Latitude, Pose.ElevationM);
+                LastRiderWorldPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                    FVector(Pose.Longitude, Pose.Latitude, Pose.ElevationM + SwissGeoidUndulationM));
+                return;
+            }
+        }
     }
 
     if (bBigJump && bHasRoute)
@@ -347,6 +370,8 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
 
     CurrentRoute = Route;
     bHasRoute = true;
+    LastRiderDistanceM = 0.0;
+    bHasRiderPos = false;
     RoadGroundAccumSec = 0.0f;
 
     for (FRoadChunkSlot& Slot : ChunkSlots)
@@ -381,6 +406,70 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
             FVector(Route.OriginLon, Route.OriginLat, Route.OriginElevationM + SwissGeoidUndulationM));
     }
 
+    RebuildStationWorldCoords(Georef);
+    UpdateActiveRoadChunks();
+
+    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Initialized chunked 200m PBR Swiss road '%s' (%d stations) — fetching async binary ARF1 forest & scene..."),
+        *Route.Name, N);
+
+    FetchUe5SceneData(Route.RouteId);
+    if (FoliageComp)
+    {
+        FoliageComp->FetchForestChunkBinary(Route.RouteId, LastRiderDistanceM);
+    }
+}
+
+void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double NewLat, double NewEleM)
+{
+    ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
+    if (!Georef || !bHasRoute || CurrentRoute.Stations.Num() < 2) return;
+
+    Georef->SetOriginLongitudeLatitudeHeight(
+        FVector(NewLon, NewLat, NewEleM + SwissGeoidUndulationM));
+
+    CurrentRoute.OriginLon = NewLon;
+    CurrentRoute.OriginLat = NewLat;
+    CurrentRoute.OriginElevationM = NewEleM;
+
+    for (FRoadChunkSlot& Slot : ChunkSlots)
+    {
+        Slot.ChunkIndex = INDEX_NONE;
+        Slot.bDirty = true;
+        if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
+        if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
+    }
+    bFurnitureDirty = true;
+    LastFurnitureCenterChunk = INDEX_NONE;
+
+    if (RoadsideBollards) RoadsideBollards->ClearInstances();
+    if (GuardrailPosts) GuardrailPosts->ClearInstances();
+    if (GuardrailBeams) GuardrailBeams->ClearInstances();
+    if (FencePosts) FencePosts->ClearInstances();
+    if (FenceRails) FenceRails->ClearInstances();
+    if (PassStoneWalls) PassStoneWalls->ClearInstances();
+    if (VelolandPosts) VelolandPosts->ClearInstances();
+    if (VelolandPlates) VelolandPlates->ClearInstances();
+    if (KilometerStones) KilometerStones->ClearInstances();
+
+    RebuildStationWorldCoords(Georef);
+
+    if (SideRoadComp) SideRoadComp->ReprojectToGeoref(Georef);
+    if (WaterComp) WaterComp->ReprojectToGeoref(Georef);
+    if (FoliageComp) FoliageComp->HandleOriginRebase(CurrentRoute.Stations.Num(), CurrentRoute.RouteId, LastRiderDistanceM, Georef);
+
+    RoadGroundAccumSec = 0.0f;
+    UpdateActiveRoadChunks();
+    GroundRoadNearRider();
+
+    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Rebased CesiumGeoreference floating origin to (%.5f, %.5f, %.1fm) at %.2f km"),
+        NewLat, NewLon, NewEleM, LastRiderDistanceM / 1000.0);
+}
+
+void AAlpenRideRoadBuilderActor::RebuildStationWorldCoords(ACesiumGeoreference* Georef)
+{
+    const int32 N = CurrentRoute.Stations.Num();
+    if (N < 2) return;
+
     CachedRoadCenters.Reset(N);
     CachedRawRoadZ.Reset(N);
     StationFloorZ.Reset(N);
@@ -393,12 +482,12 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LocalRoadRefreshCursor = 0;
 
     constexpr double RoadLiftCm = 36.0;
-    for (const FAlpenRideStation& St : Route.Stations)
+    for (const FAlpenRideStation& St : CurrentRoute.Stations)
     {
         FVector P = Georef
             ? Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
                 FVector(St.Longitude, St.Latitude, St.ElevationM + SwissGeoidUndulationM))
-            : Wgs84ToUnrealCm(St.Latitude, St.Longitude, St.ElevationM, Route.OriginLat, Route.OriginLon, Route.OriginElevationM);
+            : Wgs84ToUnrealCm(St.Latitude, St.Longitude, St.ElevationM, CurrentRoute.OriginLat, CurrentRoute.OriginLon, CurrentRoute.OriginElevationM);
         StationFloorZ.Add(P.Z);
         P.Z += RoadLiftCm;
         CachedRoadCenters.Add(P);
@@ -444,17 +533,6 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     for (int32 i = 1; i < N; ++i)
     {
         CachedRoadCumLenCm[i] = CachedRoadCumLenCm[i - 1] + FVector::Dist(CachedRoadCenters[i - 1], CachedRoadCenters[i]);
-    }
-
-    UpdateActiveRoadChunks();
-
-    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Initialized chunked 200m PBR Swiss road '%s' (%d stations) — fetching async binary ARF1 forest & scene..."),
-        *Route.Name, N);
-
-    FetchUe5SceneData(Route.RouteId);
-    if (FoliageComp)
-    {
-        FoliageComp->FetchForestChunkBinary(Route.RouteId, LastRiderDistanceM);
     }
 }
 

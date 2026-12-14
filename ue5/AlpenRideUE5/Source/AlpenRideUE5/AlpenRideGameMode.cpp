@@ -8,6 +8,7 @@
 #include "CesiumUrlTemplateRasterOverlay.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/WorldSettings.h"
 #include "Engine/DirectionalLight.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/SkyLight.h"
@@ -30,6 +31,12 @@ void AAlpenRideGameMode::StartPlay()
 
     UWorld* World = GetWorld();
     if (!World) return;
+
+    // Recommended by Cesium for Unreal: allow large georeferenced worlds without bounds clipping
+    if (AWorldSettings* WS = World->GetWorldSettings())
+    {
+        WS->bEnableWorldBoundsChecks = false;
+    }
 
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -171,7 +178,7 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = true; // Keep adjacent tiles around bends & crests preloaded so terrain is crisp BEFORE arrival!
         SwissTerrain->EnableFrustumCulling = true;
-        SwissTerrain->EnableFogCulling = true;
+        SwissTerrain->EnableFogCulling = false; // Never cull low-elevation Swiss valleys under ExponentialHeightFog!
         SwissTerrain->EnforceCulledScreenSpaceError = true;
         SwissTerrain->CulledScreenSpaceError = 24.0;
         SwissTerrain->LoadingDescendantLimit = 32;
@@ -236,7 +243,7 @@ void AAlpenRideGameMode::StartPlay()
         SwissBuildings->PreloadAncestors = true;
         SwissBuildings->PreloadSiblings = false;
         SwissBuildings->EnableFrustumCulling = true;
-        SwissBuildings->EnableFogCulling = true;
+        SwissBuildings->EnableFogCulling = false;
         SwissBuildings->LoadingDescendantLimit = 6;
         SwissBuildings->MaximumSimultaneousTileLoads = 8;
         SwissBuildings->MaximumCachedBytes = 1LL * 1024LL * 1024LL * 1024LL;

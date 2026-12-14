@@ -32,6 +32,11 @@ void UAlpenRideSideRoadComponent::ResetForRoute()
 void UAlpenRideSideRoadComponent::SetSideRoads(TArray<FPendingSideRoad>&& InSideRoads, ACesiumGeoreference* Georef)
 {
     PendingSideRoads = MoveTemp(InSideRoads);
+    ReprojectToGeoref(Georef);
+}
+
+void UAlpenRideSideRoadComponent::ReprojectToGeoref(ACesiumGeoreference* Georef)
+{
     if (Georef)
     {
         for (FPendingSideRoad& SR : PendingSideRoads)
@@ -48,6 +53,7 @@ void UAlpenRideSideRoadComponent::SetSideRoads(TArray<FPendingSideRoad>&& InSide
             }
         }
     }
+    if (SideRoadsMesh) SideRoadsMesh->ClearAllMeshSections();
     SideRoadSettlePasses = 0;
     LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     LastSideRoadVertCount = -1;

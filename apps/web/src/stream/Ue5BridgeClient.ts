@@ -176,7 +176,9 @@ export class Ue5BridgeClient {
   }
 
   public sendRouteLoaded(route: RoutePackage): void {
-    this.lastRouteMsg = JSON.stringify(buildCompactRoutePayload(route));
+    // Send lightweight route_ref (~70 bytes) instead of multi-MB station array so UE5 fetches full
+    // stations directly over localhost HTTP (/api/routes/{id}/ue5-route) with zero WS frame limits!
+    this.lastRouteMsg = JSON.stringify({ type: 'route_ref', routeId: route.id, name: route.name });
     this.sendSimRaw(this.lastRouteMsg);
   }
 

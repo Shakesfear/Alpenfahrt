@@ -38,6 +38,7 @@ private:
     void ConnectWebSocket();
     void ScheduleReconnect();
     void HandleMessage(const FString& JsonText);
+    void FetchRouteByIdHttp(const FString& RouteId);
     void SendUe5Status();
 
     TSharedPtr<IWebSocket> Socket;
@@ -49,4 +50,6 @@ private:
     FAlpenRideWeatherState LatestWeather;
     int32 LastViewportWidth = 0;
     int32 LastViewportHeight = 0;
+    uint64 RouteFetchGeneration = 0;
+    FString InFlightRouteId;
 };

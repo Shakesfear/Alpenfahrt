@@ -521,6 +521,46 @@ app.MapGet("/api/routes/{id}/ue5-forest", async (
     return Results.Json(payload, AlpenJson.Options);
 });
 
+// Compact UE5 route endpoint served over localhost HTTP (eliminates WebSocket frame size limits for 140-500km routes!)
+app.MapGet("/api/routes/{id}/ue5-route", (string id, AppDatabase database) =>
+{
+    var route = database.GetRoute(id);
+    if (route == null || route.Stations.Count == 0)
+        return Results.NotFound(new { error = "Route not found" });
+
+    // Start CesiumGeoreference right at Station[0] (0,0,0); UE5's 4km dynamic floating origin rebases automatically along 140km+ tours!
+    double originLat = route.Stations[0].Lat;
+    double originLon = route.Stations[0].Lon;
+    double originEle = Math.Round(route.Stations[0].ElevationM, 2);
+
+    return Results.Json(new
+    {
+        type = "route_loaded",
+        routeId = route.Id,
+        name = route.Name,
+        isSwiss = route.IsSwiss,
+        totalDistanceM = route.TotalDistanceM,
+        totalAscentM = route.TotalAscentM,
+        stationSpacingM = route.StationSpacingM,
+        originLat,
+        originLon,
+        originElevationM = originEle,
+        stations = route.Stations.Select(s => new
+        {
+            d = Math.Round(s.DistanceM, 1),
+            lat = Math.Round(s.Lat, 7),
+            lon = Math.Round(s.Lon, 7),
+            ele = Math.Round(s.ElevationM, 2),
+            hdg = Math.Round(s.HeadingRad, 4),
+            w = Math.Round(s.RoadWidthM, 2),
+            surf = s.Surface,
+            str = s.Structure,
+            cls = string.IsNullOrEmpty(s.RoadClass) ? (s.RoadWidthM >= 5.3 ? "secondary" : "minor") : s.RoadClass,
+            lanes = s.Lanes ?? (s.RoadWidthM >= 5.3 ? 2 : 1),
+        }),
+    }, AlpenJson.Options);
+});
+
 // Zero-hitch ARF1 binary forest chunk (16B header + 32B/tree with pre-computed DTM2 heights!)
 app.MapGet("/api/routes/{id}/ue5-forest-bin", async (
     string id,

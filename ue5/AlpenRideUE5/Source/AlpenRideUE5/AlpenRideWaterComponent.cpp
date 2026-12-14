@@ -37,6 +37,11 @@ void UAlpenRideWaterComponent::InvalidateSettle()
 void UAlpenRideWaterComponent::SetWaterPolys(TArray<FPendingWaterPoly>&& InWaterPolys, ACesiumGeoreference* Georef)
 {
     PendingWaterPolys = MoveTemp(InWaterPolys);
+    ReprojectToGeoref(Georef);
+}
+
+void UAlpenRideWaterComponent::ReprojectToGeoref(ACesiumGeoreference* Georef)
+{
     if (Georef)
     {
         for (FPendingWaterPoly& WP : PendingWaterPolys)
@@ -56,6 +61,7 @@ void UAlpenRideWaterComponent::SetWaterPolys(TArray<FPendingWaterPoly>&& InWater
             }
         }
     }
+    if (WaterMesh) WaterMesh->ClearAllMeshSections();
     InvalidateSettle();
 }
 

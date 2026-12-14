@@ -130,8 +130,8 @@ public:
         double Lat, double Lon, double EleM,
         double OriginLat, double OriginLon, double OriginEleM);
 
-    /** Returns the exact grounded road deck Z (cm) at DistanceM, interpolated between stations. */
-    bool SampleGroundedRoadZ(double DistanceM, double& OutRoadZ) const;
+    /** Returns the exact grounded road deck Z (cm) at DistanceM, guarding against stale/mismatched routes (>150m XY mismatch). */
+    bool SampleGroundedRoadZ(double DistanceM, const FVector& QueryWorldPos, double& OutRoadZ) const;
 
     /** Samples full grounded position, tangent frame, width, road class, structure & elevation for traffic / pacing cyclist! */
     bool SampleRouteFrame(
@@ -160,6 +160,8 @@ protected:
 private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
+    void RebaseGeoreferenceOrigin(double NewLon, double NewLat, double NewEleM);
+    void RebuildStationWorldCoords(class ACesiumGeoreference* Georef);
     void FetchUe5SceneData(const FString& RouteId);
 
     void MarkChunksDirtyForStationRange(int32 MinStationIdx, int32 MaxStationIdx);

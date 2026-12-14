@@ -1,5 +1,6 @@
 #include "AlpenRideWeatherController.h"
 #include "AlpenRideBridgeSubsystem.h"
+#include "CesiumGeoreference.h"
 #include "Engine/DirectionalLight.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/SkyLight.h"
@@ -275,7 +276,12 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     const float Daylight = FMath::Clamp((ElevDeg + 6.0f) / 18.0f, 0.0f, 1.0f);
     const float NightGlow = (CachedWeather.Preset == TEXT("alpine_night")) ? 1.0f : FMath::Clamp(1.0f - Daylight * 1.35f, 0.0f, 1.0f);
 
-    const float SnowLineZCm = static_cast<float>((EffectiveFreezeM - RouteOriginElevationM) * 100.0);
+    double ActiveOriginEleM = RouteOriginElevationM;
+    if (ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(World))
+    {
+        ActiveOriginEleM = Georef->GetOriginHeight();
+    }
+    const float SnowLineZCm = static_cast<float>((EffectiveFreezeM - ActiveOriginEleM) * 100.0);
     const float SnowAmount = (bIsSnowPreset || (bIsLive && EffectiveFreezeM < 2200.0)) ? 1.0f : 0.85f;
     const float Wetness = bIsStorm ? 0.92f : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f);
 
@@ -290,7 +296,7 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     else if (bIsSnowPreset) CloudCover = FMath::Max(CloudCover, 0.82f);
 
     Inst->SetVectorParameterValue(TEXT("WindCloudParams"), FLinearColor(WindSpd, WindDirRad, CloudCover, ElevDeg));
-    Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(RouteOriginElevationM), static_cast<float>(RiderElevationM), 0.0f, 0.0f));
+    Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(ActiveOriginEleM), static_cast<float>(RiderElevationM), 0.0f, 0.0f));
 }
 
 void AAlpenRideWeatherController::Tick(float DeltaTime)

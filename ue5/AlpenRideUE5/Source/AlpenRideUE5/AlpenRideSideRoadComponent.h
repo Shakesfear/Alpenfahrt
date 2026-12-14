@@ -24,6 +24,7 @@ public:
     void CreateSubobjects(AActor* Owner, USceneComponent* Root);
     void ResetForRoute();
     void SetSideRoads(TArray<FPendingSideRoad>&& InSideRoads, ACesiumGeoreference* Georef);
+    void ReprojectToGeoref(ACesiumGeoreference* Georef);
     void BuildGeometry(const FVector& RefPos, UMaterialInterface* AsphaltMat);
     bool IsNearAnySideRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
     bool HasPendingSideRoads() const { return PendingSideRoads.Num() > 0; }

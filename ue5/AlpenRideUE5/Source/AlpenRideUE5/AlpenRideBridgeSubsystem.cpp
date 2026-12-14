@@ -1,13 +1,71 @@
 #include "AlpenRideBridgeSubsystem.h"
 #include "IWebSocket.h"
 #include "WebSocketsModule.h"
+#include "HttpModule.h"
+#include "Interfaces/IHttpRequest.h"
+#include "Interfaces/IHttpResponse.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Async/Async.h"
 #include "RHI.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+
+namespace
+{
+bool ParseCompactRouteJson(const TSharedPtr<FJsonObject>& Root, FAlpenRideRouteData& OutRoute)
+{
+    if (!Root.IsValid()) return false;
+    OutRoute.RouteId = Root->GetStringField(TEXT("routeId"));
+    OutRoute.Name = Root->GetStringField(TEXT("name"));
+    Root->TryGetBoolField(TEXT("isSwiss"), OutRoute.bIsSwiss);
+    OutRoute.TotalDistanceM = Root->GetNumberField(TEXT("totalDistanceM"));
+    OutRoute.OriginLat = Root->GetNumberField(TEXT("originLat"));
+    OutRoute.OriginLon = Root->GetNumberField(TEXT("originLon"));
+    OutRoute.OriginElevationM = Root->GetNumberField(TEXT("originElevationM"));
+
+    const TArray<TSharedPtr<FJsonValue>>* StationsArr = nullptr;
+    if (Root->TryGetArrayField(TEXT("stations"), StationsArr) && StationsArr)
+    {
+        OutRoute.Stations.Reserve(StationsArr->Num());
+        for (const TSharedPtr<FJsonValue>& Val : *StationsArr)
+        {
+            const TSharedPtr<FJsonObject> SObj = Val->AsObject();
+            if (!SObj.IsValid()) continue;
+            FAlpenRideStation St;
+            St.DistanceM = SObj->GetNumberField(TEXT("d"));
+            St.Latitude = SObj->GetNumberField(TEXT("lat"));
+            St.Longitude = SObj->GetNumberField(TEXT("lon"));
+            St.ElevationM = SObj->GetNumberField(TEXT("ele"));
+            St.HeadingRad = static_cast<float>(SObj->GetNumberField(TEXT("hdg")));
+            St.RoadWidthM = static_cast<float>(SObj->GetNumberField(TEXT("w")));
+            SObj->TryGetStringField(TEXT("surf"), St.Surface);
+            SObj->TryGetStringField(TEXT("str"), St.Structure);
+            if (!SObj->TryGetStringField(TEXT("cls"), St.RoadClass) || St.RoadClass.IsEmpty())
+            {
+                St.RoadClass = (St.RoadWidthM >= 5.3f) ? TEXT("secondary") : TEXT("minor");
+            }
+            double LanesVal = 0.0;
+            if (SObj->TryGetNumberField(TEXT("lanes"), LanesVal) && LanesVal >= 1.0)
+            {
+                St.Lanes = FMath::RoundToInt(LanesVal);
+            }
+            else
+            {
+                const bool bMajor =
+                    St.RoadClass == TEXT("motorway") || St.RoadClass == TEXT("trunk") ||
+                    St.RoadClass == TEXT("primary") || St.RoadClass == TEXT("secondary") ||
+                    St.RoadClass == TEXT("tertiary");
+                St.Lanes = (bMajor && St.RoadWidthM >= 5.2f) ? 2 : 1;
+            }
+            OutRoute.Stations.Add(St);
+        }
+    }
+    return OutRoute.Stations.Num() >= 2;
+}
+}
 
 void UAlpenRideBridgeSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -63,8 +121,10 @@ void UAlpenRideBridgeSubsystem::ConnectWebSocket()
         ScheduleReconnect();
     });
 
-    Socket->OnClosed().AddWeakLambda(this, [this](int32, const FString&, bool)
+    Socket->OnClosed().AddWeakLambda(this, [this](int32 StatusCode, const FString& Reason, bool bWasClean)
     {
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Bridge socket closed (code=%d clean=%d reason=%s)"),
+            StatusCode, bWasClean ? 1 : 0, *Reason);
         ScheduleReconnect();
     });
 
@@ -134,56 +194,21 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         Root->TryGetStringField(TEXT("structure"), LatestPose.Structure);
         OnRiderPoseUpdated.Broadcast(LatestPose);
     }
+    else if (MsgType == TEXT("route_ref"))
+    {
+        const FString RouteId = Root->GetStringField(TEXT("routeId"));
+        FetchRouteByIdHttp(RouteId);
+    }
     else if (MsgType == TEXT("route_loaded"))
     {
         FAlpenRideRouteData NewRoute;
-        NewRoute.RouteId = Root->GetStringField(TEXT("routeId"));
-        NewRoute.Name = Root->GetStringField(TEXT("name"));
-        Root->TryGetBoolField(TEXT("isSwiss"), NewRoute.bIsSwiss);
-        NewRoute.TotalDistanceM = Root->GetNumberField(TEXT("totalDistanceM"));
-        NewRoute.OriginLat = Root->GetNumberField(TEXT("originLat"));
-        NewRoute.OriginLon = Root->GetNumberField(TEXT("originLon"));
-        NewRoute.OriginElevationM = Root->GetNumberField(TEXT("originElevationM"));
-
-        const TArray<TSharedPtr<FJsonValue>>* StationsArr = nullptr;
-        if (Root->TryGetArrayField(TEXT("stations"), StationsArr) && StationsArr)
+        if (ParseCompactRouteJson(Root, NewRoute))
         {
-            NewRoute.Stations.Reserve(StationsArr->Num());
-            for (const TSharedPtr<FJsonValue>& Val : *StationsArr)
-            {
-                const TSharedPtr<FJsonObject> SObj = Val->AsObject();
-                if (!SObj.IsValid()) continue;
-                FAlpenRideStation St;
-                St.DistanceM = SObj->GetNumberField(TEXT("d"));
-                St.Latitude = SObj->GetNumberField(TEXT("lat"));
-                St.Longitude = SObj->GetNumberField(TEXT("lon"));
-                St.ElevationM = SObj->GetNumberField(TEXT("ele"));
-                St.HeadingRad = static_cast<float>(SObj->GetNumberField(TEXT("hdg")));
-                St.RoadWidthM = static_cast<float>(SObj->GetNumberField(TEXT("w")));
-                SObj->TryGetStringField(TEXT("surf"), St.Surface);
-                SObj->TryGetStringField(TEXT("str"), St.Structure);
-                if (!SObj->TryGetStringField(TEXT("cls"), St.RoadClass) || St.RoadClass.IsEmpty())
-                {
-                    St.RoadClass = (St.RoadWidthM >= 5.3f) ? TEXT("secondary") : TEXT("minor");
-                }
-                double LanesVal = 0.0;
-                if (SObj->TryGetNumberField(TEXT("lanes"), LanesVal) && LanesVal >= 1.0)
-                {
-                    St.Lanes = FMath::RoundToInt(LanesVal);
-                }
-                else
-                {
-                    const bool bMajor =
-                        St.RoadClass == TEXT("motorway") || St.RoadClass == TEXT("trunk") ||
-                        St.RoadClass == TEXT("primary") || St.RoadClass == TEXT("secondary") ||
-                        St.RoadClass == TEXT("tertiary");
-                    St.Lanes = (bMajor && St.RoadWidthM >= 5.2f) ? 2 : 1;
-                }
-                NewRoute.Stations.Add(St);
-            }
+            ++RouteFetchGeneration;
+            InFlightRouteId.Empty();
+            ActiveRoute = MoveTemp(NewRoute);
+            OnRouteLoaded.Broadcast(ActiveRoute);
         }
-        ActiveRoute = MoveTemp(NewRoute);
-        OnRouteLoaded.Broadcast(ActiveRoute);
     }
     else if (MsgType == TEXT("viewport_resize"))
     {
@@ -223,4 +248,83 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             OnWeatherUpdated.Broadcast(LatestWeather);
         }
     }
+}
+
+void UAlpenRideBridgeSubsystem::FetchRouteByIdHttp(const FString& RouteId)
+{
+    if (RouteId.IsEmpty()) return;
+    if (ActiveRoute.RouteId == RouteId && ActiveRoute.Stations.Num() >= 2)
+    {
+        return; // Already active — skip duplicate reload on tab-focus or WS reconnect
+    }
+    if (InFlightRouteId == RouteId)
+    {
+        return;
+    }
+
+    InFlightRouteId = RouteId;
+    const uint64 Gen = ++RouteFetchGeneration;
+
+    FString ApiBase = FPlatformMisc::GetEnvironmentVariable(TEXT("ALPENRIDE_API_URL"));
+    if (ApiBase.IsEmpty())
+    {
+        ApiBase = TEXT("http://127.0.0.1:3001");
+    }
+    const FString Url = FString::Printf(TEXT("%s/api/routes/%s/ue5-route"), *ApiBase, *RouteId);
+
+    TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+    Req->SetURL(Url);
+    Req->SetVerb(TEXT("GET"));
+    Req->SetTimeout(30.0f);
+
+    TWeakObjectPtr<UAlpenRideBridgeSubsystem> WeakThis(this);
+    Req->OnProcessRequestComplete().BindLambda(
+        [WeakThis, RouteId, Gen](FHttpRequestPtr, FHttpResponsePtr Resp, bool bOk)
+        {
+            if (!bOk || !Resp.IsValid() || Resp->GetResponseCode() != 200)
+            {
+                const int32 Code = Resp.IsValid() ? Resp->GetResponseCode() : -1;
+                UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Failed HTTP route fetch for '%s' (HTTP %d)"), *RouteId, Code);
+                AsyncTask(ENamedThreads::GameThread, [WeakThis, Gen]()
+                {
+                    if (UAlpenRideBridgeSubsystem* Self = WeakThis.Get())
+                    {
+                        if (Self->RouteFetchGeneration == Gen)
+                        {
+                            Self->InFlightRouteId.Empty();
+                        }
+                    }
+                });
+                return;
+            }
+
+            FString Body = Resp->GetContentAsString();
+            AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask,
+                [WeakThis, RouteId, Gen, JsonBody = MoveTemp(Body)]() mutable
+                {
+                    TSharedPtr<FJsonObject> Root;
+                    TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonBody);
+                    FAlpenRideRouteData Parsed;
+                    const bool bParsed = FJsonSerializer::Deserialize(Reader, Root) && ParseCompactRouteJson(Root, Parsed);
+
+                    AsyncTask(ENamedThreads::GameThread,
+                        [WeakThis, RouteId, Gen, bParsed, RouteData = MoveTemp(Parsed)]() mutable
+                        {
+                            UAlpenRideBridgeSubsystem* Self = WeakThis.Get();
+                            if (!Self || Self->RouteFetchGeneration != Gen) return;
+                            Self->InFlightRouteId.Empty();
+                            if (!bParsed)
+                            {
+                                UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Invalid JSON from /ue5-route for '%s'"), *RouteId);
+                                return;
+                            }
+                            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded route '%s' (%d stations, origin=%.5f,%.5f) over HTTP"),
+                                *RouteData.Name, RouteData.Stations.Num(), RouteData.OriginLat, RouteData.OriginLon);
+                            Self->ActiveRoute = MoveTemp(RouteData);
+                            Self->OnRouteLoaded.Broadcast(Self->ActiveRoute);
+                        });
+                });
+        });
+
+    Req->ProcessRequest();
 }

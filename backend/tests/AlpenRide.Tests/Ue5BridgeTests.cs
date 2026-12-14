@@ -30,10 +30,12 @@ public sealed class Ue5BridgeTests : IClassFixture<WebApplicationFactory<Program
         var routeMsg = "{\"type\":\"route_loaded\",\"routeId\":\"swiss-gotthard-tremola\",\"name\":\"St. Gotthard Pass\"}";
         await SendTextAsync(laptopWs, routeMsg, cts.Token);
 
-        // Now UE5 connects late -> should immediately receive the cached route_loaded message!
+        // Now UE5 connects late -> should immediately receive the compact route_ref message (<128 bytes)!
         using var ue5Ws = await wsClient.ConnectAsync(new Uri(_factory.Server.BaseAddress, "/ws/sim?role=ue5"), cts.Token);
         var replayed = await ReceiveTextAsync(ue5Ws, cts.Token);
+        Assert.Contains("route_ref", replayed);
         Assert.Contains("swiss-gotthard-tremola", replayed);
+        Assert.True(replayed.Length < 128, $"Expected compact route_ref (<128B), got {replayed.Length}B");
 
         // Check REST /api/ue5/status reports both connected
         using var http = _factory.CreateClient();
@@ -42,6 +44,13 @@ public sealed class Ue5BridgeTests : IClassFixture<WebApplicationFactory<Program
         Assert.True(doc.RootElement.GetProperty("ue5SimConnected").GetBoolean());
         Assert.Equal(1, doc.RootElement.GetProperty("laptopClients").GetInt32());
         Assert.Equal("swiss-gotthard-tremola", doc.RootElement.GetProperty("activeRouteId").GetString());
+
+        // Check REST /api/routes/{id}/ue5-route serves full compact station payload over HTTP
+        var routeJson = await http.GetStringAsync("/api/routes/swiss-gotthard-tremola/ue5-route", cts.Token);
+        using var routeDoc = JsonDocument.Parse(routeJson);
+        Assert.Equal("route_loaded", routeDoc.RootElement.GetProperty("type").GetString());
+        Assert.Equal("swiss-gotthard-tremola", routeDoc.RootElement.GetProperty("routeId").GetString());
+        Assert.True(routeDoc.RootElement.GetProperty("stations").GetArrayLength() > 100);
     }
 
     private static async Task SendTextAsync(WebSocket ws, string text, CancellationToken ct)
