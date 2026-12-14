@@ -64,7 +64,7 @@ struct FGroundedFoliageRef
 
 struct FRoadsideGrassSlot
 {
-    uint8 VariantIdx = 0; // 0=GrassA, 1=GrassB(tall), 2=MeadowC, 3=TallD
+    uint8 VariantIdx = 0; // 0=GrassA, 1=GrassB(tall), 2=MeadowC, 3=TallD, 4=Dandelion, 5=Celandine
     int32 InstanceIdx = -1;
     double StationDistM = -1e9;
     FVector WorldPos = FVector::ZeroVector;
@@ -104,6 +104,9 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> FirTreesB;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> YoungFirs;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> PineTreesA;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
@@ -137,6 +140,12 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> TallMeadowD;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> WildflowersA;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> WildflowersB;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> AlpineRocks;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
@@ -147,6 +156,12 @@ public:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UInstancedStaticMeshComponent> GuardrailBeams;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TObjectPtr<UInstancedStaticMeshComponent> FencePosts;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TObjectPtr<UInstancedStaticMeshComponent> FenceRails;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> AsphaltMaterial;
@@ -168,6 +183,9 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> GuardrailMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> FenceWoodMaterial;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> GrassVergeMaterial;
@@ -202,6 +220,7 @@ private:
     void EnsureAssetsLoaded();
     int32 FindStationIndexNearDist(double DistM) const;
     bool IsTooCloseToAnyRoad(const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const;
+    bool IsNearAnySideRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
     FVector GetComponentPivotOffsetLocal(const UInstancedStaticMeshComponent* Comp) const;
     UMaterialInstanceDynamic* MakeTintedMaterial(const FLinearColor& Color);
 
@@ -238,13 +257,13 @@ private:
     double LastForestFetchDistM = -1e9;
     bool bForestFetchInFlight = false;
     TSet<int64> SeenTreeCells;
-    int32 GrassPoolCursors[4] = { 0, 0, 0, 0 };
+    int32 GrassPoolCursors[6] = { 0, 0, 0, 0, 0, 0 };
     int32 GrassVerifyCursor = 0;
     int32 NearFoliageVerifyCursor = 0;
     int32 TreeVerifyCursor = 0;
     int32 TreeNearScanCursor = 0;
 
-    TArray<FRoadsideGrassSlot> GrassSlots[4];
+    TArray<FRoadsideGrassSlot> GrassSlots[6];
     TArray<FGroundedFoliageRef> PlacedNearFoliage;
     TArray<FGroundedFoliageRef> PlacedTrees;
 

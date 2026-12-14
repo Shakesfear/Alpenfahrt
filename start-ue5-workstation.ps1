@@ -10,8 +10,8 @@
 #>
 param(
   [string]$Ue5Root = '',
-  [int]$ResX = 1920,
-  [int]$ResY = 1080,
+  [int]$ResX = 2560,
+  [int]$ResY = 1440,
   [string]$Codec = 'H264',
   [switch]$RebuildWeb,
   [switch]$RebuildUe5,
@@ -109,6 +109,8 @@ $ueArgs = @(
   '-ForceRes',
   '-PixelStreamingConnectionURL=ws://127.0.0.1:3001/ws/ps/streamer',
   "-PixelStreamingEncoderCodec=$Codec",
+  '-PixelStreamingWebRTCMinBitrate=12000000',
+  '-PixelStreamingWebRTCMaxBitrate=42000000',
   '-AllowPixelStreamingCommands',
   '-stdout',
   '-FullStdOutLogOutput'

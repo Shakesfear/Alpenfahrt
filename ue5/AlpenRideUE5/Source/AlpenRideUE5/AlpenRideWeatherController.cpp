@@ -398,11 +398,11 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             const FLinearColor NightCol(0.35f, 0.48f, 0.82f);
             DLC->SetLightColor(FMath::Lerp(NightCol, DayCol, Daylight));
 
-            float DayLux = 10.5f * (1.0f - Cloud * 0.65f);
-            if (bIsFoehn) DayLux = 12.2f;
-            else if (bIsStorm) DayLux = 1.4f;
-            else if (bIsFog) DayLux = 2.6f;
-            else if (bIsSnow) DayLux = 3.8f;
+            float DayLux = 14.5f * (1.0f - Cloud * 0.56f);
+            if (bIsFoehn) DayLux = 16.0f;
+            else if (bIsStorm) DayLux = 1.6f;
+            else if (bIsFog) DayLux = 3.2f;
+            else if (bIsSnow) DayLux = 4.5f;
 
             const float FinalLux = bIsNight ? 0.04f : FMath::Lerp(0.15f, DayLux, Daylight);
             DLC->SetIntensity(FinalLux);
@@ -410,32 +410,32 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
     }
 
-    // 2. SkyLight ambient bounce
+    // 2. SkyLight ambient bounce (physically balanced against 14.5 lux sun — rich contrast with legible shadows!)
     if (SkyLight && SkyLight->GetLightComponent())
     {
         USkyLightComponent* SLC = SkyLight->GetLightComponent();
-        float SkyIntensity = FMath::Lerp(0.16f, 1.85f, Daylight);
-        FLinearColor LowerBounce = FMath::Lerp(FLinearColor(0.03f, 0.05f, 0.12f, 1.0f), FLinearColor(0.26f, 0.30f, 0.25f, 1.0f), Daylight);
+        float SkyIntensity = FMath::Lerp(0.16f, 1.12f, Daylight);
+        FLinearColor LowerBounce = FMath::Lerp(FLinearColor(0.02f, 0.04f, 0.10f, 1.0f), FLinearColor(0.16f, 0.19f, 0.15f, 1.0f), Daylight);
 
         if (bIsStorm && !bIsNight)
         {
-            SkyIntensity = 0.58f;
-            LowerBounce = FLinearColor(0.10f, 0.13f, 0.17f, 1.0f);
+            SkyIntensity = 0.42f;
+            LowerBounce = FLinearColor(0.06f, 0.08f, 0.11f, 1.0f);
         }
         else if (bIsFog && !bIsNight)
         {
-            SkyIntensity = 1.50f;
-            LowerBounce = FLinearColor(0.55f, 0.59f, 0.63f, 1.0f);
+            SkyIntensity = 1.05f;
+            LowerBounce = FLinearColor(0.38f, 0.42f, 0.46f, 1.0f);
         }
         else if (bIsSnow && !bIsNight)
         {
-            SkyIntensity = 1.65f;
-            LowerBounce = FLinearColor(0.62f, 0.68f, 0.76f, 1.0f);
+            SkyIntensity = 1.15f;
+            LowerBounce = FLinearColor(0.45f, 0.50f, 0.58f, 1.0f);
         }
         else if (Golden > 0.35f && !bIsNight)
         {
-            SkyIntensity = FMath::Lerp(SkyIntensity, 1.25f, Golden);
-            LowerBounce = FMath::Lerp(LowerBounce, FLinearColor(0.36f, 0.22f, 0.13f, 1.0f), Golden);
+            SkyIntensity = FMath::Lerp(SkyIntensity, 0.72f, Golden);
+            LowerBounce = FMath::Lerp(LowerBounce, FLinearColor(0.24f, 0.14f, 0.08f, 1.0f), Golden);
         }
 
         SLC->LowerHemisphereColor = LowerBounce;
@@ -443,7 +443,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         SLC->RecaptureSky();
     }
 
-    // 3. Altitude-Tracking Exponential Height Fog (note: low MaxOpacity at night so stars shine cleanly overhead!)
+    // 3. Altitude-Tracking Exponential Height Fog (crystal-clear near/mid foreground, subtle distant Alpine blue!)
     if (HeightFog && HeightFog->GetComponent())
     {
         if (UWorld* World = GetWorld())
@@ -459,27 +459,27 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
 
         UExponentialHeightFogComponent* Fog = HeightFog->GetComponent();
-        float Density = FMath::Lerp(0.0006f, 0.045f, FogFrac);
-        float Falloff = FMath::Lerp(0.045f, 0.002f, FMath::Max(FogFrac, Cloud * 0.7f));
-        float StartDistCm = FMath::Lerp(2200.0f, 250.0f, FogFrac);
-        float MaxOpacity = FMath::Lerp(0.62f, 0.96f, FogFrac);
+        float Density = FMath::Lerp(0.00024f, 0.042f, FogFrac);
+        float Falloff = FMath::Lerp(0.12f, 0.002f, FMath::Max(FogFrac, Cloud * 0.65f));
+        float StartDistCm = FMath::Lerp(18000.0f, 250.0f, FogFrac);
+        float MaxOpacity = FMath::Lerp(0.42f, 0.95f, FogFrac);
 
-        FLinearColor FogCol = FMath::Lerp(FLinearColor(0.58f, 0.76f, 0.96f), FLinearColor(1.0f, 0.54f, 0.25f), Golden * 0.85f);
+        FLinearColor FogCol = FMath::Lerp(FLinearColor(0.48f, 0.70f, 0.96f), FLinearColor(1.0f, 0.52f, 0.22f), Golden * 0.85f);
         if (bIsNight)
         {
-            FogCol = FLinearColor(0.018f, 0.032f, 0.085f);
-            Density = 0.0018f;
-            Falloff = 0.06f; // Keep valley haze low so overhead stars & Milky Way sparkle crystal-clear!
-            MaxOpacity = 0.55f;
-            StartDistCm = 1400.0f;
+            FogCol = FLinearColor(0.015f, 0.028f, 0.075f);
+            Density = 0.0014f;
+            Falloff = 0.08f; // Keep valley haze low so overhead stars & Milky Way sparkle crystal-clear!
+            MaxOpacity = 0.45f;
+            StartDistCm = 3500.0f;
         }
         else if (bIsStorm)
         {
-            FogCol = FLinearColor(0.16f, 0.20f, 0.27f);
-            Density = FMath::Max(Density, 0.018f);
+            FogCol = FLinearColor(0.14f, 0.18f, 0.25f);
+            Density = FMath::Max(Density, 0.016f);
             Falloff = 0.002f;
-            MaxOpacity = 0.90f;
-            StartDistCm = 500.0f;
+            MaxOpacity = 0.88f;
+            StartDistCm = 800.0f;
         }
         else if (bIsFog)
         {
@@ -492,18 +492,18 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         else if (bIsSnow)
         {
             FogCol = FLinearColor(0.86f, 0.91f, 0.98f);
-            Density = FMath::Max(Density, 0.026f);
+            Density = FMath::Max(Density, 0.024f);
             Falloff = 0.002f;
-            MaxOpacity = 0.92f;
-            StartDistCm = 350.0f;
+            MaxOpacity = 0.90f;
+            StartDistCm = 450.0f;
         }
         else if (bIsFoehn)
         {
-            FogCol = FLinearColor(0.52f, 0.74f, 1.0f);
-            Density = 0.0002f;
-            Falloff = 0.08f;
-            MaxOpacity = 0.40f;
-            StartDistCm = 4000.0f;
+            FogCol = FLinearColor(0.45f, 0.70f, 1.0f);
+            Density = 0.00012f;
+            Falloff = 0.14f;
+            MaxOpacity = 0.30f;
+            StartDistCm = 28000.0f;
         }
 
         Fog->SetFogDensity(Density);
@@ -515,7 +515,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         Fog->MarkRenderStateDirty();
     }
 
-    // 4. PostProcessVolume fixed-range exposure & cinematic color grading
+    // 4. PostProcessVolume ACES Filmic Color Grading & Crisp Exposure
     if (PostProcessVolume)
     {
         FPostProcessSettings& S = PostProcessVolume->Settings;
@@ -523,44 +523,76 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         S.bOverride_AutoExposureMaxBrightness = true;
         S.bOverride_AutoExposureBias = true;
         S.bOverride_SceneColorTint = true;
+        S.bOverride_ColorSaturation = true;
+        S.bOverride_ColorContrast = true;
+        S.bOverride_ColorGamma = true;
+        S.bOverride_FilmSlope = true;
+        S.bOverride_FilmToe = true;
+        S.bOverride_AmbientOcclusionIntensity = true;
+        S.bOverride_AmbientOcclusionRadius = true;
 
-        S.AutoExposureMinBrightness = 0.75f;
-        S.AutoExposureMaxBrightness = 2.20f;
+        S.AutoExposureMinBrightness = 0.65f;
+        S.AutoExposureMaxBrightness = 2.40f;
+        S.FilmSlope = 0.90f;
+        S.FilmToe = 0.55f;
+        S.AmbientOcclusionIntensity = 0.60f;
+        S.AmbientOcclusionRadius = 180.0f;
 
-        float EvBias = FMath::Lerp(-1.35f, 0.20f, Daylight);
+        float EvBias = FMath::Lerp(-1.35f, -0.05f, Daylight);
         FLinearColor Tint = FLinearColor::White;
+        double Sat = 1.16;
+        double Con = 1.10;
+        FVector4 Gamma(0.97, 0.98, 1.00, 1.0);
         if (bIsNight)
         {
             EvBias = -1.35f;
             Tint = FLinearColor(0.76f, 0.84f, 1.0f);
+            Sat = 1.06;
+            Con = 1.14;
+            Gamma = FVector4(0.92, 0.94, 1.00, 1.0);
         }
         else if (bIsStorm)
         {
-            EvBias = -0.65f;
-            Tint = FLinearColor(0.82f, 0.88f, 0.96f);
+            EvBias = -0.75f;
+            Tint = FLinearColor(0.80f, 0.87f, 0.96f);
+            Sat = 0.98;
+            Con = 1.16;
+            Gamma = FVector4(0.92, 0.94, 0.98, 1.0);
         }
         else if (bIsFog)
         {
-            EvBias = 0.05f;
+            EvBias = -0.15f;
             Tint = FLinearColor(0.95f, 0.97f, 1.0f);
+            Sat = 0.96;
+            Con = 1.06;
         }
         else if (bIsSnow)
         {
-            EvBias = 0.10f;
+            EvBias = -0.12f;
             Tint = FLinearColor(0.92f, 0.96f, 1.0f);
+            Sat = 1.04;
+            Con = 1.10;
         }
         else if (Golden > 0.35f)
         {
-            EvBias = -0.10f;
-            Tint = FMath::Lerp(FLinearColor::White, FLinearColor(1.0f, 0.88f, 0.76f), Golden * 0.75f);
+            EvBias = -0.25f;
+            Tint = FMath::Lerp(FLinearColor::White, FLinearColor(1.0f, 0.88f, 0.75f), Golden * 0.72f);
+            Sat = 1.22;
+            Con = 1.14;
+            Gamma = FVector4(0.98, 0.95, 0.92, 1.0);
         }
         else if (bIsFoehn)
         {
-            EvBias = 0.25f;
+            EvBias = -0.05f;
+            Sat = 1.20;
+            Con = 1.14;
         }
 
         S.AutoExposureBias = EvBias;
         S.SceneColorTint = Tint;
+        S.ColorSaturation = FVector4(Sat, Sat, Sat, 1.0);
+        S.ColorContrast = FVector4(Con, Con, Con, 1.0);
+        S.ColorGamma = Gamma;
     }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Weather applied: preset=%s time=%.2fh elev=%.1fdeg freeze=%.0fm stars=%d precip=%d(snow=%d)"),

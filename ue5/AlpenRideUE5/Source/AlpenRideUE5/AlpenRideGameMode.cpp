@@ -33,10 +33,15 @@ void AAlpenRideGameMode::StartPlay()
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-    // 1. UE 5.9 Physical SkyAtmosphere (Rayleigh + Mie Swiss High-Altitude Scattering)
+    // 1. UE 5.9 Physical SkyAtmosphere (Crisp Swiss High-Altitude Rayleigh + Low-Haze Mie Scattering)
     ASkyAtmosphere* SkyAtmo = World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
+    if (SkyAtmo && SkyAtmo->GetComponent())
+    {
+        SkyAtmo->GetComponent()->SetMieScatteringScale(0.0022f);
+        SkyAtmo->GetComponent()->SetAerialPespectiveViewDistanceScale(0.65f);
+    }
 
-    // 2. Physically-Based Alpine Directional Sun Light (Atmosphere Sun + Soft Shadows + God Rays)
+    // 2. Physically-Based Alpine Directional Sun Light (Crisp High-Contrast Sun + Contact Shadows + God Rays)
     ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(
         FVector(0.0f, 0.0f, 500.0f),
         FRotator(-35.0f, 134.0f, 0.0f),
@@ -46,24 +51,26 @@ void AAlpenRideGameMode::StartPlay()
         if (UDirectionalLightComponent* DLC = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
         {
             DLC->SetMobility(EComponentMobility::Movable);
-            DLC->SetIntensity(9.5f);
-            DLC->SetLightColor(FLinearColor(1.0f, 0.96f, 0.90f));
+            DLC->SetIntensity(14.0f);
+            DLC->SetLightColor(FLinearColor(1.0f, 0.95f, 0.88f));
             DLC->SetAtmosphereSunLight(true);
             DLC->SetAtmosphereSunLightIndex(0);
-            DLC->LightSourceAngle = 1.35f;
-            DLC->SetVolumetricScatteringIntensity(1.25f);
+            DLC->LightSourceAngle = 0.72f;
+            DLC->SetVolumetricScatteringIntensity(0.85f);
             DLC->bEnableLightShaftOcclusion = true;
             DLC->bEnableLightShaftBloom = true;
             DLC->CastShadows = true;
-            DLC->DynamicShadowDistanceMovableLight = 32000.0f;
+            DLC->ContactShadowLength = 0.08f;
+            DLC->ContactShadowCastingIntensity = 0.85f;
+            DLC->DynamicShadowDistanceMovableLight = 36000.0f;
             DLC->DynamicShadowCascades = 4;
             DLC->CascadeDistributionExponent = 2.6f;
-            DLC->ShadowBias = 0.5f;
-            DLC->ShadowSlopeBias = 0.6f;
+            DLC->ShadowBias = 0.45f;
+            DLC->ShadowSlopeBias = 0.55f;
         }
     }
 
-    // 3. Real-Time Capturing SkyLight with Alpine Bounce (natural luminous shadows)
+    // 3. Real-Time Capturing SkyLight (Balanced Alpine shadow depth — NOT washed out!)
     ASkyLight* SkyLight = World->SpawnActor<ASkyLight>(FVector(0.0f, 0.0f, 600.0f), FRotator::ZeroRotator, Params);
     if (SkyLight && SkyLight->GetLightComponent())
     {
@@ -72,8 +79,8 @@ void AAlpenRideGameMode::StartPlay()
         SLC->SourceType = ESkyLightSourceType::SLS_CapturedScene;
         SLC->bRealTimeCapture = true;
         SLC->bLowerHemisphereIsBlack = false;
-        SLC->LowerHemisphereColor = FLinearColor(0.26f, 0.30f, 0.25f, 1.0f);
-        SLC->SetIntensity(1.85f);
+        SLC->LowerHemisphereColor = FLinearColor(0.16f, 0.19f, 0.15f, 1.0f);
+        SLC->SetIntensity(1.12f);
         SLC->RecaptureSky();
     }
 
@@ -93,29 +100,48 @@ void AAlpenRideGameMode::StartPlay()
         }
     }
 
-    // 5. Crisp Swiss Alpine Aerial Perspective Height Fog
+    // 5. Crisp Swiss Alpine Aerial Perspective Height Fog (clear foreground, subtle distant mountain haze!)
     AExponentialHeightFog* Fog = World->SpawnActor<AExponentialHeightFog>(
         FVector(0.0f, 0.0f, -4000.0f), FRotator::ZeroRotator, Params);
     if (Fog && Fog->GetComponent())
     {
-        Fog->GetComponent()->SetFogDensity(0.0008f);
-        Fog->GetComponent()->SetFogHeightFalloff(0.08f);
-        Fog->GetComponent()->SetFogInscatteringColor(FLinearColor(0.62f, 0.77f, 0.95f));
+        Fog->GetComponent()->SetFogDensity(0.00028f);
+        Fog->GetComponent()->SetFogHeightFalloff(0.12f);
+        Fog->GetComponent()->SetStartDistance(18000.0f);
+        Fog->GetComponent()->SetFogMaxOpacity(0.42f);
+        Fog->GetComponent()->SetFogInscatteringColor(FLinearColor(0.50f, 0.72f, 0.96f));
         Fog->GetComponent()->SetVolumetricFog(true);
-        Fog->GetComponent()->SetVolumetricFogScatteringDistribution(0.30f);
+        Fog->GetComponent()->SetVolumetricFogScatteringDistribution(0.25f);
     }
 
-    // 6. Unbound Hardware Lumen Filmic PostProcessVolume (zero motion blur for razor-sharp cycling stream!)
+    // 6. Cinematic ACES Filmic PostProcessVolume (rich contrast, vivid Alpine color, SSAO grounding, zero motion blur!)
     APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
     if (PPV)
     {
         PPV->bUnbound = true;
-        PPV->Settings.bOverride_AutoExposureBias = true;
-        PPV->Settings.AutoExposureBias = 0.20f;
-        PPV->Settings.bOverride_BloomIntensity = true;
-        PPV->Settings.BloomIntensity = 0.30f;
-        PPV->Settings.bOverride_MotionBlurAmount = true;
-        PPV->Settings.MotionBlurAmount = 0.0f;
+        FPostProcessSettings& S = PPV->Settings;
+        S.bOverride_AutoExposureBias = true;
+        S.AutoExposureBias = -0.05f;
+        S.bOverride_BloomIntensity = true;
+        S.BloomIntensity = 0.18f;
+        S.bOverride_MotionBlurAmount = true;
+        S.MotionBlurAmount = 0.0f;
+        S.bOverride_ColorSaturation = true;
+        S.ColorSaturation = FVector4(1.16, 1.16, 1.16, 1.0);
+        S.bOverride_ColorContrast = true;
+        S.ColorContrast = FVector4(1.10, 1.10, 1.10, 1.0);
+        S.bOverride_ColorGamma = true;
+        S.ColorGamma = FVector4(0.97, 0.98, 1.00, 1.0);
+        S.bOverride_FilmSlope = true;
+        S.FilmSlope = 0.90f;
+        S.bOverride_FilmToe = true;
+        S.FilmToe = 0.55f;
+        S.bOverride_AmbientOcclusionIntensity = true;
+        S.AmbientOcclusionIntensity = 0.65f;
+        S.bOverride_AmbientOcclusionRadius = true;
+        S.AmbientOcclusionRadius = 180.0f;
+        S.bOverride_VignetteIntensity = true;
+        S.VignetteIntensity = 0.18f;
     }
 
     // Silence yellow dev HUD warnings (e.g. RT pool) so the RTX 5090 stream is 100% cinematic
@@ -165,8 +191,8 @@ void AAlpenRideGameMode::StartPlay()
             SwissImage->TemplateUrl = TEXT("https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{reverseY}.jpeg");
             SwissImage->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
             SwissImage->MinimumLevel = 0;
-            SwissImage->MaximumLevel = 18; // Ultra-crisp 10cm SWISSIMAGE aerial fidelity on RTX 5090!
-            SwissImage->SetMaximumScreenSpaceError(2.5);
+            SwissImage->MaximumLevel = 19; // Ultra-crisp 10cm SWISSIMAGE aerial fidelity on RTX 5090!
+            SwissImage->SetMaximumScreenSpaceError(1.5);
             SwissImage->TileWidth = 256;
             SwissImage->TileHeight = 256;
             SwissImage->bAutoActivate = false;
