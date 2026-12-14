@@ -401,6 +401,18 @@ app.MapGet("/api/routes/{id}/ue5-scene", async (
     return Results.Json(payload, AlpenJson.Options);
 });
 
+// High-density streaming 2D Swiss forest grid centered around the rider's current distanceM (0 dilution on 65-150km routes!)
+app.MapGet("/api/routes/{id}/ue5-forest", async (
+    string id,
+    double? distM,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var payload = await vectorSvc.GetUe5ForestChunkAsync(id, distM ?? 0.0, ct);
+    if (payload == null) return Results.NotFound();
+    return Results.Json(payload, AlpenJson.Options);
+});
+
 // Phase B4 Ride Recording & Official Garmin .FIT / .GPX Export Endpoints
 app.MapGet("/api/rides", (AppDatabase database) => Results.Json(new
 {

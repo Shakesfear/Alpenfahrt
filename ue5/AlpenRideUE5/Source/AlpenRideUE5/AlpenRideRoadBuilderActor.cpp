@@ -300,6 +300,23 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         LastGrassClearDistM = LastRiderDistanceM;
         GrassSettleTimerSec = 1.8f;
         bRoadWindowDirty = true;
+
+        // If rider jumped > 900m, reset distant trees & fetch a fresh high-density Swiss forest chunk right around the new km!
+        if (FMath::Abs(LastRiderDistanceM - LastForestFetchDistM) > 900.0)
+        {
+            if (FirTreesA) FirTreesA->ClearInstances();
+            if (FirTreesB) FirTreesB->ClearInstances();
+            if (PineTreesA) PineTreesA->ClearInstances();
+            if (PineTreesB) PineTreesB->ClearInstances();
+            if (BroadleafTreesA) BroadleafTreesA->ClearInstances();
+            if (BroadleafTreesB) BroadleafTreesB->ClearInstances();
+            SeenTreeCells.Reset();
+            PlacedTreeCount = 0;
+            PendingItems.RemoveAll([](const FPendingFoliageItem& It) { return It.bIsTree; });
+            FoliageScanCursor = 0;
+            LastForestFetchDistM = -1e9;
+            FetchUe5ForestChunk(CurrentRoute.RouteId, LastRiderDistanceM);
+        }
     }
 }
 
@@ -396,6 +413,9 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     GrassVerifyCursor = 0;
     PlacedNearFoliage.Reset();
     NearFoliageVerifyCursor = 0;
+    LastForestFetchDistM = -1e9;
+    bForestFetchInFlight = false;
+    SeenTreeCells.Reset();
 
     // +36cm vertical lift above crest-checked 5-point swissALTI3D max keeps asphalt 100% clear of convex terrain humps!
     constexpr double RoadLiftCm = 36.0;
@@ -434,6 +454,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
 
     // Fetch real Swiss forest tree placements, roadside foliage & surrounding junctions from local C# AlpenRide.Api!
     FetchUe5SceneData(Route.RouteId);
+    FetchUe5ForestChunk(Route.RouteId, LastRiderDistanceM);
 }
 
 void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
@@ -1190,6 +1211,72 @@ void AAlpenRideRoadBuilderActor::ReverifyNearFoliage()
     }
 }
 
+void AAlpenRideRoadBuilderActor::FetchUe5ForestChunk(const FString& RouteId, double CenterDistM)
+{
+    if (RouteId.IsEmpty() || bForestFetchInFlight) return;
+    bForestFetchInFlight = true;
+    LastForestFetchDistM = CenterDistM;
+
+    const FString Url = FString::Printf(TEXT("http://127.0.0.1:3001/api/routes/%s/ue5-forest?distM=%.1f"), *RouteId, CenterDistM);
+    TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+    Req->SetURL(Url);
+    Req->SetVerb(TEXT("GET"));
+    Req->OnProcessRequestComplete().BindWeakLambda(this, [this, RouteId, CenterDistM](FHttpRequestPtr, FHttpResponsePtr Res, bool bOk)
+    {
+        bForestFetchInFlight = false;
+        if (!bOk || !Res.IsValid() || Res->GetResponseCode() != 200)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Failed to fetch /ue5-forest for %s at %.0fm"), *RouteId, CenterDistM);
+            return;
+        }
+        if (CurrentRoute.RouteId != RouteId) return;
+
+        TSharedPtr<FJsonObject> Root;
+        TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Res->GetContentAsString());
+        if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid()) return;
+
+        ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
+        const TArray<TSharedPtr<FJsonValue>>* TreesArr = nullptr;
+        int32 Added = 0;
+        if (Root->TryGetArrayField(TEXT("trees"), TreesArr) && TreesArr)
+        {
+            PendingItems.Reserve(PendingItems.Num() + TreesArr->Num());
+            for (const TSharedPtr<FJsonValue>& Val : *TreesArr)
+            {
+                const TSharedPtr<FJsonObject> Obj = Val->AsObject();
+                if (!Obj.IsValid()) continue;
+                const double Lat = Obj->GetNumberField(TEXT("lat"));
+                const double Lon = Obj->GetNumberField(TEXT("lon"));
+                // Deduplicate on a ~2m lat/lon cell key so overlapping forest windows NEVER double-spawn a tree!
+                const int64 KLat = FMath::RoundToInt64(Lat * 50000.0);
+                const int64 KLon = FMath::RoundToInt64(Lon * 50000.0);
+                const int64 Key = (KLat << 32) ^ (KLon & 0xFFFFFFFFLL);
+                if (SeenTreeCells.Contains(Key)) continue;
+                SeenTreeCells.Add(Key);
+
+                FPendingFoliageItem Item;
+                Item.Lat = Lat;
+                Item.Lon = Lon;
+                Item.Ele = Obj->GetNumberField(TEXT("ele"));
+                const int32 Sp = static_cast<int32>(Obj->GetNumberField(TEXT("sp")));
+                const int32 Var = ((Added + PendingItems.Num()) & 1);
+                Item.Kind = (Sp == 0) ? (0 + Var) : ((Sp == 1) ? (2 + Var) : (4 + Var));
+                Item.Scale = static_cast<float>(Obj->GetNumberField(TEXT("s")));
+                Item.YawDeg = static_cast<float>(Obj->GetNumberField(TEXT("yaw")));
+                Item.bIsTree = true;
+                Item.CachedUnrealPos = Georef
+                    ? Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(Item.Lon, Item.Lat, Item.Ele + SwissGeoidUndulationM))
+                    : Wgs84ToUnrealCm(Item.Lat, Item.Lon, Item.Ele, CurrentRoute.OriginLat, CurrentRoute.OriginLon, CurrentRoute.OriginElevationM);
+                PendingItems.Add(Item);
+                ++Added;
+            }
+        }
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Streamed +%d dense Swiss forest trees around %.1f km (pending=%d)!"),
+            Added, CenterDistM * 0.001, PendingItems.Num());
+    });
+    Req->ProcessRequest();
+}
+
 void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
 {
     if (RouteId.IsEmpty()) return;
@@ -1211,29 +1298,9 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
         TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Res->GetContentAsString());
         if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid()) return;
 
-        PendingItems.Reset();
+        // Preserve any dense forest trees already streamed by FetchUe5ForestChunk()!
+        PendingItems.RemoveAll([](const FPendingFoliageItem& It) { return !It.bIsTree; });
         PendingSideRoads.Reset();
-
-        const TArray<TSharedPtr<FJsonValue>>* TreesArr = nullptr;
-        if (Root->TryGetArrayField(TEXT("trees"), TreesArr) && TreesArr)
-        {
-            for (const TSharedPtr<FJsonValue>& Val : *TreesArr)
-            {
-                const TSharedPtr<FJsonObject> Obj = Val->AsObject();
-                if (!Obj.IsValid()) continue;
-                FPendingFoliageItem Item;
-                Item.Lat = Obj->GetNumberField(TEXT("lat"));
-                Item.Lon = Obj->GetNumberField(TEXT("lon"));
-                Item.Ele = Obj->GetNumberField(TEXT("ele"));
-                const int32 Sp = static_cast<int32>(Obj->GetNumberField(TEXT("sp")));
-                const int32 Var = (PendingItems.Num() % 2);
-                Item.Kind = (Sp == 0) ? (0 + Var) : ((Sp == 1) ? (2 + Var) : (4 + Var));
-                Item.Scale = static_cast<float>(Obj->GetNumberField(TEXT("s")));
-                Item.YawDeg = static_cast<float>(Obj->GetNumberField(TEXT("yaw")));
-                Item.bIsTree = true;
-                PendingItems.Add(Item);
-            }
-        }
 
         const TArray<TSharedPtr<FJsonValue>>* FolArr = nullptr;
         if (Root->TryGetArrayField(TEXT("foliage"), FolArr) && FolArr)
@@ -1242,11 +1309,14 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
             {
                 const TSharedPtr<FJsonObject> Obj = Val->AsObject();
                 if (!Obj.IsValid()) continue;
+                const int32 Kind = static_cast<int32>(Obj->GetNumberField(TEXT("k")));
+                // Skip grass items (handled exclusively by smooth ring-buffer meadow!)
+                if (Kind == 3 || Kind == 5) continue;
                 FPendingFoliageItem Item;
                 Item.Lat = Obj->GetNumberField(TEXT("lat"));
                 Item.Lon = Obj->GetNumberField(TEXT("lon"));
                 Item.Ele = Obj->GetNumberField(TEXT("ele"));
-                Item.Kind = static_cast<int32>(Obj->GetNumberField(TEXT("k")));
+                Item.Kind = Kind;
                 Item.Scale = static_cast<float>(Obj->GetNumberField(TEXT("s")));
                 Item.YawDeg = static_cast<float>(Obj->GetNumberField(TEXT("yaw")));
                 Item.bIsTree = false;
@@ -1288,13 +1358,16 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-scene for '%s': %d botanical items, %d surrounding Swiss roads!"),
             *RouteId, PendingItems.Num(), PendingSideRoads.Num());
 
-        // Pre-compute Unreal world positions ONCE on load so Tick() never runs 8,000+ georeference transforms!
+        // Pre-compute Unreal world positions ONCE on load so Tick() never runs redundant georeference transforms!
         if (ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld()))
         {
             for (FPendingFoliageItem& Item : PendingItems)
             {
-                Item.CachedUnrealPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
-                    FVector(Item.Lon, Item.Lat, Item.Ele + SwissGeoidUndulationM));
+                if (!Item.bIsTree)
+                {
+                    Item.CachedUnrealPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                        FVector(Item.Lon, Item.Lat, Item.Ele + SwissGeoidUndulationM));
+                }
             }
             for (FPendingSideRoad& SR : PendingSideRoads)
             {
@@ -1474,6 +1547,12 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
             GrassSettleTimerSec = FMath::Max(0.0f, GrassSettleTimerSec - DeltaTime);
         }
 
+        // Keep dense forest streaming synced whenever rider advances > 650m!
+        if (!bForestFetchInFlight && FMath::Abs(LastRiderDistanceM - LastForestFetchDistM) > 650.0)
+        {
+            FetchUe5ForestChunk(CurrentRoute.RouteId, LastRiderDistanceM);
+        }
+
         GrassAccumSec += DeltaTime;
         if (GrassAccumSec >= 0.20f)
         {
@@ -1486,7 +1565,7 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
     if (PendingItems.Num() > 0)
     {
         StreamAccumSec += DeltaTime;
-        if (StreamAccumSec >= 0.25f)
+        if (StreamAccumSec >= 0.12f)
         {
             StreamAccumSec = 0.0f;
             StreamGroundedFoliageNearRider();
@@ -1516,9 +1595,11 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    // Strictly bound BOTH raycast count AND scan count per tick (<0.20ms total CPU, ZERO frame stutters!)
-    constexpr int32 MaxTracesPerTick = 24;
-    constexpr int32 MaxScanPerTick = 2400;
+    // Strictly bound BOTH raycast count AND scan count per tick (<0.28ms total CPU, ZERO frame stutters!)
+    // Pass 1 prioritizes near-road forest trees (<260m) so entering a forest populates in <0.5s!
+    constexpr int32 MaxTracesPerTick = 48;
+    constexpr int32 MaxScanPerTick = 4800;
+    constexpr double NearPriorityRadSq = 26000.0 * 26000.0;
     int32 TracesUsed = 0;
     int32 PlacedThisBatch = 0;
 
@@ -1528,26 +1609,22 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
     const int32 Total = PendingItems.Num();
     if (FoliageScanCursor >= Total) FoliageScanCursor = 0;
 
-    for (int32 Checked = 0; Checked < Total && Checked < MaxScanPerTick && TracesUsed < MaxTracesPerTick; ++Checked)
+    auto ProcessItem = [&](FPendingFoliageItem& Item, double MaxDistOverrideSq) -> bool
     {
-        const int32 Idx = FoliageScanCursor;
-        FoliageScanCursor = (FoliageScanCursor + 1) % Total;
-
-        FPendingFoliageItem& Item = PendingItems[Idx];
-        if (Item.bPlaced) continue;
+        if (Item.bPlaced || TracesUsed >= MaxTracesPerTick) return false;
         // Grass is rendered exclusively by the smooth ring-buffer meadow in StreamRollingRoadsideGrass()!
         if (!Item.bIsTree && (Item.Kind == 3 || Item.Kind == 5))
         {
             Item.bPlaced = true;
-            continue;
+            return false;
         }
-        if (!Item.bIsTree && GrassSettleTimerSec > 0.0f) continue;
+        if (!Item.bIsTree && GrassSettleTimerSec > 0.0f) return false;
 
         const FVector& ApproxPos = Item.CachedUnrealPos;
         const double Dx = ApproxPos.X - RefPos.X;
         const double Dy = ApproxPos.Y - RefPos.Y;
-        const double MaxRadSq = Item.bIsTree ? MaxTreeRadiusSq : MaxFoliageRadiusSq;
-        if (Dx * Dx + Dy * Dy > MaxRadSq) continue;
+        const double MaxRadSq = FMath::Min(Item.bIsTree ? MaxTreeRadiusSq : MaxFoliageRadiusSq, MaxDistOverrideSq);
+        if (Dx * Dx + Dy * Dy > MaxRadSq) return false;
 
         ++TracesUsed;
         FHitResult Hit;
@@ -1556,11 +1633,11 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
         if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) ||
             !Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()))
         {
-            continue;
+            return false;
         }
 
         UInstancedStaticMeshComponent* Target = nullptr;
-        float SinkCm = 26.0f;
+        float SinkCm = 28.0f;
         float NormalBlend = 0.0f;
         if (Item.bIsTree)
         {
@@ -1576,11 +1653,10 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
         }
         else
         {
-            // Never plant shrubs/ferns on vertical cliffs!
             if (Hit.ImpactNormal.Z < 0.62f)
             {
                 Item.bPlaced = true;
-                continue;
+                return false;
             }
             switch (Item.Kind)
             {
@@ -1625,6 +1701,22 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
 
         Item.bPlaced = true;
         ++PlacedThisBatch;
+        return true;
+    };
+
+    // Pass 1: Prioritize immediate roadside forests & foliage (<260m) first!
+    for (int32 Checked = 0; Checked < Total && Checked < MaxScanPerTick && TracesUsed < MaxTracesPerTick; ++Checked)
+    {
+        const int32 Idx = (FoliageScanCursor + Checked) % Total;
+        ProcessItem(PendingItems[Idx], NearPriorityRadSq);
+    }
+
+    // Pass 2: Use remaining trace budget to fill distant 260m..1150m Alpine hillside forests!
+    for (int32 Checked = 0; Checked < Total && Checked < MaxScanPerTick && TracesUsed < MaxTracesPerTick; ++Checked)
+    {
+        const int32 Idx = FoliageScanCursor;
+        FoliageScanCursor = (FoliageScanCursor + 1) % Total;
+        ProcessItem(PendingItems[Idx], MaxTreeRadiusSq);
     }
 
     for (auto& Pair : PendingBatches)

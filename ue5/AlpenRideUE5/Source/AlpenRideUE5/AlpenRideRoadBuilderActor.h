@@ -166,6 +166,7 @@ private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
     void FetchUe5SceneData(const FString& RouteId);
+    void FetchUe5ForestChunk(const FString& RouteId, double CenterDistM);
     void BuildRoadWindowGeometry();
     void GroundRoadNearRider();
     void StreamRollingRoadsideGrass();
@@ -205,6 +206,9 @@ private:
     double LastGrassMaxEleM = 2150.0;
     float GrassSettleTimerSec = 1.5f;
     int32 LocalRoadRefreshCursor = 0;
+    double LastForestFetchDistM = -1e9;
+    bool bForestFetchInFlight = false;
+    TSet<int64> SeenTreeCells;
     int32 GrassPoolCursorA = 0;
     int32 GrassPoolCursorB = 0;
     int32 GrassVerifyCursor = 0;
