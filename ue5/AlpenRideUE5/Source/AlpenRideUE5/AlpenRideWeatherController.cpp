@@ -259,6 +259,7 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     const bool bIsSnowPreset = (CachedWeather.Preset == TEXT("high_pass_snow"));
     const bool bIsLive = (CachedWeather.Preset == TEXT("live"));
     const bool bIsStorm = (CachedWeather.Preset == TEXT("thunderstorm"));
+    const bool bIsFog = (CachedWeather.Preset == TEXT("valley_fog"));
 
     // Compute world-space Z (cm relative to CesiumGeoreference origin) for the live Freezing Level (Nullgradgrenze)!
     double EffectiveFreezeM = (CachedWeather.FreezingLevelM > 100.0f) ? CachedWeather.FreezingLevelM : 2600.0;
@@ -267,11 +268,28 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
         EffectiveFreezeM = FMath::Min(EffectiveFreezeM, RiderElevationM - 150.0);
     }
 
+    const float Hour = FMath::Clamp(CachedWeather.TimeOfDayHours, 0.0f, 24.0f);
+    const float SunAngle = ((Hour - 6.0f) / 14.0f) * PI;
+    float ElevDeg = FMath::Sin(SunAngle) * 58.0f;
+    if (Hour < 5.75f || Hour > 20.25f) ElevDeg = FMath::Min(ElevDeg, -14.0f);
+    const float Daylight = FMath::Clamp((ElevDeg + 6.0f) / 18.0f, 0.0f, 1.0f);
+    const float NightGlow = (CachedWeather.Preset == TEXT("alpine_night")) ? 1.0f : FMath::Clamp(1.0f - Daylight * 1.35f, 0.0f, 1.0f);
+
     const float SnowLineZCm = static_cast<float>((EffectiveFreezeM - RouteOriginElevationM) * 100.0);
     const float SnowAmount = (bIsSnowPreset || (bIsLive && EffectiveFreezeM < 2200.0)) ? 1.0f : 0.85f;
-    const float Wetness = bIsStorm ? 0.85f : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f);
+    const float Wetness = bIsStorm ? 0.92f : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f);
 
-    Inst->SetVectorParameterValue(TEXT("SnowParams"), FLinearColor(SnowLineZCm, SnowAmount, Wetness, 0.0f));
+    Inst->SetVectorParameterValue(TEXT("SnowParams"), FLinearColor(SnowLineZCm, SnowAmount, Wetness, NightGlow));
+
+    // Drive live wind waves on grass/trees/water + dynamic Volumetric Alpine Cloud coverage!
+    const float WindSpd = FMath::Clamp(CachedWeather.WindSpeedMs, 0.8f, 24.0f);
+    const float WindDirRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+    float CloudCover = FMath::Clamp(CachedWeather.CloudCover, 0.0f, 1.0f);
+    if (bIsStorm) CloudCover = FMath::Max(CloudCover, 0.92f);
+    else if (bIsFog) CloudCover = FMath::Max(CloudCover, 0.72f);
+    else if (bIsSnowPreset) CloudCover = FMath::Max(CloudCover, 0.82f);
+
+    Inst->SetVectorParameterValue(TEXT("WindCloudParams"), FLinearColor(WindSpd, WindDirRad, CloudCover, ElevDeg));
 }
 
 void AAlpenRideWeatherController::Tick(float DeltaTime)

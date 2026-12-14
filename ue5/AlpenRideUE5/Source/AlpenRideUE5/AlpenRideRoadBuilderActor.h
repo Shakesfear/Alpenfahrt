@@ -37,6 +37,14 @@ struct FPendingSideRoad
  * forests (Fir, Pine, Broadleaf), shrubs, ferns, 3D grass clumps, and alpine boulders grounded
  * dynamically onto the official swisstopo swissALTI3D Cesium terrain!
  */
+struct FPendingWaterPoly
+{
+    FString Kind;
+    TArray<FVector> Wgs84LonLatEle;
+    TArray<FVector> CachedUnrealRing;
+    FVector CachedCenter = FVector::ZeroVector;
+};
+
 struct FGroundedFoliageRef
 {
     UInstancedStaticMeshComponent* Comp = nullptr;
@@ -52,7 +60,7 @@ struct FGroundedFoliageRef
 
 struct FRoadsideGrassSlot
 {
-    bool bIsTypeB = false;
+    uint8 VariantIdx = 0; // 0=GrassA, 1=GrassB(tall), 2=MeadowC, 3=TallD
     int32 InstanceIdx = -1;
     double StationDistM = -1e9;
     FVector WorldPos = FVector::ZeroVector;
@@ -80,6 +88,9 @@ public:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UProceduralMeshComponent> SideRoadsMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Water")
+    TObjectPtr<UProceduralMeshComponent> WaterMesh;
 
     // Real photo-scanned Poly Haven 3D botanical meshes
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
@@ -114,6 +125,12 @@ public:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> DenseGrassB;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> MeadowGrassC;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> TallMeadowD;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> AlpineRocks;
@@ -151,6 +168,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> GrassVergeMaterial;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> WaterMaterial;
+
     static FVector Wgs84ToUnrealCm(
         double Lat, double Lon, double EleM,
         double OriginLat, double OriginLon, double OriginEleM);
@@ -172,6 +192,7 @@ private:
     void StreamRollingRoadsideGrass();
     void ReverifyNearFoliage();
     void BuildSideRoadsGeometry();
+    void BuildWaterGeometry();
     void StreamGroundedFoliageNearRider();
     void EnsureAssetsLoaded();
     UMaterialInstanceDynamic* MakeTintedMaterial(const FLinearColor& Color);
@@ -209,17 +230,18 @@ private:
     double LastForestFetchDistM = -1e9;
     bool bForestFetchInFlight = false;
     TSet<int64> SeenTreeCells;
-    int32 GrassPoolCursorA = 0;
-    int32 GrassPoolCursorB = 0;
+    int32 GrassPoolCursors[4] = { 0, 0, 0, 0 };
     int32 GrassVerifyCursor = 0;
     int32 NearFoliageVerifyCursor = 0;
 
-    TArray<FRoadsideGrassSlot> GrassSlotsA;
-    TArray<FRoadsideGrassSlot> GrassSlotsB;
+    TArray<FRoadsideGrassSlot> GrassSlots[4];
     TArray<FGroundedFoliageRef> PlacedNearFoliage;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;
+    TArray<FPendingWaterPoly> PendingWaterPolys;
+    FVector LastWaterBuildPos = FVector(1e9, 1e9, 0.0);
+    int32 WaterSettlePasses = 0;
     int32 PlacedTreeCount = 0;
     int32 PlacedFoliageCount = 0;
 };

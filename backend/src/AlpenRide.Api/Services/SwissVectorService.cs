@@ -55,11 +55,13 @@ public sealed class SwissVectorService
     public sealed record Ue5TreePlacement(double Lat, double Lon, double Ele, int Sp, double S, double Yaw);
     public sealed record Ue5FoliagePlacement(double Lat, double Lon, double Ele, int K, double S, double Yaw);
     public sealed record Ue5SideRoad(double W, List<double[]> Pts);
+    public sealed record Ue5WaterPoly(string Kind, List<double[]> Ring);
     public sealed record Ue5ScenePayload(
         string RouteId,
         List<Ue5TreePlacement> Trees,
         List<Ue5FoliagePlacement> Foliage,
-        List<Ue5SideRoad> SideRoads);
+        List<Ue5SideRoad> SideRoads,
+        List<Ue5WaterPoly> WaterPolygons);
 
     public sealed record Ue5ForestChunkPayload(
         string RouteId,
@@ -268,10 +270,11 @@ public sealed class SwissVectorService
         var trees = new List<Ue5TreePlacement>(4096);
         var foliage = new List<Ue5FoliagePlacement>(2560);
         var sideRoads = new List<Ue5SideRoad>(350);
+        var waterPolys = new List<Ue5WaterPoly>(180);
 
         if (!route.IsSwiss)
         {
-            return new Ue5ScenePayload(routeId, trees, foliage, sideRoads);
+            return new Ue5ScenePayload(routeId, trees, foliage, sideRoads, waterPolys);
         }
 
         var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct);
@@ -483,7 +486,34 @@ public sealed class SwissVectorService
             }
         }
 
-        return new Ue5ScenePayload(routeId, trees, foliage, sideRoads);
+        // 3. Official swisstopo 3D Lakes, Alpine Tarns & Rivers within 1.2 km of route for UE5 Hardware-Lumen reflective water!
+        foreach (var tile in orderedTiles)
+        {
+            foreach (var wp in tile.WaterPolygons)
+            {
+                if (waterPolys.Count >= 220) break;
+                if (wp.OuterRingLV95.Count < 3) continue;
+
+                NearAnyRouteStation(wp.CentroidEast, wp.CentroidNorth, 0.0, out double cEle, out double cDist);
+                if (cDist > 1250.0) continue;
+
+                // Simplify rings slightly if huge so UE5 builds crisp water meshes in <0.2ms
+                int rStep = wp.OuterRingLV95.Count > 64 ? Math.Max(1, wp.OuterRingLV95.Count / 64) : 1;
+                var ring = new List<double[]>(Math.Min(wp.OuterRingLV95.Count, 68));
+                for (int r = 0; r < wp.OuterRingLV95.Count; r += rStep)
+                {
+                    var pt = wp.OuterRingLV95[r];
+                    var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pt.East, pt.North, cEle);
+                    ring.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(cEle, 1)]);
+                }
+                if (ring.Count >= 3)
+                {
+                    waterPolys.Add(new Ue5WaterPoly(wp.WaterClass, ring));
+                }
+            }
+        }
+
+        return new Ue5ScenePayload(routeId, trees, foliage, sideRoads, waterPolys);
     }
 
     private async Task<List<ProcessedVectorTile>> LoadOrderedTilesForRouteAsync(RoutePackage route, CancellationToken ct)
