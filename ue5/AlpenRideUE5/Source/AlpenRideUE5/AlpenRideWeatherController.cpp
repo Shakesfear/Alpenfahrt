@@ -390,7 +390,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         SunLight->SetActorRotation(FRotator(Pitch, AzimDeg, 0.0f));
         if (DLC)
         {
-            FLinearColor DayCol = FMath::Lerp(FLinearColor(1.0f, 0.96f, 0.90f), FLinearColor(1.0f, 0.45f, 0.16f), Golden * 0.85f);
+            FLinearColor DayCol = FMath::Lerp(FLinearColor(0.99f, 0.99f, 0.97f), FLinearColor(1.0f, 0.48f, 0.18f), Golden * 0.85f);
             if (bIsStorm) DayCol = FLinearColor(0.62f, 0.70f, 0.82f);
             else if (bIsSnow) DayCol = FLinearColor(0.84f, 0.91f, 1.0f);
             else if (bIsFog) DayCol = FLinearColor(0.92f, 0.94f, 0.96f);
@@ -415,7 +415,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     {
         USkyLightComponent* SLC = SkyLight->GetLightComponent();
         float SkyIntensity = FMath::Lerp(0.16f, 1.12f, Daylight);
-        FLinearColor LowerBounce = FMath::Lerp(FLinearColor(0.02f, 0.04f, 0.10f, 1.0f), FLinearColor(0.16f, 0.19f, 0.15f, 1.0f), Daylight);
+        FLinearColor LowerBounce = FMath::Lerp(FLinearColor(0.02f, 0.04f, 0.10f, 1.0f), FLinearColor(0.11f, 0.22f, 0.10f, 1.0f), Daylight);
 
         if (bIsStorm && !bIsNight)
         {
