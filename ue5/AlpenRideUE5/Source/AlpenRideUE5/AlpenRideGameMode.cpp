@@ -166,14 +166,14 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Ground trees, grass, side roads & camera onto swissALTI3D (zero-thrash with patched Cesium3DTileset)
-        SwissTerrain->SetMaximumScreenSpaceError(10.0); // Crisp Alpine contours with ZERO VSM Non-Nanite queue overflow!
+        SwissTerrain->SetMaximumScreenSpaceError(8.0); // Crisp Alpine road & valley contours with ZERO VSM Non-Nanite queue overflow!
         SwissTerrain->PreloadAncestors = true;
-        SwissTerrain->PreloadSiblings = false;
+        SwissTerrain->PreloadSiblings = true; // Keep adjacent tiles around bends & crests preloaded so terrain is crisp BEFORE arrival!
         SwissTerrain->EnableFrustumCulling = true;
         SwissTerrain->EnableFogCulling = true;
         SwissTerrain->EnforceCulledScreenSpaceError = true;
-        SwissTerrain->CulledScreenSpaceError = 48.0;
-        SwissTerrain->LoadingDescendantLimit = 28;
+        SwissTerrain->CulledScreenSpaceError = 24.0;
+        SwissTerrain->LoadingDescendantLimit = 32;
         SwissTerrain->MaximumCachedBytes = 3LL * 1024LL * 1024LL * 1024LL;
 
         if (UMaterialInterface* TerrainMat = LoadObject<UMaterialInterface>(

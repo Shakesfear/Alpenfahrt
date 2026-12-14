@@ -2,6 +2,7 @@
 #include "AlpenRideBridgeSubsystem.h"
 #include "AlpenRideRoadBuilderActor.h"
 #include "CesiumGeoreference.h"
+#include "Cesium3DTileset.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -320,15 +321,29 @@ bool AAlpenRideCameraPawn::SampleCesiumGroundZ(const FVector& ApproxWorldPos, do
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideGroundSnap), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 25000.0);
-    const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 25000.0);
+    const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 8000.0);
+    const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 8000.0);
 
-    FHitResult Hit;
-    if (World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_Visibility, QueryParams))
+    TArray<FHitResult> Hits;
+    if (World->LineTraceMultiByChannel(Hits, TraceStart, TraceEnd, ECC_Visibility, QueryParams))
     {
-        if (FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z) < 20000.0)
+        double BestDiff = 280.0; // Reject coarse Cesium LOD tiles >2.8m away from swissALTI3D height!
+        bool bFound = false;
+        double BestZ = ApproxWorldPos.Z;
+        for (const FHitResult& Hit : Hits)
         {
-            OutGroundZCm = Hit.Location.Z;
+            if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
+            const double Diff = FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z);
+            if (Diff < BestDiff)
+            {
+                BestDiff = Diff;
+                BestZ = Hit.Location.Z;
+                bFound = true;
+            }
+        }
+        if (bFound)
+        {
+            OutGroundZCm = BestZ;
             return true;
         }
     }
