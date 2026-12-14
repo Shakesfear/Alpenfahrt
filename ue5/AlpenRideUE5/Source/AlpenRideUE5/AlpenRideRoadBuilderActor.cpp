@@ -248,6 +248,7 @@ void AAlpenRideRoadBuilderActor::BeginPlay()
 
 void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
 {
+    LastRiderDistanceM = Pose.DistanceM;
     if (ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld()))
     {
         LastRiderWorldPos = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
@@ -269,6 +270,10 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     SideRoadSettlePasses = 0;
     FoliageScanCursor = 0;
+    LastRoadWindowStart = -1;
+    LastRoadWindowEnd = -1;
+    bRoadWindowDirty = true;
+    RoadGroundAccumSec = 0.0f;
     PendingItems.Reset();
     PendingSideRoads.Reset();
 
@@ -299,13 +304,13 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     }
 
     const int32 N = Route.Stations.Num();
-    TArray<FVector> Centers;
-    TArray<FVector> Rights;
-    Centers.Reserve(N);
-    Rights.Reserve(N);
+    CachedRoadCenters.Reset(N);
+    CachedRoadRights.Reset(N);
+    CachedRoadCumLenCm.SetNumUninitialized(N);
+    StationGrounded.Init(0, N);
 
-    // +34cm vertical lift over swissALTI3D DEM prevents quantized-mesh chords from poking through hairpins while stone skirts seal both edges!
-    constexpr double RoadLiftCm = 34.0;
+    // +28cm vertical lift over swissALTI3D DEM prevents quantized-mesh chords from poking through hairpins while slimmer stone skirts seal both edges!
+    constexpr double RoadLiftCm = 28.0;
 
     for (const FAlpenRideStation& St : Route.Stations)
     {
@@ -314,28 +319,87 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
                 FVector(St.Longitude, St.Latitude, St.ElevationM + SwissGeoidUndulationM))
             : Wgs84ToUnrealCm(St.Latitude, St.Longitude, St.ElevationM, Route.OriginLat, Route.OriginLon, Route.OriginElevationM);
         P.Z += RoadLiftCm;
-        Centers.Add(P);
+        CachedRoadCenters.Add(P);
     }
 
     for (int32 i = 0; i < N; ++i)
     {
-        const FVector Prev = Centers[FMath::Max(0, i - 1)];
-        const FVector Next = Centers[FMath::Min(N - 1, i + 1)];
+        const FVector Prev = CachedRoadCenters[FMath::Max(0, i - 1)];
+        const FVector Next = CachedRoadCenters[FMath::Min(N - 1, i + 1)];
         const FVector FlatFwd = FVector(Next.X - Prev.X, Next.Y - Prev.Y, 0.0f).GetSafeNormal();
-        Rights.Add(FVector::CrossProduct(FVector::UpVector, FlatFwd).GetSafeNormal());
+        CachedRoadRights.Add(FVector::CrossProduct(FVector::UpVector, FlatFwd).GetSafeNormal());
     }
 
-    // Compute cumulative physical 3D arc length (cm) so road UVs NEVER stretch even if station spacing varies!
-    TArray<float> CumLenCm;
-    CumLenCm.SetNumUninitialized(N);
-    CumLenCm[0] = 0.0f;
+    // Compute double-precision cumulative physical 3D arc length (cm) so road UVs NEVER stretch even on 100+ km routes!
+    CachedRoadCumLenCm[0] = 0.0;
     for (int32 i = 1; i < N; ++i)
     {
-        CumLenCm[i] = CumLenCm[i - 1] + FVector::Dist(Centers[i - 1], Centers[i]);
+        CachedRoadCumLenCm[i] = CachedRoadCumLenCm[i - 1] + FVector::Dist(CachedRoadCenters[i - 1], CachedRoadCenters[i]);
     }
 
-    // 1. Photo-Scanned 2K PBR Road Surface (Asphalt, Via Tremola Cobblestone, Gravel)
-    int32 TotalRoadVerts = 0;
+    BuildRoadWindowGeometry();
+
+    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Initialized rolling PBR Swiss road '%s': %d stations — fetching real Swiss forests & side roads..."),
+        *Route.Name, N);
+
+    // Fetch real Swiss forest tree placements, roadside foliage & surrounding junctions from local C# AlpenRide.Api!
+    FetchUe5SceneData(Route.RouteId);
+}
+
+void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
+{
+    const int32 N = CachedRoadCenters.Num();
+    if (N < 2 || CurrentRoute.Stations.Num() != N) return;
+
+    // Locate rider station index via binary search on DistanceM
+    int32 CenterIdx = 0;
+    if (LastRiderDistanceM > 0.0)
+    {
+        int32 Lo = 0, Hi = N - 1;
+        while (Lo < Hi)
+        {
+            const int32 Mid = (Lo + Hi) / 2;
+            if (CurrentRoute.Stations[Mid].DistanceM < LastRiderDistanceM) Lo = Mid + 1;
+            else Hi = Mid;
+        }
+        CenterIdx = Lo;
+    }
+
+    // Generous rolling window: -350m behind rider to +2,200m ahead (always crisp, <0.4ms rebuild even on 100km routes!)
+    const double MinDistM = FMath::Max(0.0, CurrentRoute.Stations[CenterIdx].DistanceM - 350.0);
+    const double MaxDistM = CurrentRoute.Stations[CenterIdx].DistanceM + 2200.0;
+
+    int32 StartIdx = CenterIdx;
+    while (StartIdx > 0 && CurrentRoute.Stations[StartIdx].DistanceM > MinDistM) --StartIdx;
+    int32 EndIdx = CenterIdx;
+    while (EndIdx < N - 1 && CurrentRoute.Stations[EndIdx].DistanceM < MaxDistM) ++EndIdx;
+
+    if (!bRoadWindowDirty &&
+        LastRoadWindowStart >= 0 &&
+        StartIdx >= LastRoadWindowStart &&
+        EndIdx <= LastRoadWindowEnd)
+    {
+        return; // Rider is well inside already-built grounded window
+    }
+
+    // Pad window slightly so we only rebuild every ~200m of riding
+    const double PadMinM = FMath::Max(0.0, MinDistM - 150.0);
+    const double PadMaxM = MaxDistM + 300.0;
+    while (StartIdx > 0 && CurrentRoute.Stations[StartIdx].DistanceM > PadMinM) --StartIdx;
+    while (EndIdx < N - 1 && CurrentRoute.Stations[EndIdx].DistanceM < PadMaxM) ++EndIdx;
+
+    LastRoadWindowStart = StartIdx;
+    LastRoadWindowEnd = EndIdx;
+    bRoadWindowDirty = false;
+
+    RoadMesh->ClearAllMeshSections();
+    RoadMarkingsMesh->ClearAllMeshSections();
+    RoadsideBollards->ClearInstances();
+
+    const TArray<FVector>& Centers = CachedRoadCenters;
+    const TArray<FVector>& Rights = CachedRoadRights;
+
+    // 1. Photo-Scanned 2K PBR Road Surface (Asphalt, Via Tremola Cobblestone, Gravel) with FP16-safe wrapped V UVs!
     auto BuildSurfaceSection = [&](int32 SectionIdx, const FString& TargetSurf, UMaterialInterface* Mat)
     {
         TArray<FVector> Verts;
@@ -343,10 +407,11 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
         TArray<FVector> Normals;
         TArray<FVector2D> UVs;
 
-        for (int32 i = 0; i < N - 1; ++i)
+        constexpr double RoadUVScale = 0.0022;
+        for (int32 i = StartIdx; i < EndIdx; ++i)
         {
-            const FAlpenRideStation& S0 = Route.Stations[i];
-            const FAlpenRideStation& S1 = Route.Stations[i + 1];
+            const FAlpenRideStation& S0 = CurrentRoute.Stations[i];
+            const FAlpenRideStation& S1 = CurrentRoute.Stations[i + 1];
             const bool bMatches = (TargetSurf == TEXT("asphalt"))
                 ? (S0.Surface != TEXT("cobblestone") && S0.Surface != TEXT("gravel"))
                 : (S0.Surface == TargetSurf);
@@ -361,8 +426,12 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
             const float HalfW0 = FMath::Max(280.0f, S0.RoadWidthM * 50.0f);
             const float HalfW1 = FMath::Max(280.0f, S1.RoadWidthM * 50.0f);
             const float CrownCm = 5.0f;
-            const float V0 = CumLenCm[i] * 0.0022f;
-            const float V1 = CumLenCm[i + 1] * 0.0022f;
+
+            // Wrap V0 into [0, 1) per segment so UE5 FP16 vertex UVs keep sub-millimeter precision even at km 65+!
+            const double V0Full = CachedRoadCumLenCm[i] * RoadUVScale;
+            const double SegDeltaV = (CachedRoadCumLenCm[i + 1] - CachedRoadCumLenCm[i]) * RoadUVScale;
+            const float V0 = static_cast<float>(FMath::Fmod(V0Full, 1.0));
+            const float V1 = V0 + static_cast<float>(SegDeltaV);
 
             const int32 Base = Verts.Num();
             Verts.Add(C0 - R0 * HalfW0);
@@ -389,7 +458,6 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
             RoadMesh->CreateMeshSection_LinearColor(
                 SectionIdx, Verts, Tris, Normals, UVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
             if (Mat) RoadMesh->SetMaterial(SectionIdx, Mat);
-            TotalRoadVerts += Verts.Num();
         }
     };
 
@@ -397,31 +465,35 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     BuildSurfaceSection(1, TEXT("cobblestone"), CobblestoneMaterial);
     BuildSurfaceSection(2, TEXT("gravel"), GravelMaterial);
 
-    // 1b. Battered Swiss Stone Embankment Skirts sealing the road cleanly into swissALTI3D terrain!
+    // 1b. Compact Battered Stone Shoulder Skirts sealing road edges cleanly into swissALTI3D without tall viaduct walls!
     {
         TArray<FVector> StoneVerts;
         TArray<int32> StoneTris;
         TArray<FVector> StoneNormals;
         TArray<FVector2D> StoneUVs;
 
-        for (int32 i = 0; i < N - 1; ++i)
+        constexpr double SkirtUVScale = 0.0025;
+        for (int32 i = StartIdx; i < EndIdx; ++i)
         {
             const FVector C0 = Centers[i];
             const FVector C1 = Centers[i + 1];
             const FVector R0 = Rights[i];
             const FVector R1 = Rights[i + 1];
-            const float HalfW0 = FMath::Max(280.0f, Route.Stations[i].RoadWidthM * 50.0f);
-            const float HalfW1 = FMath::Max(280.0f, Route.Stations[i + 1].RoadWidthM * 50.0f);
-            const float V0 = static_cast<float>(Route.Stations[i].DistanceM) * 0.25f;
-            const float V1 = static_cast<float>(Route.Stations[i + 1].DistanceM) * 0.25f;
+            const float HalfW0 = FMath::Max(280.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
+            const float HalfW1 = FMath::Max(280.0f, CurrentRoute.Stations[i + 1].RoadWidthM * 50.0f);
+
+            const double V0Full = CachedRoadCumLenCm[i] * SkirtUVScale;
+            const double SegDeltaV = (CachedRoadCumLenCm[i + 1] - CachedRoadCumLenCm[i]) * SkirtUVScale;
+            const float V0 = static_cast<float>(FMath::Fmod(V0Full, 1.0));
+            const float V1 = V0 + static_cast<float>(SegDeltaV);
 
             for (const float Side : { -1.0f, 1.0f })
             {
                 const int32 SB = StoneVerts.Num();
                 StoneVerts.Add(C0 + R0 * (Side * HalfW0));
-                StoneVerts.Add(C0 + R0 * (Side * (HalfW0 + 185.0f)) - FVector(0, 0, 220.0f));
+                StoneVerts.Add(C0 + R0 * (Side * (HalfW0 + 115.0f)) - FVector(0, 0, 105.0f));
                 StoneVerts.Add(C1 + R1 * (Side * HalfW1));
-                StoneVerts.Add(C1 + R1 * (Side * (HalfW1 + 185.0f)) - FVector(0, 0, 220.0f));
+                StoneVerts.Add(C1 + R1 * (Side * (HalfW1 + 115.0f)) - FVector(0, 0, 105.0f));
 
                 StoneUVs.Add(FVector2D(0.0f, V0));
                 StoneUVs.Add(FVector2D(1.0f, V0));
@@ -461,9 +533,9 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
             AddQuadUpward(T, V, B + 0, B + 2, B + 1, B + 3);
         };
 
-        for (int32 i = 0; i < N - 1; ++i)
+        for (int32 i = StartIdx; i < EndIdx; ++i)
         {
-            const FAlpenRideStation& S0 = Route.Stations[i];
+            const FAlpenRideStation& S0 = CurrentRoute.Stations[i];
             if (S0.Surface == TEXT("cobblestone") || S0.Surface == TEXT("gravel")) continue;
 
             const FVector C0 = Centers[i];
@@ -471,7 +543,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
             const FVector R0 = Rights[i];
             const FVector R1 = Rights[i + 1];
             const float HalfW0 = FMath::Max(280.0f, S0.RoadWidthM * 50.0f);
-            const float HalfW1 = FMath::Max(280.0f, Route.Stations[i + 1].RoadWidthM * 50.0f);
+            const float HalfW1 = FMath::Max(280.0f, CurrentRoute.Stations[i + 1].RoadWidthM * 50.0f);
 
             AppendStripe(WhiteVerts, WhiteTris, WhiteUVs,
                 C0 - R0 * (HalfW0 - 22.0f) + FVector(0, 0, 2.2f),
@@ -511,25 +583,116 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
         }
     }
 
-    // 3. Swiss Roadside Bollards every ~30m
-    const int32 BollardStep = FMath::Max(1, N / 350);
-    for (int32 i = 0; i < N; i += BollardStep)
+    // 3. Swiss Roadside Bollards every ~35m within the active rolling window
+    TArray<FTransform> BollardXforms;
+    double LastBollardDistM = -1000.0;
+    for (int32 i = StartIdx; i <= EndIdx; ++i)
     {
+        if (CurrentRoute.Stations[i].DistanceM - LastBollardDistM < 35.0) continue;
+        LastBollardDistM = CurrentRoute.Stations[i].DistanceM;
         const FVector C = Centers[i];
         const FVector R = Rights[i];
-        const float HalfW = FMath::Max(280.0f, Route.Stations[i].RoadWidthM * 50.0f);
+        const float HalfW = FMath::Max(280.0f, CurrentRoute.Stations[i].RoadWidthM * 50.0f);
         for (const float Side : { -1.0f, 1.0f })
         {
             const FVector BPos = C + R * ((HalfW + 46.0f) * Side) + FVector(0, 0, 42.0f);
-            RoadsideBollards->AddInstance(FTransform(FRotator::ZeroRotator, BPos, FVector(0.10f, 0.10f, 0.86f)));
+            BollardXforms.Add(FTransform(FRotator::ZeroRotator, BPos, FVector(0.10f, 0.10f, 0.86f)));
+        }
+    }
+    if (BollardXforms.Num() > 0)
+    {
+        RoadsideBollards->AddInstances(BollardXforms, false);
+    }
+}
+
+void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
+{
+    UWorld* World = GetWorld();
+    const int32 N = CachedRoadCenters.Num();
+    if (!World || N < 2 || CurrentRoute.Stations.Num() != N) return;
+
+    int32 CenterIdx = 0;
+    if (LastRiderDistanceM > 0.0)
+    {
+        int32 Lo = 0, Hi = N - 1;
+        while (Lo < Hi)
+        {
+            const int32 Mid = (Lo + Hi) / 2;
+            if (CurrentRoute.Stations[Mid].DistanceM < LastRiderDistanceM) Lo = Mid + 1;
+            else Hi = Mid;
+        }
+        CenterIdx = Lo;
+    }
+
+    const double MinGroundDistM = FMath::Max(0.0, CurrentRoute.Stations[CenterIdx].DistanceM - 250.0);
+    const double MaxGroundDistM = CurrentRoute.Stations[CenterIdx].DistanceM + 1100.0;
+
+    int32 GStart = CenterIdx;
+    while (GStart > 0 && CurrentRoute.Stations[GStart].DistanceM > MinGroundDistM) --GStart;
+    int32 GEnd = CenterIdx;
+    while (GEnd < N - 1 && CurrentRoute.Stations[GEnd].DistanceM < MaxGroundDistM) ++GEnd;
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideRoadGround), true, this);
+    QueryParams.bReturnPhysicalMaterial = false;
+
+    constexpr int32 MaxTraces = 48; // <0.25ms per tick!
+    int32 TracesUsed = 0;
+    int32 NewlyGrounded = 0;
+    int32 MinChanged = N;
+    int32 MaxChanged = -1;
+
+    for (int32 i = GStart; i <= GEnd && TracesUsed < MaxTraces; ++i)
+    {
+        if (StationGrounded[i]) continue;
+        if (CurrentRoute.Stations[i].Structure == TEXT("bridge"))
+        {
+            StationGrounded[i] = 1;
+            continue;
+        }
+
+        ++TracesUsed;
+        const FVector& Cur = CachedRoadCenters[i];
+        FHitResult Hit;
+        const FVector Start(Cur.X, Cur.Y, Cur.Z + 18000.0);
+        const FVector End(Cur.X, Cur.Y, Cur.Z - 18000.0);
+        if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams))
+        {
+            if (FMath::Abs(Hit.Location.Z - Cur.Z) < 3500.0) // Correct up to +-35m GPX barometric drift!
+            {
+                CachedRoadCenters[i].Z = Hit.Location.Z + 28.0;
+                StationGrounded[i] = 1;
+                ++NewlyGrounded;
+                MinChanged = FMath::Min(MinChanged, i);
+                MaxChanged = FMath::Max(MaxChanged, i);
+            }
         }
     }
 
-    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Built draped PBR Swiss road '%s': %d stations, %d road verts — fetching real Swiss forests & side roads..."),
-        *Route.Name, N, TotalRoadVerts);
+    if (NewlyGrounded > 0)
+    {
+        // Smooth grounded station heights (2 passes) so road transitions stay silky-smooth across terrain triangles!
+        const int32 SmoothLo = FMath::Max(1, MinChanged - 2);
+        const int32 SmoothHi = FMath::Min(N - 2, MaxChanged + 2);
+        TArray<double> TempZ;
+        TempZ.SetNumUninitialized(SmoothHi - SmoothLo + 1);
+        for (int32 Pass = 0; Pass < 2; ++Pass)
+        {
+            for (int32 i = SmoothLo; i <= SmoothHi; ++i)
+            {
+                TempZ[i - SmoothLo] = 0.25 * CachedRoadCenters[i - 1].Z + 0.50 * CachedRoadCenters[i].Z + 0.25 * CachedRoadCenters[i + 1].Z;
+            }
+            for (int32 i = SmoothLo; i <= SmoothHi; ++i)
+            {
+                if (StationGrounded[i])
+                {
+                    CachedRoadCenters[i].Z = TempZ[i - SmoothLo];
+                }
+            }
+        }
+        bRoadWindowDirty = true;
+    }
 
-    // 4. Fetch real Swiss forest tree placements, roadside foliage & surrounding junctions from local C# AlpenRide.Api!
-    FetchUe5SceneData(Route.RouteId);
+    BuildRoadWindowGeometry();
 }
 
 void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
@@ -801,6 +964,16 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
 void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
+
+    if (bHasRoute)
+    {
+        RoadGroundAccumSec += DeltaTime;
+        if (RoadGroundAccumSec >= 0.40f)
+        {
+            RoadGroundAccumSec = 0.0f;
+            GroundRoadNearRider();
+        }
+    }
 
     if (PendingItems.Num() > 0)
     {

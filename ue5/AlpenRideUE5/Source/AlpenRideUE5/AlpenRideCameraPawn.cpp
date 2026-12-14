@@ -154,12 +154,14 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
             OriginLat, OriginLon, OriginElevationM);
     }
 
-    // Match the +34cm draped PBR Swiss road height cleanly, never sinking below swissALTI3D terrain!
+    // Match the +28cm swissALTI3D-grounded PBR Swiss road height cleanly (bridges stay elevated)!
     double TerrainZ = BaseWorld.Z;
     if (SampleCesiumGroundZ(BaseWorld, TerrainZ))
     {
-        const double SafeRoadZ = FMath::Max(BaseWorld.Z + 34.0, TerrainZ + 34.0);
-        if (!bHasSmoothedGround)
+        const double SafeRoadZ = (TargetPose.Structure == TEXT("bridge"))
+            ? FMath::Max(BaseWorld.Z + 28.0, TerrainZ + 28.0)
+            : (TerrainZ + 28.0);
+        if (!bHasSmoothedGround || FMath::Abs(SmoothedGroundZCm - SafeRoadZ) > 1500.0)
         {
             SmoothedGroundZCm = SafeRoadZ;
             bHasSmoothedGround = true;
@@ -172,7 +174,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     }
     else
     {
-        BaseWorld.Z += 34.0;
+        BaseWorld.Z += 28.0;
     }
 
     // Compass headingRad (0=North=-Y, +PI/2=East=+X) -> UE5/Cesium ESU yaw (-90=North, 0=East)

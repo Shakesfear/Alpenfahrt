@@ -139,6 +139,8 @@ private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
     void FetchUe5SceneData(const FString& RouteId);
+    void BuildRoadWindowGeometry();
+    void GroundRoadNearRider();
     void BuildSideRoadsGeometry();
     void StreamGroundedFoliageNearRider();
     void EnsureAssetsLoaded();
@@ -147,13 +149,23 @@ private:
     FAlpenRideRouteData CurrentRoute;
     bool bHasRoute = false;
     FVector LastRiderWorldPos = FVector::ZeroVector;
+    double LastRiderDistanceM = 0.0;
     bool bHasRiderPos = false;
     float StreamAccumSec = 0.0f;
     float SideRoadAccumSec = 0.0f;
+    float RoadGroundAccumSec = 0.0f;
     FVector LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     int32 LastSideRoadVertCount = -1;
     int32 SideRoadSettlePasses = 0;
     int32 FoliageScanCursor = 0;
+
+    TArray<FVector> CachedRoadCenters;
+    TArray<FVector> CachedRoadRights;
+    TArray<double> CachedRoadCumLenCm;
+    TArray<uint8> StationGrounded;
+    int32 LastRoadWindowStart = -1;
+    int32 LastRoadWindowEnd = -1;
+    bool bRoadWindowDirty = false;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;
