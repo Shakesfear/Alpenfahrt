@@ -202,6 +202,7 @@ private:
     void EnsureAssetsLoaded();
     int32 FindStationIndexNearDist(double DistM) const;
     bool IsTooCloseToAnyRoad(const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const;
+    FVector GetComponentPivotOffsetLocal(const UInstancedStaticMeshComponent* Comp) const;
     UMaterialInstanceDynamic* MakeTintedMaterial(const FLinearColor& Color);
 
     FAlpenRideRouteData CurrentRoute;

@@ -140,7 +140,7 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Ground trees, grass, side roads & camera onto swissALTI3D (zero-thrash with patched Cesium3DTileset)
-        SwissTerrain->SetMaximumScreenSpaceError(9.0); // Crisp Alpine contours with ZERO VSM Non-Nanite queue overflow!
+        SwissTerrain->SetMaximumScreenSpaceError(10.0); // Crisp Alpine contours with ZERO VSM Non-Nanite queue overflow!
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
         SwissTerrain->EnableFrustumCulling = true;
@@ -186,7 +186,7 @@ void AAlpenRideGameMode::StartPlay()
         SwissBuildings->SetTilesetSource(ETilesetSource::FromUrl);
         SwissBuildings->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json"));
         SwissBuildings->SetCreatePhysicsMeshes(false); // Keep terrain collision clean for road/tree snapping
-        SwissBuildings->SetMaximumScreenSpaceError(6.5); // Crisp Swiss chalets & village skylines on RTX 5090!
+        SwissBuildings->SetMaximumScreenSpaceError(10.0); // Crisp Swiss chalets & villages with zero VSM queue overflow!
         SwissBuildings->PreloadAncestors = true;
         SwissBuildings->PreloadSiblings = false;
         SwissBuildings->EnableFrustumCulling = true;

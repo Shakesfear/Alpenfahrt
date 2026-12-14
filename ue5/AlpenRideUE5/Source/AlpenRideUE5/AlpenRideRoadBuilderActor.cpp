@@ -78,14 +78,15 @@ namespace
         return FVector2D::DistSquared(P, A + AB * T);
     }
 
-    // Deeply roots tree trunks on flat ground AND steep Alpine slopes so downhill root flares NEVER hover!
+    // Deeply roots tree trunks on flat ground AND steep Alpine slopes and compensates baked glTF collection XY pivot offsets!
     inline FTransform ComputeGroundedTreeTransform(
         const FVector& HitLoc,
         const FVector& HitNormal,
         float YawDeg,
         float Scale,
         float MeshMinZ,
-        bool bIsBroadleaf)
+        bool bIsBroadleaf,
+        const FVector& PivotOffsetLocal)
     {
         const float SafeMinZ = FMath::Max(0.0f, MeshMinZ);
         const float Nz = FMath::Clamp(HitNormal.Z, 0.42f, 1.0f);
@@ -99,8 +100,9 @@ namespace
             : FMath::Min(195.0f, 120.0f * Scale * SlopeRatio);
         const float TotalSinkCm = SafeMinZ * Scale + BaseSinkCm + SlopeSinkCm;
         const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(YawDeg));
-        const FVector GroundPos = HitLoc - FVector(0.0, 0.0, TotalSinkCm);
-        return FTransform(YawQ, GroundPos, FVector(Scale));
+        const FVector TargetGroundPos = HitLoc - FVector(0.0, 0.0, TotalSinkCm);
+        const FVector Pos = TargetGroundPos - YawQ.RotateVector(PivotOffsetLocal * Scale);
+        return FTransform(YawQ, Pos, FVector(Scale));
     }
 
     inline UInstancedStaticMeshComponent* MakeFoliageISM(
@@ -386,6 +388,23 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
             TreeNearScanCursor = 0;
         }
     }
+}
+
+FVector AAlpenRideRoadBuilderActor::GetComponentPivotOffsetLocal(const UInstancedStaticMeshComponent* Comp) const
+{
+    // Poly Haven multi-variant glTF collections bake side-by-side layout translations (up to +-600cm!) into UE5 StaticMesh vertices!
+    // Compensating each mesh's exact local trunk/base offset keeps every tree, shrub, fern, and grass tuft locked to its raycast hit!
+    if (!Comp) return FVector::ZeroVector;
+    if (Comp == FirTreesB.Get())      return FVector(600.0, 0.0, 0.0);
+    if (Comp == PineTreesA.Get())     return FVector(-600.0, 0.0, 0.0);
+    if (Comp == PineTreesB.Get())     return FVector(100.0, 0.0, 0.0);
+    if (Comp == RoadsideShrubs.Get()) return FVector(-155.0, -2.0, 0.0);
+    if (Comp == ForestFerns.Get())    return FVector(0.0, 100.0, 0.0);
+    if (Comp == GrassClumps.Get())    return FVector(-239.4, 0.6, 0.0);
+    if (Comp == DenseGrassB.Get())    return FVector(107.7, 4.1, 0.0);
+    if (Comp == MeadowGrassC.Get())   return FVector(-200.4, 0.4, 0.0);
+    if (Comp == TallMeadowD.Get())    return FVector(76.7, 2.7, 0.0);
+    return FVector::ZeroVector;
 }
 
 int32 AAlpenRideRoadBuilderActor::FindStationIndexNearDist(double DistM) const
@@ -1176,21 +1195,27 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         GrassClumps.Get(), DenseGrassB.Get(), MeadowGrassC.Get(), TallMeadowD.Get()
     };
     float MinZs[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    FVector PivotOffsets[4] = { FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector, FVector::ZeroVector };
     for (int32 v = 0; v < 4; ++v)
     {
         if (Comps[v] && Comps[v]->GetStaticMesh())
         {
             MinZs[v] = Comps[v]->GetStaticMesh()->GetBoundingBox().Min.Z;
+            PivotOffsets[v] = GetComponentPivotOffsetLocal(Comps[v]);
         }
     }
 
-    auto BuildSlopeAlignedTransform = [](const FVector& HitLoc, const FVector& HitNormal, float YawDeg, float Scale, float MinLocalZ, float SinkCm) -> FTransform
+    auto BuildSlopeAlignedTransform = [](
+        const FVector& HitLoc, const FVector& HitNormal, float YawDeg, float Scale,
+        float MinLocalZ, float SinkCm, const FVector& PivotOffsetLocal) -> FTransform
     {
         const FVector BlendedUp = FMath::Lerp(FVector::UpVector, HitNormal, 0.78f).GetSafeNormal();
         const FQuat AlignQ = FQuat::FindBetweenNormals(FVector::UpVector, BlendedUp);
         const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(YawDeg));
-        const FVector Pos = HitLoc - FVector(0.0, 0.0, (FMath::Max(0.0f, MinLocalZ) * Scale) + SinkCm);
-        return FTransform(AlignQ * YawQ, Pos, FVector(Scale));
+        const FQuat Rot = AlignQ * YawQ;
+        const FVector TargetGroundPos = HitLoc - FVector(0.0, 0.0, (FMath::Max(0.0f, MinLocalZ) * Scale) + SinkCm);
+        const FVector Pos = TargetGroundPos - Rot.RotateVector(PivotOffsetLocal * Scale);
+        return FTransform(Rot, Pos, FVector(Scale));
     };
 
     constexpr int32 PoolCapPerVariant = 2500; // 4 x 2,500 = 10,000 lush Nanite wind-swaying meadow tufts!
@@ -1203,7 +1228,7 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         if (!Comp || !Comp->GetStaticMesh()) return;
         TArray<FRoadsideGrassSlot>& Slots = GrassSlots[VarIdx];
         int32& Cursor = GrassPoolCursors[VarIdx];
-        const FTransform Xform = BuildSlopeAlignedTransform(Pos, HitNormal, YawDeg, Scale, MinZs[VarIdx], 5.5f);
+        const FTransform Xform = BuildSlopeAlignedTransform(Pos, HitNormal, YawDeg, Scale, MinZs[VarIdx], 4.5f, PivotOffsets[VarIdx]);
 
         if (Slots.Num() < PoolCapPerVariant)
         {
@@ -1275,8 +1300,8 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         bool bCompletedAll = true;
         for (const float Side : { -1.0f, 1.0f })
         {
-            // Start cleanly outside the white edge stripe & grassy curb (>105cm beyond HalfW) tapering to 19m into Swiss meadows
-            static const float BandOffsets[7] = { 105.0f, 185.0f, 300.0f, 480.0f, 760.0f, 1220.0f, 1850.0f };
+            // Pivot-compensated grass hugs cleanly outside the white edge stripe (>80cm beyond HalfW) tapering to 18m into Swiss meadows
+            static const float BandOffsets[7] = { 80.0f, 150.0f, 255.0f, 420.0f, 700.0f, 1140.0f, 1780.0f };
             for (int32 g = 0; g < 7; ++g)
             {
                 if (TracesUsed >= MaxTraces)
@@ -1291,7 +1316,7 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
                 const FVector SampleXY = C + R * (Side * LatCm) + Fwd * AlongCm;
 
                 // Reject BEFORE raycasting if curving S-bends, hairpins, or side roads occupy SampleXY!
-                if (IsTooCloseToAnyRoad(SampleXY, i, 95.0f)) continue;
+                if (IsTooCloseToAnyRoad(SampleXY, i, 70.0f)) continue;
 
                 ++TracesUsed;
                 FHitResult Hit;
@@ -1329,7 +1354,7 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
                     const float TuftRadiusCm = (VarIdx == 0 || VarIdx == 2) ? (18.0f * Scale) : (26.0f * Scale);
 
                     // Strict multi-segment clearance against main road curves AND side roads so NO blade ever touches asphalt!
-                    if (IsTooCloseToAnyRoad(TuftPos, i, 70.0f + TuftRadiusCm)) continue;
+                    if (IsTooCloseToAnyRoad(TuftPos, i, 55.0f + TuftRadiusCm)) continue;
 
                     const float Yaw = static_cast<float>((th >> 24) & 0x3Fu) * (360.0f / 64.0f);
                     UpsertGrassInstance(VarIdx, CurrentRoute.Stations[i].DistanceM, TuftPos, Nrm, Scale, Yaw);
@@ -1376,7 +1401,7 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
                 Slot.WorldPos = Hit.Location;
                 if (Comps[v])
                 {
-                    const FTransform Xform = BuildSlopeAlignedTransform(Hit.Location, Hit.ImpactNormal, Slot.YawDeg, Slot.Scale, MinZs[v], 5.5f);
+                    const FTransform Xform = BuildSlopeAlignedTransform(Hit.Location, Hit.ImpactNormal, Slot.YawDeg, Slot.Scale, MinZs[v], 4.5f, PivotOffsets[v]);
                     Comps[v]->UpdateInstanceTransform(Slot.InstanceIdx, Xform, false, false, true);
                     bDirty[v] = true;
                 }
@@ -1432,8 +1457,11 @@ void AAlpenRideRoadBuilderActor::ReverifyNearFoliage()
             const FVector UpVec = FMath::Lerp(FVector::UpVector, Hit.ImpactNormal, Ref.NormalBlend).GetSafeNormal();
             const FQuat AlignQ = FQuat::FindBetweenNormals(FVector::UpVector, UpVec);
             const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(Ref.YawDeg));
-            const FVector Pos = Hit.Location - FVector(0.0, 0.0, (FMath::Max(0.0f, Ref.MeshMinZ) * Ref.Scale) + Ref.SinkCm + SlopeSink);
-            Ref.Comp->UpdateInstanceTransform(Ref.InstanceIdx, FTransform(AlignQ * YawQ, Pos, FVector(Ref.Scale)), false, false, true);
+            const FQuat Rot = AlignQ * YawQ;
+            const FVector PivotOff = GetComponentPivotOffsetLocal(Ref.Comp);
+            const FVector TargetGroundPos = Hit.Location - FVector(0.0, 0.0, (FMath::Max(0.0f, Ref.MeshMinZ) * Ref.Scale) + Ref.SinkCm + SlopeSink);
+            const FVector Pos = TargetGroundPos - Rot.RotateVector(PivotOff * Ref.Scale);
+            Ref.Comp->UpdateInstanceTransform(Ref.InstanceIdx, FTransform(Rot, Pos, FVector(Ref.Scale)), false, false, true);
             DirtyComps.Add(Ref.Comp);
         }
     }
@@ -1481,7 +1509,8 @@ void AAlpenRideRoadBuilderActor::ReverifyNearTrees()
             Ref.CurrentZ = Hit.Location.Z;
             Ref.CurrentNormalZ = Hit.ImpactNormal.Z;
             const FTransform Xform = ComputeGroundedTreeTransform(
-                Hit.Location, Hit.ImpactNormal, Ref.YawDeg, Ref.Scale, Ref.MeshMinZ, Ref.bIsBroadleaf);
+                Hit.Location, Hit.ImpactNormal, Ref.YawDeg, Ref.Scale, Ref.MeshMinZ, Ref.bIsBroadleaf,
+                GetComponentPivotOffsetLocal(Ref.Comp));
             Ref.Comp->UpdateInstanceTransform(Ref.InstanceIdx, Xform, false, false, true);
             DirtyComps.Add(Ref.Comp);
         }
@@ -2216,10 +2245,11 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
         if (Target && Target->GetStaticMesh())
         {
             const float MeshMinZ = Target->GetStaticMesh()->GetBoundingBox().Min.Z;
+            const FVector PivotOff = GetComponentPivotOffsetLocal(Target);
             if (Item.bIsTree)
             {
                 const FTransform Xform = ComputeGroundedTreeTransform(
-                    Hit.Location, Hit.ImpactNormal, Item.YawDeg, Item.Scale, MeshMinZ, bIsBroadleaf);
+                    Hit.Location, Hit.ImpactNormal, Item.YawDeg, Item.Scale, MeshMinZ, bIsBroadleaf, PivotOff);
                 FTreeBatchEntry Entry;
                 Entry.Xform = Xform;
                 Entry.Ref.Comp = Target;
@@ -2244,8 +2274,10 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
                 const FVector UpVec = FMath::Lerp(FVector::UpVector, Hit.ImpactNormal, NormalBlend).GetSafeNormal();
                 const FQuat AlignQ = FQuat::FindBetweenNormals(FVector::UpVector, UpVec);
                 const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(Item.YawDeg));
-                const FVector GroundPos = Hit.Location - FVector(0.0, 0.0, (FMath::Max(0.0f, MeshMinZ) * Item.Scale) + SinkCm + SlopeSink);
-                const FTransform Xform(AlignQ * YawQ, GroundPos, FVector(Item.Scale));
+                const FQuat Rot = AlignQ * YawQ;
+                const FVector TargetGroundPos = Hit.Location - FVector(0.0, 0.0, (FMath::Max(0.0f, MeshMinZ) * Item.Scale) + SinkCm + SlopeSink);
+                const FVector GroundPos = TargetGroundPos - Rot.RotateVector(PivotOff * Item.Scale);
+                const FTransform Xform(Rot, GroundPos, FVector(Item.Scale));
 
                 const int32 InstIdx = Target->AddInstance(Xform, false);
                 FGroundedFoliageRef Ref;
