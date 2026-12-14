@@ -68,16 +68,25 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> PineTreesB;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
-    TObjectPtr<UInstancedStaticMeshComponent> BroadleafTrees;
+    TObjectPtr<UInstancedStaticMeshComponent> BroadleafTreesA;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> BroadleafTreesB;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> RoadsideShrubs;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> HedgeShrubs;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> ForestFerns;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> GrassClumps;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> DenseGrassB;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> AlpineRocks;
@@ -111,6 +120,9 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> GuardrailMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> GrassVergeMaterial;
 
     static FVector Wgs84ToUnrealCm(
         double Lat, double Lon, double EleM,

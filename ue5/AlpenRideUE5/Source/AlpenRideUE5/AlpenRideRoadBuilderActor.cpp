@@ -76,7 +76,7 @@ namespace
         Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Comp->SetCastShadow(bCastShadow);
         Comp->bAffectDistanceFieldLighting = false;
-        Comp->bDisallowNanite = true; // Allows Poly Haven glTF translucent leaf/needle/grass materials to render cleanly!
+        Comp->bDisallowNanite = false; // Full UE 5.9 Nanite Foliage for 1M-6.8M tri Poly Haven trees & lush grass!
         Comp->SetCullDistances(0, EndCullCm);
         return Comp;
     }
@@ -109,10 +109,13 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     FirTreesB = MakeFoliageISM(this, Root, TEXT("FirTreesB"), true, 48000);
     PineTreesA = MakeFoliageISM(this, Root, TEXT("PineTreesA"), true, 48000);
     PineTreesB = MakeFoliageISM(this, Root, TEXT("PineTreesB"), true, 48000);
-    BroadleafTrees = MakeFoliageISM(this, Root, TEXT("BroadleafTrees"), true, 38000);
-    RoadsideShrubs = MakeFoliageISM(this, Root, TEXT("RoadsideShrubs"), false, 18000);
-    ForestFerns = MakeFoliageISM(this, Root, TEXT("ForestFerns"), false, 12000);
-    GrassClumps = MakeFoliageISM(this, Root, TEXT("GrassClumps"), false, 11000);
+    BroadleafTreesA = MakeFoliageISM(this, Root, TEXT("BroadleafTreesA"), true, 46000);
+    BroadleafTreesB = MakeFoliageISM(this, Root, TEXT("BroadleafTreesB"), true, 46000);
+    RoadsideShrubs = MakeFoliageISM(this, Root, TEXT("RoadsideShrubs"), false, 20000);
+    HedgeShrubs = MakeFoliageISM(this, Root, TEXT("HedgeShrubs"), false, 22000);
+    ForestFerns = MakeFoliageISM(this, Root, TEXT("ForestFerns"), false, 13000);
+    GrassClumps = MakeFoliageISM(this, Root, TEXT("GrassClumps"), false, 14000);
+    DenseGrassB = MakeFoliageISM(this, Root, TEXT("DenseGrassB"), false, 14000);
     AlpineRocks = MakeFoliageISM(this, Root, TEXT("AlpineRocks"), true, 25000);
 
     RoadsideBollards = MakeFoliageISM(this, Root, TEXT("SwissBollards"), false, 28000);
@@ -173,6 +176,10 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
         GuardrailMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissGuardrail.M_SwissGuardrail"));
     if (!GuardrailMaterial) GuardrailMaterial = MakeTintedMaterial(FLinearColor(0.62f, 0.65f, 0.69f));
 
+    if (!GrassVergeMaterial)
+        GrassVergeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissGrass.M_SwissGrass"));
+    if (!GrassVergeMaterial) GrassVergeMaterial = MakeTintedMaterial(FLinearColor(0.18f, 0.30f, 0.11f));
+
     // Load our real photo-scanned Poly Haven 3D botanical foliage & rock StaticMeshes!
     auto AssignMesh = [](UInstancedStaticMeshComponent* Comp, const TCHAR* AssetPath)
     {
@@ -189,10 +196,13 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     AssignMesh(FirTreesB, TEXT("/Game/AlpenRide/Foliage/fir_tree_01/fir_tree_01_1k/StaticMeshes/fir_tree_01_b_LOD0.fir_tree_01_b_LOD0"));
     AssignMesh(PineTreesA, TEXT("/Game/AlpenRide/Foliage/pine_tree_01/pine_tree_01_1k/StaticMeshes/pine_tree_01_a_LOD0.pine_tree_01_a_LOD0"));
     AssignMesh(PineTreesB, TEXT("/Game/AlpenRide/Foliage/pine_tree_01/pine_tree_01_1k/StaticMeshes/pine_tree_01_b_LOD0.pine_tree_01_b_LOD0"));
-    AssignMesh(BroadleafTrees, TEXT("/Game/AlpenRide/Foliage/tree_small_02/tree_small_02_1k/StaticMeshes/tree_small_02_1k.tree_small_02_1k"));
+    AssignMesh(BroadleafTreesA, TEXT("/Game/AlpenRide/Foliage/island_tree_01/island_tree_01_1k/StaticMeshes/island_tree_01_1k.island_tree_01_1k"));
+    AssignMesh(BroadleafTreesB, TEXT("/Game/AlpenRide/Foliage/island_tree_02/island_tree_02_1k/StaticMeshes/island_tree_02_1k.island_tree_02_1k"));
     AssignMesh(RoadsideShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_02/shrub_02/StaticMeshes/shrub_02_a.shrub_02_a"));
+    AssignMesh(HedgeShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_03/shrub_03_1k/StaticMeshes/shrub_03_a.shrub_03_a"));
     AssignMesh(ForestFerns, TEXT("/Game/AlpenRide/Foliage/fern_02/fern_02/StaticMeshes/fern_02_a.fern_02_a"));
     AssignMesh(GrassClumps, TEXT("/Game/AlpenRide/Foliage/grass_medium_01/grass_medium_01_1k/StaticMeshes/grass_medium_01_large_a_LOD0.grass_medium_01_large_a_LOD0"));
+    AssignMesh(DenseGrassB, TEXT("/Game/AlpenRide/Foliage/grass_medium_02/grass_medium_02_1k/StaticMeshes/grass_medium_02_a.grass_medium_02_a"));
     AssignMesh(AlpineRocks, TEXT("/Game/AlpenRide/Foliage/rock_07/rock_07/StaticMeshes/rock_07.rock_07"));
 
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
@@ -263,10 +273,13 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     FirTreesB->ClearInstances();
     PineTreesA->ClearInstances();
     PineTreesB->ClearInstances();
-    BroadleafTrees->ClearInstances();
+    BroadleafTreesA->ClearInstances();
+    BroadleafTreesB->ClearInstances();
     RoadsideShrubs->ClearInstances();
+    HedgeShrubs->ClearInstances();
     ForestFerns->ClearInstances();
     GrassClumps->ClearInstances();
+    DenseGrassB->ClearInstances();
     AlpineRocks->ClearInstances();
     RoadsideBollards->ClearInstances();
     GuardrailPosts->ClearInstances();
@@ -550,7 +563,7 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
                 Item.Ele = Obj->GetNumberField(TEXT("ele"));
                 const int32 Sp = static_cast<int32>(Obj->GetNumberField(TEXT("sp")));
                 const int32 Var = (PendingItems.Num() % 2);
-                Item.Kind = (Sp == 0) ? (0 + Var) : ((Sp == 1) ? (2 + Var) : 4);
+                Item.Kind = (Sp == 0) ? (0 + Var) : ((Sp == 1) ? (2 + Var) : (4 + Var));
                 Item.Scale = static_cast<float>(Obj->GetNumberField(TEXT("s")));
                 Item.YawDeg = static_cast<float>(Obj->GetNumberField(TEXT("yaw")));
                 Item.bIsTree = true;
@@ -707,7 +720,7 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
     QueryParams.bReturnPhysicalMaterial = false;
 
     int32 PlacedThisBatch = 0;
-    constexpr int32 MaxPerBatch = 28; // Ultra-light per tick so frame rate stays locked at 90-120 FPS!
+    constexpr int32 MaxPerBatch = 52; // Smooth 90-120 FPS streaming under Software Lumen
 
     for (FPendingFoliageItem& Item : PendingItems)
     {
@@ -727,10 +740,10 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
         const FVector End = ApproxPos - FVector(0.0, 0.0, 18000.0);
         if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams))
         {
-            continue; // Wait until swissALTI3D physics tile finishes streaming in here
+            continue;
         }
 
-        const FVector GroundPos = Hit.Location - FVector(0.0, 0.0, Item.bIsTree ? 18.0 : 6.0);
+        const FVector GroundPos = Hit.Location - FVector(0.0, 0.0, Item.bIsTree ? 22.0 : 5.0);
         const FRotator Rot(0.0f, Item.YawDeg, 0.0f);
         const FTransform Xform(Rot, GroundPos, FVector(Item.Scale));
 
@@ -743,7 +756,8 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
                 case 1: Target = FirTreesB; break;
                 case 2: Target = PineTreesA; break;
                 case 3: Target = PineTreesB; break;
-                default: Target = BroadleafTrees; break;
+                case 4: Target = BroadleafTreesA; break;
+                default: Target = BroadleafTreesB; break;
             }
             if (Target && Target->GetStaticMesh())
             {
@@ -759,6 +773,8 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
                 case 0: Target = RoadsideShrubs; break;
                 case 1: Target = ForestFerns; break;
                 case 2: Target = AlpineRocks; break;
+                case 4: Target = HedgeShrubs; break;
+                case 5: Target = DenseGrassB; break;
                 default: Target = GrassClumps; break;
             }
             if (Target && Target->GetStaticMesh())

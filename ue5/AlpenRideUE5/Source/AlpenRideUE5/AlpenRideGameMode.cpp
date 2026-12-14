@@ -133,11 +133,18 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Enables exact terrain raycasting for trees, grass & camera!
-        SwissTerrain->SetMaximumScreenSpaceError(3.5); // Crisp 50cm Swiss terrain at 90-120 FPS!
+        SwissTerrain->SetMaximumScreenSpaceError(3.5); // Crisp 50cm swissALTI3D + instant distant Alpine peaks at 60-100 FPS!
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
-        SwissTerrain->LoadingDescendantLimit = 32;
+        SwissTerrain->LoadingDescendantLimit = 64;
         SwissTerrain->MaximumCachedBytes = 2LL * 1024LL * 1024LL * 1024LL;
+
+        if (UMaterialInterface* TerrainMat = LoadObject<UMaterialInterface>(
+            nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissTerrainDetail.M_SwissTerrainDetail")))
+        {
+            SwissTerrain->SetMaterial(TerrainMat);
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied slope-aware triplanar Alpine Cliff & Grass PBR shader (M_SwissTerrainDetail) to swissALTI3D!"));
+        }
 
         UCesiumUrlTemplateRasterOverlay* SwissImage = NewObject<UCesiumUrlTemplateRasterOverlay>(
             SwissTerrain, TEXT("SwissImage10cmOverlay"));
@@ -159,7 +166,7 @@ void AAlpenRideGameMode::StartPlay()
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned official swisstopo swissALTI3D terrain + 10cm SWISSIMAGE ({reverseY}) aerial overlay!"));
     }
 
-    // 9. Official swisstopo swissBUILDINGS3D (every real Swiss house, chalet, church & barn in clean 3D architecture!)
+    // 9. Official swisstopo swissBUILDINGS3D with custom triplanar 2K Swiss Plaster/Window/Shutter + Terracotta Roof shader!
     ACesium3DTileset* SwissBuildings = World->SpawnActor<ACesium3DTileset>(
         FVector::ZeroVector, FRotator::ZeroRotator, Params);
     if (SwissBuildings)
@@ -169,6 +176,12 @@ void AAlpenRideGameMode::StartPlay()
         SwissBuildings->SetCreatePhysicsMeshes(false); // Keep terrain collision clean for road/tree snapping
         SwissBuildings->SetMaximumScreenSpaceError(10.0); // Crisp nearby chalets while keeping RTX 5090 at 90-120 FPS
         SwissBuildings->MaximumCachedBytes = 1LL * 1024LL * 1024LL * 1024LL;
+        if (UMaterialInterface* SwissBldgMat = LoadObject<UMaterialInterface>(
+            nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissBuildings3D.M_SwissBuildings3D")))
+        {
+            SwissBuildings->SetMaterial(SwissBldgMat);
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied custom triplanar Swiss Architecture PBR shader (M_SwissBuildings3D) to swissBUILDINGS3D!"));
+        }
         SwissBuildings->RefreshTileset();
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned official swisstopo swissBUILDINGS3D 3D Tiles!"));
     }

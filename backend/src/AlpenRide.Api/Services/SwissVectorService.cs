@@ -187,35 +187,41 @@ public sealed class SwissVectorService
                         sp, Math.Round(scale, 2), Math.Round(yaw, 1)));
                 }
 
-                // Lush roadside grass clumps, shrubs, ferns & alpine boulders (1.5m .. 16m from road edge)
-                if (foliage.Count < 6500)
+                // Lush dense roadside grass clumps (grass_medium_01 + grass_medium_02), hedge shrubs (shrub_02 + shrub_03), ferns & boulders
+                if (foliage.Count < 9500)
                 {
-                    for (int f = 0; f < 5 && foliage.Count < 6500; f++)
+                    for (int f = 0; f < 8 && foliage.Count < 9500; f++)
                     {
                         uint fh = (uint)(i * 2654435761u ^ (f + 7) * 2246822519u ^ (side + 5) * 3266489917u);
                         fh ^= fh >> 16;
-                        double latDist = st.RoadWidthM * 0.5 + 1.4 + ((fh & 0xFF) / 255.0) * 14.0;
+                        // Tight dense grass/boulder border right outside the curb (0.8m..5m) + lush verge (5m..16m)
+                        double latDist = st.RoadWidthM * 0.5 + ((f < 4) ? (0.8 + ((fh & 0xFF) / 255.0) * 4.0) : (4.5 + ((fh & 0xFF) / 255.0) * 12.0));
                         double along = (((fh >> 8) & 0xFF) / 255.0 - 0.5) * 10.0;
 
                         double pe = st.East + rx * (side * latDist) + sinH * along;
                         double pn = st.North + ry * (side * latDist) + cosH * along;
-                        if (NearAnyRouteStation(pe, pn, 1.1, out double nearEle, out _)) continue;
+                        if (NearAnyRouteStation(pe, pn, 0.75, out double nearEle, out _)) continue;
 
                         var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pe, pn, nearEle);
-                        if (!IsClearOfRoadBuildingWater(lat, lon, 1.8)) continue;
+                        if (!IsClearOfRoadBuildingWater(lat, lon, 1.4)) continue;
 
                         byte m = SampleMask(lat, lon);
                         int kind;
+                        uint rMod = (fh >> 16) % 6;
                         if ((m & LandcoverBits.RockScree) != 0 || nearEle > 1850.0)
-                            kind = 2; // rock_07
+                            kind = (rMod < 4) ? 2 : 3; // Nanite alpine boulders (rock_07) + hardy alpine grass tufts
+                        else if (nearEle > 1050.0 && f < 4)
+                            kind = (rMod < 2) ? 2 : ((rMod < 4) ? 3 : ((rMod == 4) ? 5 : 1)); // Steep mountain pass verges: 3D granite boulders + grass tufts + ferns!
                         else if ((m & LandcoverBits.Forest) != 0)
-                            kind = ((fh >> 16) % 2 == 0) ? 1 : 0; // fern_02 / shrub_02
+                            kind = (rMod < 2) ? 1 : ((rMod < 4) ? 0 : 4); // fern_02 / shrub_02 / shrub_03 hedge
+                        else if (f < 4)
+                            kind = (rMod < 3) ? 3 : 5; // dense roadside 3D grass clumps (grass_medium_01 + grass_medium_02)
                         else
-                            kind = ((fh >> 16) % 3 == 0) ? 0 : 3; // grass_medium_01 + shrub_02
+                            kind = (rMod == 0) ? 0 : ((rMod == 1) ? 4 : ((rMod < 4) ? 3 : 5)); // hedges + shrubs + meadow grass
 
-                        double scale = (kind == 3)
-                            ? 1.5 + (((fh >> 20) & 0x3F) / 63.0) * 1.1
-                            : 0.90 + (((fh >> 20) & 0x3F) / 63.0) * 0.85;
+                        double scale = (kind == 3 || kind == 5)
+                            ? 1.8 + (((fh >> 20) & 0x3F) / 63.0) * 1.4
+                            : (kind == 2 ? 0.75 + (((fh >> 20) & 0x3F) / 63.0) * 1.15 : 0.95 + (((fh >> 20) & 0x3F) / 63.0) * 0.95);
                         double yaw = ((fh >> 26) & 0x3F) * (360.0 / 64.0);
                         foliage.Add(new Ue5FoliagePlacement(
                             Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(nearEle, 1),

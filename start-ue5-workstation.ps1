@@ -89,6 +89,7 @@ if (-not $apiRunning) {
   $env:LAN_HOST = '1'
   $env:PORT = '3001'
   $env:HTTPS_PORT = '3443'
+  $env:CYCLING_DB_PATH = (Join-Path $RepoRoot 'apps\api\data\cycling-cache.sqlite')
   $env:WEB_DIST_DIR = (Join-Path $RepoRoot 'apps\web\dist')
   $apiProc = Start-Process -FilePath 'dotnet' -ArgumentList $ApiDll -PassThru -NoNewWindow
   Start-Sleep -Seconds 2
