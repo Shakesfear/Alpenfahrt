@@ -25,7 +25,9 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
 
     Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("RiderCamera"));
     Camera->SetupAttachment(Root);
-    Camera->FieldOfView = 64.0f;
+    Camera->FieldOfView = 66.0f;
+    Camera->bOverrideAspectRatioAxisConstraint = true;
+    Camera->AspectRatioAxisConstraint = EAspectRatioAxisConstraint::AspectRatio_MaintainXFOV;
 
     BikeHeadlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("BikeHeadlight"));
     BikeHeadlight->SetupAttachment(Camera);
@@ -327,7 +329,7 @@ bool AAlpenRideCameraPawn::SampleCesiumGroundZ(const FVector& ApproxWorldPos, do
     TArray<FHitResult> Hits;
     if (World->LineTraceMultiByChannel(Hits, TraceStart, TraceEnd, ECC_Visibility, QueryParams))
     {
-        double BestDiff = 280.0; // Reject coarse Cesium LOD tiles >2.8m away from swissALTI3D height!
+        double BestDiff = 1600.0; // Handles real GPX barometer drift (±16m) while rejecting coarse root-LOD tiles!
         bool bFound = false;
         double BestZ = ApproxWorldPos.Z;
         for (const FHitResult& Hit : Hits)
@@ -553,9 +555,25 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
 
     SetActorLocationAndRotation(SmoothPos, SmoothRot);
 
-    const float TargetFov = (!bIsChase && !bIsDrone)
-        ? 64.0f + FMath::Min(10.0f, TargetPose.SpeedMs * 0.32f)
-        : 58.0f;
+    // Maintain natural photographic vertical FOV across BOTH 16:9 (2560x1440 -> ~66° HFOV) and 32:9 super-ultrawide (5120x1440 -> ~105° panoramic HFOV)!
+    float ViewportAspect = 16.0f / 9.0f;
+    if (GEngine && GEngine->GameViewport)
+    {
+        FVector2D ViewportSize(0.0, 0.0);
+        GEngine->GameViewport->GetViewportSize(ViewportSize);
+        if (ViewportSize.X > 100.0 && ViewportSize.Y > 100.0)
+        {
+            ViewportAspect = FMath::Clamp(static_cast<float>(ViewportSize.X / ViewportSize.Y), 1.0f, 4.0f);
+        }
+    }
+    const float TargetVFov = (!bIsChase && !bIsDrone)
+        ? 40.5f + FMath::Min(4.5f, TargetPose.SpeedMs * 0.16f)
+        : 36.5f;
+    const float HalfVFovRad = FMath::DegreesToRadians(TargetVFov * 0.5f);
+    const float TargetFov = FMath::Clamp(
+        FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(HalfVFovRad) * ViewportAspect)),
+        55.0f,
+        118.0f);
     Camera->FieldOfView = FMath::FInterpTo(Camera->FieldOfView, TargetFov, DeltaTime, 4.0f);
 
     const bool bInTunnel = (TargetPose.Structure == TEXT("tunnel"));

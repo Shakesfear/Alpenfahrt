@@ -421,6 +421,21 @@ export const App: React.FC = () => {
     client.sendWeather(st.weather);
     client.sendRiderProfile(st.riderProfile);
 
+    // Sync UE5 Pixel Streaming 2 resolution & aspect ratio dynamically to match the active display (e.g. 5120x1440 32:9 or 16:9 laptop)
+    const syncViewport = () => {
+      client.sendViewportSize(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
+    };
+    syncViewport();
+    let resizeTimer: number | null = null;
+    const onResize = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        syncViewport();
+      }, 350);
+    };
+    window.addEventListener('resize', onResize);
+
     sceneRef.current?.setPoseListener((pose, nowMs) => {
       const cur = useRideStore.getState();
       client.sendRiderPose(
@@ -435,6 +450,8 @@ export const App: React.FC = () => {
     });
 
     return () => {
+      window.removeEventListener('resize', onResize);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       sceneRef.current?.setPoseListener(null);
       client.stop();
       if (ue5ClientRef.current === client) {
@@ -836,7 +853,7 @@ export const App: React.FC = () => {
           >
             {renderEngine === 'ue5'
               ? ue5Stats.webrtcState === 'connected'
-                ? `UE5 RTX · ${ue5Stats.fps} FPS · ${ue5Stats.bitrateMbps.toFixed(1)} Mbps · ${ue5Stats.rttMs} ms`
+                ? `UE5 RTX · ${ue5Stats.videoWidth > 0 ? `${ue5Stats.videoWidth}×${ue5Stats.videoHeight} · ` : ''}${ue5Stats.fps} FPS · ${ue5Stats.bitrateMbps.toFixed(1)} Mbps · ${ue5Stats.rttMs} ms`
                 : `UE5 RTX · ${ue5Stats.ue5StreamerConnected ? ue5Stats.webrtcState : 'waiting'}`
               : `${rendererBackend} · ${fps} FPS · ${drawCalls} DC · T:${terrain.nearLoaded + terrain.farLoaded} · ${
                   buildings.source === 'swiss3d' ? `B3D:${buildings.count}` : `B:${buildings.count}`

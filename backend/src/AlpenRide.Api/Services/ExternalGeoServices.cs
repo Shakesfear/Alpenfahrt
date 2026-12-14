@@ -77,17 +77,45 @@ public sealed class SwisstopoElevationService
                     }
 
                     int arrLen = arr.GetArrayLength();
+                    var profPts = new (double E, double N, double Ele)[arrLen];
+                    for (int a = 0; a < arrLen; a++)
+                    {
+                        var el = arr[a];
+                        double pe = el.TryGetProperty("easting", out var ep) && ep.ValueKind == JsonValueKind.Number ? ep.GetDouble() : 0;
+                        double pn = el.TryGetProperty("northing", out var np) && np.ValueKind == JsonValueKind.Number ? np.GetDouble() : 0;
+                        var alts = el.GetProperty("alts");
+                        double eleVal = double.NaN;
+                        // Prefer DTM2 (official swissALTI3D bare ground DEM) before COMB (which includes rooftops/treetops!)
+                        if (alts.TryGetProperty("DTM2", out var dtm) && dtm.ValueKind == JsonValueKind.Number)
+                            eleVal = dtm.GetDouble();
+                        else if (alts.TryGetProperty("COMB", out var comb) && comb.ValueKind == JsonValueKind.Number)
+                            eleVal = comb.GetDouble();
+                        else if (alts.TryGetProperty("DTM25", out var dtm25) && dtm25.ValueKind == JsonValueKind.Number)
+                            eleVal = dtm25.GetDouble();
+                        profPts[a] = (pe, pn, eleVal);
+                    }
+
                     for (int k = 0; k < slice.Count; k++)
                     {
                         int ptIdx = slice[k];
-                        int sampleIdx = Math.Min(arrLen - 1, (int)Math.Round((double)k / Math.Max(1, slice.Count - 1) * (arrLen - 1)));
-                        var alts = arr[sampleIdx].GetProperty("alts");
-                        double eleVal = pts[ptIdx].FallbackEle;
-                        if (alts.TryGetProperty("COMB", out var comb) && comb.ValueKind == JsonValueKind.Number)
-                            eleVal = comb.GetDouble();
-                        else if (alts.TryGetProperty("DTM2", out var dtm) && dtm.ValueKind == JsonValueKind.Number)
-                            eleVal = dtm.GetDouble();
+                        double targetE = pts[ptIdx].East;
+                        double targetN = pts[ptIdx].North;
+                        int bestA = Math.Min(arrLen - 1, (int)Math.Round((double)k / Math.Max(1, slice.Count - 1) * (arrLen - 1)));
+                        double bestD2 = double.MaxValue;
+                        for (int a = 0; a < arrLen; a++)
+                        {
+                            if (double.IsNaN(profPts[a].Ele)) continue;
+                            double de = profPts[a].E - targetE;
+                            double dn = profPts[a].N - targetN;
+                            double d2 = de * de + dn * dn;
+                            if (d2 < bestD2)
+                            {
+                                bestD2 = d2;
+                                bestA = a;
+                            }
+                        }
 
+                        double eleVal = !double.IsNaN(profPts[bestA].Ele) ? profPts[bestA].Ele : pts[ptIdx].FallbackEle;
                         result[ptIdx] = eleVal;
                         toStore.Add((keys[ptIdx], eleVal));
                         fetched++;

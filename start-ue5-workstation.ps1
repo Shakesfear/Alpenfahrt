@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Launches the full AlpenRide Option 2 Workstation Stack on your RTX 5090:
     1) C# .NET 9 AlpenRide.Api (LAN HTTPS :3443 + /ws/sim + /ws/ps WebRTC signaling)
@@ -6,13 +6,14 @@
 
 .EXAMPLE
   .\start-ue5-workstation.ps1
-  .\start-ue5-workstation.ps1 -ResX 2560 -ResY 1440 -Codec AV1
+  .\start-ue5-workstation.ps1 -ResX 5120 -ResY 1440 -Codec AV1
+  .\start-ue5-workstation.ps1 -ResX 2560 -ResY 1440 -Codec H264
 #>
 param(
   [string]$Ue5Root = '',
-  [int]$ResX = 2560,
+  [int]$ResX = 5120,
   [int]$ResY = 1440,
-  [string]$Codec = 'H264',
+  [string]$Codec = 'AV1',
   [switch]$RebuildWeb,
   [switch]$RebuildUe5,
   [switch]$ShowWindow
@@ -95,9 +96,19 @@ if (-not $apiRunning) {
   Start-Sleep -Seconds 2
 }
 
+# NVENC H.264 hardware caps at 4096px width; automatically promote super-ultrawide (>4096px) to hardware AV1 (up to 8192px on RTX 5090)!
+if ($ResX -gt 4096 -and $Codec -eq 'H264') {
+  Write-Host "[AlpenRide UE5] Width ${ResX}px exceeds NVENC H.264 4096px limit — switching to hardware AV1." -ForegroundColor Yellow
+  $Codec = 'AV1'
+}
+
+$TotalPixels = [long]$ResX * [long]$ResY
+$MinBitrate = if ($TotalPixels -gt 4000000) { 24000000 } else { 12000000 }
+$MaxBitrate = if ($TotalPixels -gt 4000000) { 80000000 } else { 42000000 }
+
 Write-Host ''
-Write-Host "[AlpenRide UE5] Launching RTX 5090 Pixel Streaming 2 ($ResX x $ResY, $Codec)..." -ForegroundColor Green
-Write-Host '  On your trainer laptop, open https://192.168.1.103:3443/ and click "UE5 RTX 5090 Stream".' -ForegroundColor Cyan
+Write-Host "[AlpenRide UE5] Launching RTX 5090 Pixel Streaming 2 ($ResX x $ResY, $Codec, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
+Write-Host '  On your workstation or trainer laptop, open https://192.168.1.103:3443/ and click "UE5 RTX 5090 Stream".' -ForegroundColor Cyan
 Write-Host ''
 
 $ueArgs = @(
@@ -109,8 +120,8 @@ $ueArgs = @(
   '-ForceRes',
   '-PixelStreamingConnectionURL=ws://127.0.0.1:3001/ws/ps/streamer',
   "-PixelStreamingEncoderCodec=$Codec",
-  '-PixelStreamingWebRTCMinBitrate=12000000',
-  '-PixelStreamingWebRTCMaxBitrate=42000000',
+  "-PixelStreamingWebRTCMinBitrate=$MinBitrate",
+  "-PixelStreamingWebRTCMaxBitrate=$MaxBitrate",
   '-AllowPixelStreamingCommands',
   '-stdout',
   '-FullStdOutLogOutput'

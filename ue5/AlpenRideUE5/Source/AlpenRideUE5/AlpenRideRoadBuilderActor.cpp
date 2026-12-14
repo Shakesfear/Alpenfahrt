@@ -1232,9 +1232,11 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideRoadGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    // Tight coarse-LOD rejection gate: refined ch.swisstopo.terrain.3d matches swissALTI3D DEM within ~0.2..1.3m across all Swiss passes!
-    // Rejecting hits >2.8m off RefZ makes BOTH coarse sky-ramps AND mid-LOD transitional humps impossible from frame 0!
-    const double MaxAllowedDevCm = CurrentRoute.bIsSwiss ? 280.0 : 3500.0;
+    // Barometer-safe coarse-LOD rejection:
+    // - Uploaded GPX routes can carry ±5..14m smooth Garmin barometer drift vs swissALTI3D, so anchor to running/neighbor offset!
+    // - Relative to expected local elevation (RefZ + NeighborDev), true refined terrain agrees within ±3.2m while coarse LOD tiles jump >15m!
+    const double MaxGlobalDevCm = CurrentRoute.bIsSwiss ? 1600.0 : 3500.0;
+    const double MaxNeighborStepDevCm = CurrentRoute.bIsSwiss ? 320.0 : 900.0;
 
     constexpr int32 MaxTraces = 120; // Fast multi-hit crest-aware traces (<0.45ms per tick!)
     int32 TracesUsed = 0;
@@ -1245,27 +1247,27 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     int32 MinChanged = N;
     int32 MaxChanged = -1;
 
-    auto TraceTerrainZ = [&](const FVector& Pt, double RefZ, bool bRequireGentleNormal, double& OutZ) -> bool
+    auto TraceTerrainZ = [&](const FVector& Pt, double ExpectedZ, double ToleranceCm, bool bRequireGentleNormal, double& OutZ) -> bool
     {
         ++TracesUsed;
         TArray<FHitResult> Hits;
-        const FVector Start(Pt.X, Pt.Y, RefZ + 8000.0);
-        const FVector End(Pt.X, Pt.Y, RefZ - 8000.0);
+        const FVector Start(Pt.X, Pt.Y, ExpectedZ + 8000.0);
+        const FVector End(Pt.X, Pt.Y, ExpectedZ - 8000.0);
         if (!World->LineTraceMultiByChannel(Hits, Start, End, ECC_Visibility, QueryParams))
         {
             return false;
         }
-        // Pick the ACesium3DTileset hit CLOSEST to exact swissALTI3D RefZ (ignores coarse parent tiles floating above valleys!)
-        double BestDiff = MaxAllowedDevCm;
+        // Pick the ACesium3DTileset hit CLOSEST to ExpectedZ (ignores coarse parent tiles floating above valleys!)
+        double BestDiff = ToleranceCm;
         bool bFound = false;
         bool bSawAnyTilesetHit = false;
-        double BestZ = RefZ;
+        double BestZ = ExpectedZ;
         for (const FHitResult& Hit : Hits)
         {
             if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
             bSawAnyTilesetHit = true;
             if (bRequireGentleNormal && Hit.ImpactNormal.Z < 0.45f) continue;
-            const double Diff = FMath::Abs(Hit.Location.Z - RefZ);
+            const double Diff = FMath::Abs(Hit.Location.Z - ExpectedZ);
             if (Diff < BestDiff)
             {
                 BestDiff = Diff;
@@ -1295,38 +1297,57 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
 
         const FVector& Cur = CachedRoadCenters[i];
         const FVector& R = CachedRoadRights[i];
-        // Sample near road edges (92% of half-width) + midpoints to catch convex crests between 10m stations,
-        // while capping cliff-wall lift so sheer alpine cutbanks NEVER spike the road into the sky!
         const float SampleHalfW = FMath::Max(105.0f, CurrentRoute.Stations[i].RoadWidthM * 46.0f);
         const double RefZ = CachedRawRoadZ[i];
 
+        // Estimate local expected elevation from nearest already-grounded neighbor (absorbs smooth ±14m GPX barometer drift seamlessly!)
+        double LocalOffset = 0.0;
+        bool bHasNeighborOffset = false;
+        if (i > 0 && StationGrounded[i - 1] > 0)
+        {
+            LocalOffset = CachedRoadCenters[i - 1].Z - CachedRawRoadZ[i - 1];
+            bHasNeighborOffset = true;
+        }
+        else if (i + 1 < N && StationGrounded[i + 1] > 0)
+        {
+            LocalOffset = CachedRoadCenters[i + 1].Z - CachedRawRoadZ[i + 1];
+            bHasNeighborOffset = true;
+        }
+        else if (bHasGroundOffset)
+        {
+            LocalOffset = LastGroundOffsetCm;
+            bHasNeighborOffset = true;
+        }
+        const double ExpectedZ = RefZ + FMath::Clamp(LocalOffset, -MaxGlobalDevCm, MaxGlobalDevCm);
+        const double TraceTolCm = bHasNeighborOffset ? MaxNeighborStepDevCm : MaxGlobalDevCm;
+
         double CenterZ = 0.0;
-        if (!TraceTerrainZ(Cur, RefZ, false, CenterZ)) return;
+        if (!TraceTerrainZ(Cur, ExpectedZ, TraceTolCm, false, CenterZ)) return;
 
         double MaxFloorZ = CenterZ;
         double SampleZ = 0.0;
-        if (TraceTerrainZ(Cur - R * SampleHalfW, RefZ, true, SampleZ))
+        if (TraceTerrainZ(Cur - R * SampleHalfW, CenterZ, 260.0, true, SampleZ))
         {
             MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 65.0));
         }
-        if (TraceTerrainZ(Cur + R * SampleHalfW, RefZ, true, SampleZ))
+        if (TraceTerrainZ(Cur + R * SampleHalfW, CenterZ, 260.0, true, SampleZ))
         {
             MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 65.0));
         }
         // Check forward & backward chord midpoints within 260m so convex terrain crests NEVER poke through the asphalt!
         if (bIsClose)
         {
-            if (i + 1 < N && TraceTerrainZ(0.5 * (Cur + CachedRoadCenters[i + 1]), RefZ, true, SampleZ))
+            if (i + 1 < N && TraceTerrainZ(0.5 * (Cur + CachedRoadCenters[i + 1]), CenterZ, 260.0, true, SampleZ))
             {
                 MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 65.0));
             }
-            if (i > 0 && TraceTerrainZ(0.5 * (Cur + CachedRoadCenters[i - 1]), RefZ, true, SampleZ))
+            if (i > 0 && TraceTerrainZ(0.5 * (Cur + CachedRoadCenters[i - 1]), CenterZ, 260.0, true, SampleZ))
             {
                 MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 65.0));
             }
         }
 
-        const double NewZ = FMath::Clamp(MaxFloorZ + 36.0, RefZ - MaxAllowedDevCm, RefZ + MaxAllowedDevCm);
+        const double NewZ = FMath::Clamp(MaxFloorZ + 36.0, RefZ - MaxGlobalDevCm, RefZ + MaxGlobalDevCm);
         const double MeasuredFloorZ = NewZ - 36.0;
         const double FloorDeltaZ = FMath::Abs(MeasuredFloorZ - StationFloorZ[i]);
 
@@ -1342,7 +1363,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
         const double Dev = NewZ - RefZ;
         SumDevCm += Dev;
         MaxAbsDevCm = FMath::Max(MaxAbsDevCm, FMath::Abs(Dev));
-        LastGroundOffsetCm = FMath::Clamp(Dev, -220.0, 220.0);
+        LastGroundOffsetCm = FMath::Clamp(Dev, -MaxGlobalDevCm, MaxGlobalDevCm);
         bHasGroundOffset = true;
         ++NewlyGrounded;
         MinChanged = FMath::Min(MinChanged, i);
@@ -1414,33 +1435,34 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
             }
         }
 
-        // Smoothly taper any small local datum delta (±2.2m max!) back to 0.0 over 8 ungrounded stations so NO frontier wall or far sky-offset can EVER form!
-        const int32 PropStart = FMath::Max(0, GStart - 20);
-        const int32 PropEnd = FMath::Min(N - 1, GEnd + 40);
-        double CurOffset = 0.0;
+        // Carry smooth local barometer/datum offset cleanly to ungrounded stations in the visible window (clamped ±14m, gently tapered beyond!)
+        // Prevents BOTH sudden +7m barometer steps at the +380m frontier AND runaway coarse-tile sky offsets!
+        const int32 PropStart = FMath::Max(0, CenterIdx - 60);
+        const int32 PropEnd = FMath::Min(N - 1, CenterIdx + 240);
+        double CurOffset = bHasGroundOffset ? FMath::Clamp(LastGroundOffsetCm, -1400.0, 1400.0) : 0.0;
         for (int32 i = PropStart; i <= PropEnd; ++i)
         {
             if (StationGrounded[i] > 0)
             {
-                CurOffset = FMath::Clamp(CachedRoadCenters[i].Z - CachedRawRoadZ[i], -220.0, 220.0);
+                CurOffset = FMath::Clamp(CachedRoadCenters[i].Z - CachedRawRoadZ[i], -1400.0, 1400.0);
             }
             else
             {
-                CurOffset *= 0.68;
+                CurOffset *= 0.96; // Smoothly carry barometer drift across visible horizon without snapping up into the sky!
                 if (FMath::Abs(CurOffset) < 2.0) CurOffset = 0.0;
                 CachedRoadCenters[i].Z = CachedRawRoadZ[i] + CurOffset;
             }
         }
-        CurOffset = 0.0;
+        CurOffset = bHasGroundOffset ? FMath::Clamp(LastGroundOffsetCm, -1400.0, 1400.0) : 0.0;
         for (int32 i = PropEnd; i >= PropStart; --i)
         {
             if (StationGrounded[i] > 0)
             {
-                CurOffset = FMath::Clamp(CachedRoadCenters[i].Z - CachedRawRoadZ[i], -220.0, 220.0);
+                CurOffset = FMath::Clamp(CachedRoadCenters[i].Z - CachedRawRoadZ[i], -1400.0, 1400.0);
             }
             else if (i < GStart)
             {
-                CurOffset *= 0.68;
+                CurOffset *= 0.96;
                 if (FMath::Abs(CurOffset) < 2.0) CurOffset = 0.0;
                 CachedRoadCenters[i].Z = CachedRawRoadZ[i] + CurOffset;
             }

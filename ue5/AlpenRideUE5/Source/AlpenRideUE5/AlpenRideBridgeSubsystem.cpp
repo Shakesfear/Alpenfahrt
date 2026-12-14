@@ -7,6 +7,7 @@
 #include "RHI.h"
 #include "TimerManager.h"
 #include "Engine/World.h"
+#include "Engine/Engine.h"
 
 void UAlpenRideBridgeSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -183,6 +184,26 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         }
         ActiveRoute = MoveTemp(NewRoute);
         OnRouteLoaded.Broadcast(ActiveRoute);
+    }
+    else if (MsgType == TEXT("viewport_resize"))
+    {
+        int32 ReqW = FMath::RoundToInt(Root->GetNumberField(TEXT("width")));
+        int32 ReqH = FMath::RoundToInt(Root->GetNumberField(TEXT("height")));
+        // Clamp to safe NVENC AV1 / WebRTC bounds (1280x720 up to 5120x1440, multiples of 8)
+        ReqW = FMath::Clamp(ReqW, 1280, 5120) & ~7;
+        ReqH = FMath::Clamp(ReqH, 720, 1440) & ~7;
+        if (ReqW >= 1280 && ReqH >= 720 && (ReqW != LastViewportWidth || ReqH != LastViewportHeight))
+        {
+            LastViewportWidth = ReqW;
+            LastViewportHeight = ReqH;
+            if (GEngine)
+            {
+                const FString Cmd = FString::Printf(TEXT("r.SetRes %dx%d"), ReqW, ReqH);
+                GEngine->Exec(GetWorld(), *Cmd);
+                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Resized stream viewport to %dx%d (aspect %.2f:1)"),
+                    ReqW, ReqH, static_cast<float>(ReqW) / static_cast<float>(ReqH));
+            }
+        }
     }
     else if (MsgType == TEXT("weather_update"))
     {

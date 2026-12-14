@@ -47,4 +47,6 @@ private:
     FAlpenRideRouteData ActiveRoute;
     FAlpenRideRiderPose LatestPose;
     FAlpenRideWeatherState LatestWeather;
+    int32 LastViewportWidth = 0;
+    int32 LastViewportHeight = 0;
 };

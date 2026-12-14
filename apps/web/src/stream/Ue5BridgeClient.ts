@@ -88,6 +88,7 @@ export class Ue5BridgeClient {
   private lastRouteMsg: string | null = null;
   private lastWeatherMsg: string | null = null;
   private lastProfileMsg: string | null = null;
+  private lastViewportMsg: string | null = null;
 
   private stats: Ue5StreamStats = {
     bridgeConnected: false,
@@ -109,6 +110,7 @@ export class Ue5BridgeClient {
     this.sendSimRaw(JSON.stringify({ type: 'claim_control' }));
     if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
     if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
+    if (this.lastViewportMsg) this.sendSimRaw(this.lastViewportMsg);
   };
 
   constructor(
@@ -184,6 +186,20 @@ export class Ue5BridgeClient {
     this.sendSimRaw(this.lastProfileMsg);
   }
 
+  public sendViewportSize(cssWidth: number, cssHeight: number, dpr = 1): void {
+    if (cssWidth < 320 || cssHeight < 240) return;
+    const effDpr = Math.min(Math.max(dpr || 1, 1), 2);
+    const rawW = cssWidth * effDpr;
+    const rawH = cssHeight * effDpr;
+    const scale = Math.min(1, 5120 / rawW, 1440 / rawH);
+    const width = Math.max(1280, Math.min(5120, Math.round((rawW * scale) / 8) * 8));
+    const height = Math.max(720, Math.min(1440, Math.round((rawH * scale) / 8) * 8));
+    const msg = JSON.stringify({ type: 'viewport_resize', width, height });
+    if (msg === this.lastViewportMsg) return;
+    this.lastViewportMsg = msg;
+    this.sendSimRaw(msg);
+  }
+
   public sendRiderPose(pose: Ue5RiderPoseMessage, nowMs: number): void {
     if (!this.active || !this.simWs || this.simWs.readyState !== WebSocket.OPEN) return;
     if (typeof document !== 'undefined' && document.hidden) return; // Background tabs must never fight over the UE5 camera
@@ -213,6 +229,7 @@ export class Ue5BridgeClient {
       if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
       if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
       if (this.lastProfileMsg) this.sendSimRaw(this.lastProfileMsg);
+      if (this.lastViewportMsg) this.sendSimRaw(this.lastViewportMsg);
     };
 
     ws.onmessage = (ev) => {
