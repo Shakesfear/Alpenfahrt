@@ -37,6 +37,30 @@ struct FPendingSideRoad
  * forests (Fir, Pine, Broadleaf), shrubs, ferns, 3D grass clumps, and alpine boulders grounded
  * dynamically onto the official swisstopo swissALTI3D Cesium terrain!
  */
+struct FGroundedFoliageRef
+{
+    UInstancedStaticMeshComponent* Comp = nullptr;
+    int32 InstanceIdx = -1;
+    FVector WorldXY = FVector::ZeroVector;
+    double CurrentZ = 0.0;
+    float Scale = 1.0f;
+    float YawDeg = 0.0f;
+    float SinkCm = 12.0f;
+    float MeshMinZ = 0.0f;
+    float NormalBlend = 0.35f;
+};
+
+struct FRoadsideGrassSlot
+{
+    bool bIsTypeB = false;
+    int32 InstanceIdx = -1;
+    double StationDistM = -1e9;
+    FVector WorldPos = FVector::ZeroVector;
+    float Scale = 1.0f;
+    float YawDeg = 0.0f;
+    bool bActive = false;
+};
+
 UCLASS()
 class ALPENRIDEUE5_API AAlpenRideRoadBuilderActor : public AActor
 {
@@ -131,6 +155,9 @@ public:
         double Lat, double Lon, double EleM,
         double OriginLat, double OriginLon, double OriginEleM);
 
+    /** Returns the exact grounded road deck Z (cm) at DistanceM, interpolated between stations. */
+    bool SampleGroundedRoadZ(double DistanceM, double& OutRoadZ) const;
+
 protected:
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaTime) override;
@@ -142,6 +169,7 @@ private:
     void BuildRoadWindowGeometry();
     void GroundRoadNearRider();
     void StreamRollingRoadsideGrass();
+    void ReverifyNearFoliage();
     void BuildSideRoadsGeometry();
     void StreamGroundedFoliageNearRider();
     void EnsureAssetsLoaded();
@@ -177,6 +205,14 @@ private:
     double LastGrassMaxEleM = 2150.0;
     float GrassSettleTimerSec = 1.5f;
     int32 LocalRoadRefreshCursor = 0;
+    int32 GrassPoolCursorA = 0;
+    int32 GrassPoolCursorB = 0;
+    int32 GrassVerifyCursor = 0;
+    int32 NearFoliageVerifyCursor = 0;
+
+    TArray<FRoadsideGrassSlot> GrassSlotsA;
+    TArray<FRoadsideGrassSlot> GrassSlotsB;
+    TArray<FGroundedFoliageRef> PlacedNearFoliage;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;

@@ -10,6 +10,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "UnrealEngine.h"
 #include "RHI.h"
 
@@ -375,16 +376,41 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     const FVector FlatFwd = FVector(Forward.X, Forward.Y, 0.0f).GetSafeNormal();
     const FVector Right = FVector::CrossProduct(FVector::UpVector, FlatFwd).GetSafeNormal();
 
-    // Clamped 3-point cross-width swissALTI3D ground sample matching the +22cm grounded PBR Swiss road deck!
-    double TerrainZ = BaseWorld.Z;
-    if (SampleCesiumGroundZ(BaseWorld, TerrainZ))
+    // Match the exact grounded road deck Z from AlpenRideRoadBuilderActor (fallback to clamped Cesium trace +36cm)
+    if (!CachedRoadBuilder.IsValid())
     {
-        const double CenterZ = TerrainZ;
-        double LeftZ = CenterZ, RightZ = CenterZ;
-        if (SampleCesiumGroundZ(BaseWorld - Right * 180.0, LeftZ)) TerrainZ = FMath::Max(TerrainZ, FMath::Min(LeftZ, CenterZ + 45.0));
-        if (SampleCesiumGroundZ(BaseWorld + Right * 180.0, RightZ)) TerrainZ = FMath::Max(TerrainZ, FMath::Min(RightZ, CenterZ + 45.0));
+        if (UWorld* World = GetWorld())
+        {
+            for (TActorIterator<AAlpenRideRoadBuilderActor> It(World); It; ++It)
+            {
+                CachedRoadBuilder = *It;
+                break;
+            }
+        }
+    }
 
-        const double SafeRoadZ = TerrainZ + 22.0;
+    double SafeRoadZ = BaseWorld.Z + 36.0;
+    bool bGotGround = false;
+    if (CachedRoadBuilder.IsValid() && CachedRoadBuilder->SampleGroundedRoadZ(TargetPose.DistanceM, SafeRoadZ))
+    {
+        bGotGround = true;
+    }
+    else
+    {
+        double TerrainZ = BaseWorld.Z;
+        if (SampleCesiumGroundZ(BaseWorld, TerrainZ))
+        {
+            const double CenterZ = TerrainZ;
+            double LeftZ = CenterZ, RightZ = CenterZ;
+            if (SampleCesiumGroundZ(BaseWorld - Right * 180.0, LeftZ)) TerrainZ = FMath::Max(TerrainZ, FMath::Min(LeftZ, CenterZ + 55.0));
+            if (SampleCesiumGroundZ(BaseWorld + Right * 180.0, RightZ)) TerrainZ = FMath::Max(TerrainZ, FMath::Min(RightZ, CenterZ + 55.0));
+            SafeRoadZ = TerrainZ + 36.0;
+            bGotGround = true;
+        }
+    }
+
+    if (bGotGround)
+    {
         if (!bHasSmoothedGround || FMath::Abs(SmoothedGroundZCm - SafeRoadZ) > 1500.0)
         {
             SmoothedGroundZCm = SafeRoadZ;
@@ -392,13 +418,13 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         }
         else
         {
-            SmoothedGroundZCm = FMath::FInterpTo(SmoothedGroundZCm, SafeRoadZ, DeltaTime, 10.0);
+            SmoothedGroundZCm = FMath::FInterpTo(SmoothedGroundZCm, SafeRoadZ, DeltaTime, 14.0);
         }
         BaseWorld.Z = SmoothedGroundZCm;
     }
     else
     {
-        BaseWorld.Z += 22.0;
+        BaseWorld.Z = SafeRoadZ;
     }
 
     // Smooth dead-reckoning extrapolation between 60 Hz WebSocket pose packets eliminates 90-120 FPS micro-judder!

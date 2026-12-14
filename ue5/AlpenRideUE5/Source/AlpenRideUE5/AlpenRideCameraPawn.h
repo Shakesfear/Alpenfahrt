@@ -11,6 +11,7 @@ class USceneComponent;
 class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class ACesiumGeoreference;
+class AAlpenRideRoadBuilderActor;
 
 /**
  * Driven at 60-120 FPS by incoming WebSocket RiderPose telemetry from the laptop browser.
@@ -96,4 +97,5 @@ private:
     float CurrentTimeOfDayHours = 9.0f;
     FVector SmoothPos = FVector(65.0f, 0.0f, 150.0f);
     FRotator SmoothRot = FRotator(-2.0f, -90.0f, 0.0f);
+    TWeakObjectPtr<AAlpenRideRoadBuilderActor> CachedRoadBuilder;
 };

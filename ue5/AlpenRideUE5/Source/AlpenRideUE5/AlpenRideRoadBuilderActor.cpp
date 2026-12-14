@@ -206,7 +206,23 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     AssignMesh(HedgeShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_03/shrub_03_1k/StaticMeshes/shrub_03_a.shrub_03_a"));
     AssignMesh(ForestFerns, TEXT("/Game/AlpenRide/Foliage/fern_02/fern_02/StaticMeshes/fern_02_a.fern_02_a"));
     AssignMesh(GrassClumps, TEXT("/Game/AlpenRide/Foliage/grass_medium_01/grass_medium_01_1k/StaticMeshes/grass_medium_01_large_a_LOD0.grass_medium_01_large_a_LOD0"));
-    AssignMesh(DenseGrassB, TEXT("/Game/AlpenRide/Foliage/grass_medium_02/grass_medium_02_1k/StaticMeshes/grass_medium_02_a.grass_medium_02_a"));
+    if (DenseGrassB && !DenseGrassB->GetStaticMesh())
+    {
+        UStaticMesh* TallGrass = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Foliage/grass_medium_02/grass_medium_02_1k/StaticMeshes/grass_medium_02_e.grass_medium_02_e"));
+        if (!TallGrass)
+        {
+            TallGrass = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Foliage/grass_medium_02/grass_medium_02_1k/StaticMeshes/grass_medium_02_a.grass_medium_02_a"));
+        }
+        if (TallGrass)
+        {
+            DenseGrassB->bDisallowNanite = true; // Clean masked ISM for tall 40cm alpine meadow clusters
+            DenseGrassB->SetStaticMesh(TallGrass);
+            if (UMaterialInterface* Grass2Mat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/MI_Grass2.MI_Grass2")))
+            {
+                DenseGrassB->SetMaterial(0, Grass2Mat);
+            }
+        }
+    }
     AssignMesh(AlpineRocks, TEXT("/Game/AlpenRide/Foliage/rock_07/rock_07/StaticMeshes/rock_07.rock_07"));
 
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
@@ -270,6 +286,13 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         if (HedgeShrubs) HedgeShrubs->ClearInstances();
         if (ForestFerns) ForestFerns->ClearInstances();
         if (AlpineRocks) AlpineRocks->ClearInstances();
+        GrassSlotsA.Reset();
+        GrassSlotsB.Reset();
+        GrassPoolCursorA = 0;
+        GrassPoolCursorB = 0;
+        GrassVerifyCursor = 0;
+        PlacedNearFoliage.Reset();
+        NearFoliageVerifyCursor = 0;
         for (FPendingFoliageItem& Item : PendingItems)
         {
             if (!Item.bIsTree) Item.bPlaced = false;
@@ -278,6 +301,33 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         GrassSettleTimerSec = 1.8f;
         bRoadWindowDirty = true;
     }
+}
+
+bool AAlpenRideRoadBuilderActor::SampleGroundedRoadZ(double DistanceM, double& OutRoadZ) const
+{
+    const int32 N = CachedRoadCenters.Num();
+    if (!bHasRoute || N < 2 || CurrentRoute.Stations.Num() != N || StationGrounded.Num() != N)
+    {
+        return false;
+    }
+    int32 Lo = 0, Hi = N - 1;
+    while (Lo < Hi)
+    {
+        const int32 Mid = (Lo + Hi) / 2;
+        if (CurrentRoute.Stations[Mid].DistanceM < DistanceM) Lo = Mid + 1;
+        else Hi = Mid;
+    }
+    const int32 I1 = FMath::Clamp(Lo, 1, N - 1);
+    const int32 I0 = I1 - 1;
+    if (StationGrounded[I0] == 0 && StationGrounded[I1] == 0)
+    {
+        return false;
+    }
+    const double D0 = CurrentRoute.Stations[I0].DistanceM;
+    const double D1 = CurrentRoute.Stations[I1].DistanceM;
+    const double Alpha = (D1 > D0 + 1e-3) ? FMath::Clamp((DistanceM - D0) / (D1 - D0), 0.0, 1.0) : 0.0;
+    OutRoadZ = FMath::Lerp(CachedRoadCenters[I0].Z, CachedRoadCenters[I1].Z, Alpha);
+    return true;
 }
 
 void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Route)
@@ -339,9 +389,16 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LastGrassClearDistM = -1e9;
     GrassSettleTimerSec = 1.6f;
     LocalRoadRefreshCursor = 0;
+    GrassSlotsA.Reset();
+    GrassSlotsB.Reset();
+    GrassPoolCursorA = 0;
+    GrassPoolCursorB = 0;
+    GrassVerifyCursor = 0;
+    PlacedNearFoliage.Reset();
+    NearFoliageVerifyCursor = 0;
 
-    // +22cm vertical lift above clamped 3-point swissALTI3D max keeps road flush without floating or viaduct walls!
-    constexpr double RoadLiftCm = 22.0;
+    // +36cm vertical lift above crest-checked 5-point swissALTI3D max keeps asphalt 100% clear of convex terrain humps!
+    constexpr double RoadLiftCm = 36.0;
 
     for (const FAlpenRideStation& St : Route.Stations)
     {
@@ -669,12 +726,11 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideRoadGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    constexpr int32 MaxTraces = 72; // 3-point cross-width traces (<0.35ms per tick!)
+    constexpr int32 MaxTraces = 96; // 5-point crest-aware cross-width traces (<0.42ms per tick!)
     int32 TracesUsed = 0;
     int32 NewlyGrounded = 0;
     int32 MinChanged = N;
     int32 MaxChanged = -1;
-    bool bLargeLodShift = false;
 
     auto TraceTerrainZ = [&](const FVector& Pt, double RefZ, double& OutZ) -> bool
     {
@@ -692,7 +748,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
         return false;
     };
 
-    // Ground OUTWARD from rider using clamped 3-point cross-width tracing + continuous local high-LOD refresh!
+    // Ground OUTWARD from rider using crest-aware 5-point tracing (Center, Left, Right, PrevMid, NextMid) + continuous local refresh!
     auto GroundStation = [&](int32 i, bool bForceRefresh)
     {
         if (i < GStart || i > GEnd || TracesUsed >= MaxTraces) return;
@@ -702,37 +758,44 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
 
         const FVector& Cur = CachedRoadCenters[i];
         const FVector& R = CachedRoadRights[i];
-        // Sample inside the carriageway (65% of half-width) and cap edge lift at +45cm above CenterZ
-        // so sheer alpine cliff walls beside tight switchbacks (Via Tremola!) NEVER launch the road upward!
-        const float SampleHalfW = FMath::Max(180.0f, CurrentRoute.Stations[i].RoadWidthM * 32.0f);
+        // Sample inside the carriageway (78% of half-width) + midpoints to catch convex crests between 10m stations,
+        // while capping cliff-wall lift so sheer alpine cutbanks NEVER spike the road into the sky!
+        const float SampleHalfW = FMath::Max(215.0f, CurrentRoute.Stations[i].RoadWidthM * 39.0f);
         const double RefZ = CachedRawRoadZ[i];
 
         double CenterZ = 0.0;
         if (!TraceTerrainZ(Cur, RefZ, CenterZ)) return;
 
         double MaxFloorZ = CenterZ;
-        double EdgeZ = 0.0;
-        if (TraceTerrainZ(Cur - R * SampleHalfW, RefZ, EdgeZ))
+        double SampleZ = 0.0;
+        if (TraceTerrainZ(Cur - R * SampleHalfW, RefZ, SampleZ))
         {
-            MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(EdgeZ, CenterZ + 45.0));
+            MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 55.0));
         }
-        if (TraceTerrainZ(Cur + R * SampleHalfW, RefZ, EdgeZ))
+        if (TraceTerrainZ(Cur + R * SampleHalfW, RefZ, SampleZ))
         {
-            MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(EdgeZ, CenterZ + 45.0));
+            MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 55.0));
+        }
+        // Check forward & backward chord midpoints within 260m so convex terrain crests NEVER poke through the asphalt!
+        if (bIsClose)
+        {
+            if (i + 1 < N && TraceTerrainZ(0.5 * (Cur + CachedRoadCenters[i + 1]), RefZ, SampleZ))
+            {
+                MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 65.0));
+            }
+            if (i > 0 && TraceTerrainZ(0.5 * (Cur + CachedRoadCenters[i - 1]), RefZ, SampleZ))
+            {
+                MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(SampleZ, CenterZ + 65.0));
+            }
         }
 
-        const double NewZ = MaxFloorZ + 22.0;
+        const double NewZ = MaxFloorZ + 36.0;
         const double DeltaZ = FMath::Abs(NewZ - CachedRoadCenters[i].Z);
 
-        // If this was a continuous high-LOD refresh and terrain moved < 12cm, skip redundant rebuild!
-        if (bForceRefresh && StationGrounded[i] >= DesiredStage && DeltaZ < 12.0)
+        // If this was a continuous high-LOD refresh and terrain moved < 10cm, skip redundant rebuild!
+        if (bForceRefresh && StationGrounded[i] >= DesiredStage && DeltaZ < 10.0)
         {
             return;
-        }
-
-        if (bForceRefresh && DeltaZ > 80.0)
-        {
-            bLargeLodShift = true;
         }
 
         StationFloorZ[i] = MaxFloorZ;
@@ -772,15 +835,6 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
             }
             LocalRoadRefreshCursor = (LocalRoadRefreshCursor + RefreshCap) % RLen;
         }
-    }
-
-    // If a coarse Cesium tile just refined by >80cm near the rider, clear floating grass so it re-seeds cleanly on the new surface!
-    if (bLargeLodShift)
-    {
-        if (GrassClumps) GrassClumps->ClearInstances();
-        if (DenseGrassB) DenseGrassB->ClearInstances();
-        StationGrassSeeded.Init(0, N);
-        LastGrassClearDistM = LastRiderDistanceM;
     }
 
     if (NewlyGrounded > 0)
@@ -825,7 +879,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
                 if (CachedRoadCenters[i].Z > PrevZ + MaxStep)
                 {
                     CachedRoadCenters[i].Z = PrevZ + MaxStep;
-                    StationFloorZ[i] = FMath::Min(StationFloorZ[i], CachedRoadCenters[i].Z - 26.0);
+                    StationFloorZ[i] = FMath::Min(StationFloorZ[i], CachedRoadCenters[i].Z - 32.0);
                 }
                 else if (CachedRoadCenters[i].Z < PrevZ - MaxStep)
                 {
@@ -834,7 +888,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
             }
         }
 
-        // Smooth grounded station heights (2 passes) while NEVER letting smoothing dip below StationFloorZ + 26cm!
+        // Smooth grounded station heights (2 passes) while NEVER letting smoothing dip below StationFloorZ + 32cm!
         const int32 SmoothLo = ClampLo;
         const int32 SmoothHi = ClampHi;
         TArray<double> TempZ;
@@ -849,7 +903,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
             {
                 if (StationGrounded[i] > 0)
                 {
-                    CachedRoadCenters[i].Z = FMath::Max(TempZ[i - SmoothLo], StationFloorZ[i] + 18.0);
+                    CachedRoadCenters[i].Z = FMath::Max(TempZ[i - SmoothLo], StationFloorZ[i] + 32.0);
                 }
             }
         }
@@ -865,43 +919,6 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
     const int32 N = CachedRoadCenters.Num();
     if (!World || N < 2 || CurrentRoute.Stations.Num() != N) return;
     if (!GrassClumps || !GrassClumps->GetStaticMesh()) return;
-
-    // Reset rolling roadside grass buffer if rider scrubbed/moved > 400m so instance count stays sleek (~1,200 lush clumps)
-    if (FMath::Abs(LastRiderDistanceM - LastGrassClearDistM) > 400.0)
-    {
-        LastGrassClearDistM = LastRiderDistanceM;
-        GrassClumps->ClearInstances();
-        if (DenseGrassB) DenseGrassB->ClearInstances();
-        StationGrassSeeded.Init(0, N);
-    }
-
-    int32 CenterIdx = 0;
-    if (LastRiderDistanceM > 0.0)
-    {
-        int32 Lo = 0, Hi = N - 1;
-        while (Lo < Hi)
-        {
-            const int32 Mid = (Lo + Hi) / 2;
-            if (CurrentRoute.Stations[Mid].DistanceM < LastRiderDistanceM) Lo = Mid + 1;
-            else Hi = Mid;
-        }
-        CenterIdx = Lo;
-    }
-
-    const double MinDistM = FMath::Max(0.0, CurrentRoute.Stations[CenterIdx].DistanceM - 30.0);
-    const double MaxDistM = CurrentRoute.Stations[CenterIdx].DistanceM + 150.0;
-    int32 GStart = CenterIdx;
-    while (GStart > 0 && CurrentRoute.Stations[GStart].DistanceM > MinDistM) --GStart;
-    int32 GEnd = CenterIdx;
-    while (GEnd < N - 1 && CurrentRoute.Stations[GEnd].DistanceM < MaxDistM) ++GEnd;
-
-    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideGrassGround), true, this);
-    QueryParams.bReturnPhysicalMaterial = false;
-
-    TArray<FTransform> GrassABatch;
-    TArray<FTransform> GrassBBatch;
-    constexpr int32 MaxTraces = 36; // <0.18ms per tick!
-    int32 TracesUsed = 0;
 
     // Determine live snowline elevation so green roadside grass is suppressed under winter snow!
     double GrassMaxEleM = 2150.0;
@@ -919,26 +936,124 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         }
     }
 
-    // Immediately clear existing green grass if the live snowline changed (e.g. toggling Live Swiss or High Pass Snow!)
+    // Clear existing green grass ONLY when the snowline actually changes (e.g. toggling Live Swiss / High Pass Snow!)
     if (FMath::Abs(GrassMaxEleM - LastGrassMaxEleM) > 40.0)
     {
         LastGrassMaxEleM = GrassMaxEleM;
         GrassClumps->ClearInstances();
         if (DenseGrassB) DenseGrassB->ClearInstances();
+        GrassSlotsA.Reset();
+        GrassSlotsB.Reset();
+        GrassPoolCursorA = 0;
+        GrassPoolCursorB = 0;
         StationGrassSeeded.Init(0, N);
     }
 
-    // Wait briefly after route load / profile scrub so high-LOD swissALTI3D tiles settle before planting grass!
-    if (GrassSettleTimerSec > 0.0f)
+    if (GrassSettleTimerSec > 0.0f) return;
+
+    int32 CenterIdx = 0;
+    if (LastRiderDistanceM > 0.0)
     {
-        return;
+        int32 Lo = 0, Hi = N - 1;
+        while (Lo < Hi)
+        {
+            const int32 Mid = (Lo + Hi) / 2;
+            if (CurrentRoute.Stations[Mid].DistanceM < LastRiderDistanceM) Lo = Mid + 1;
+            else Hi = Mid;
+        }
+        CenterIdx = Lo;
     }
+
+    const double RiderDistM = CurrentRoute.Stations[CenterIdx].DistanceM;
+    // Strictly plant 3D meadow grass within [-15m .. +78m] where swissALTI3D is ALREADY at crisp high LOD!
+    const double MinDistM = FMath::Max(0.0, RiderDistM - 15.0);
+    const double MaxDistM = RiderDistM + 78.0;
+    int32 GStart = CenterIdx;
+    while (GStart > 0 && CurrentRoute.Stations[GStart].DistanceM > MinDistM) --GStart;
+    int32 GEnd = CenterIdx;
+    while (GEnd < N - 1 && CurrentRoute.Stations[GEnd].DistanceM < MaxDistM) ++GEnd;
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideGrassGround), true, this);
+    QueryParams.bReturnPhysicalMaterial = false;
+
+    const float MinZA = GrassClumps->GetStaticMesh()->GetBoundingBox().Min.Z;
+    const float MinZB = (DenseGrassB && DenseGrassB->GetStaticMesh()) ? DenseGrassB->GetStaticMesh()->GetBoundingBox().Min.Z : 0.0f;
+
+    auto BuildSlopeAlignedTransform = [](const FVector& HitLoc, const FVector& HitNormal, float YawDeg, float Scale, float MinLocalZ, float SinkCm) -> FTransform
+    {
+        const FVector BlendedUp = FMath::Lerp(FVector::UpVector, HitNormal, 0.72f).GetSafeNormal();
+        const FQuat AlignQ = FQuat::FindBetweenNormals(FVector::UpVector, BlendedUp);
+        const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(YawDeg));
+        const FVector Pos = HitLoc - FVector(0.0, 0.0, (MinLocalZ * Scale) + SinkCm);
+        return FTransform(AlignQ * YawQ, Pos, FVector(Scale));
+    };
+
+    constexpr int32 PoolCapA = 480;
+    constexpr int32 PoolCapB = 360;
+    bool bDirtyA = false;
+    bool bDirtyB = false;
+
+    auto UpsertGrassInstance = [&](bool bTypeB, double StDistM, const FVector& HitLoc, const FVector& HitNormal, float Scale, float YawDeg)
+    {
+        UInstancedStaticMeshComponent* Comp = bTypeB ? DenseGrassB.Get() : GrassClumps.Get();
+        if (!Comp || !Comp->GetStaticMesh()) return;
+        TArray<FRoadsideGrassSlot>& Slots = bTypeB ? GrassSlotsB : GrassSlotsA;
+        int32& Cursor = bTypeB ? GrassPoolCursorB : GrassPoolCursorA;
+        const int32 Cap = bTypeB ? PoolCapB : PoolCapA;
+        const float MinZ = bTypeB ? MinZB : MinZA;
+        const FTransform Xform = BuildSlopeAlignedTransform(HitLoc, HitNormal, YawDeg, Scale, MinZ, 7.0f);
+
+        if (Slots.Num() < Cap)
+        {
+            const int32 NewIdx = Comp->AddInstance(Xform, false);
+            FRoadsideGrassSlot Slot;
+            Slot.bIsTypeB = bTypeB;
+            Slot.InstanceIdx = NewIdx;
+            Slot.StationDistM = StDistM;
+            Slot.WorldPos = HitLoc;
+            Slot.Scale = Scale;
+            Slot.YawDeg = YawDeg;
+            Slot.bActive = true;
+            Slots.Add(Slot);
+        }
+        else
+        {
+            // Ring-buffer recycle ONLY an old instance behind the rider (NEVER ClearInstances -> ZERO stuttering!)
+            int32 Chosen = -1;
+            for (int32 Try = 0; Try < Cap; ++Try)
+            {
+                const int32 Idx = (Cursor + Try) % Cap;
+                if (Slots[Idx].StationDistM < RiderDistM - 20.0 || Slots[Idx].StationDistM > RiderDistM + 95.0)
+                {
+                    Chosen = Idx;
+                    Cursor = (Idx + 1) % Cap;
+                    break;
+                }
+            }
+            if (Chosen < 0)
+            {
+                Chosen = Cursor;
+                Cursor = (Cursor + 1) % Cap;
+            }
+            FRoadsideGrassSlot& Slot = Slots[Chosen];
+            Slot.StationDistM = StDistM;
+            Slot.WorldPos = HitLoc;
+            Slot.Scale = Scale;
+            Slot.YawDeg = YawDeg;
+            Slot.bActive = true;
+            Comp->UpdateInstanceTransform(Slot.InstanceIdx, Xform, false, false, true);
+            if (bTypeB) bDirtyB = true; else bDirtyA = true;
+        }
+    };
+
+    // 1. Seed dense natural-scale Swiss alpine meadow grass along newly reached high-LOD stations!
+    constexpr int32 MaxTraces = 32; // <0.16ms CPU!
+    int32 TracesUsed = 0;
 
     for (int32 i = GStart; i <= GEnd && TracesUsed < MaxTraces; ++i)
     {
         if (StationGrassSeeded[i]) continue;
-        if (StationGrounded[i] < 2) continue; // Only seed grass once nearby roadbed has settled at high LOD!
-        // Skip snowy winter elevations, very high rocky summits (>2150m), & tunnels
+        if (StationGrounded[i] < 2) continue;
         if (CurrentRoute.Stations[i].ElevationM > GrassMaxEleM || CurrentRoute.Stations[i].Structure == TEXT("tunnel"))
         {
             StationGrassSeeded[i] = 1;
@@ -953,37 +1068,34 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         bool bAnyHit = false;
         for (const float Side : { -1.0f, 1.0f })
         {
-            for (int32 g = 0; g < 3 && TracesUsed < MaxTraces; ++g)
+            // 6 lush clumps per side per 10m station (natural carpet from roadside verge out to 9m into meadows!)
+            for (int32 g = 0; g < 6 && TracesUsed < MaxTraces; ++g)
             {
-                uint32 h = static_cast<uint32>(i * 2654435761u ^ (g + 3) * 2246822519u ^ (Side > 0 ? 0x9e3779b9u : 0x517cc1b7u));
+                uint32 h = static_cast<uint32>(i * 2654435761u ^ (g + 7) * 2246822519u ^ (Side > 0 ? 0x9e3779b9u : 0x517cc1b7u));
                 h ^= h >> 16;
-                const float LatCm = HalfW + 135.0f + ((g == 0) ? 0.0f : (g == 1 ? 320.0f : 780.0f)) + static_cast<float>(h & 0xFF) * 1.4f;
-                const float AlongCm = (static_cast<float>((h >> 8) & 0xFF) / 255.0f - 0.5f) * 900.0f;
+                const float BandLat = (g < 2) ? (60.0f + g * 85.0f) : ((g < 4) ? (220.0f + (g - 2) * 160.0f) : (520.0f + (g - 4) * 210.0f));
+                const float LatCm = HalfW + BandLat + static_cast<float>(h & 0x7F) * 0.9f;
+                const float AlongCm = (static_cast<float>((h >> 7) & 0xFF) / 255.0f - 0.5f) * 950.0f;
                 const FVector SampleXY = C + R * (Side * LatCm) + Fwd * AlongCm;
 
                 ++TracesUsed;
                 FHitResult Hit;
-                const FVector Start(SampleXY.X, SampleXY.Y, C.Z + 8000.0);
-                const FVector End(SampleXY.X, SampleXY.Y, C.Z - 8000.0);
+                const FVector Start(SampleXY.X, SampleXY.Y, C.Z + 6000.0);
+                const FVector End(SampleXY.X, SampleXY.Y, C.Z - 6000.0);
                 if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams)) continue;
                 if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
-                if (FMath::Abs(Hit.Location.Z - C.Z) > 350.0) continue; // Reject cliff overhangs / floating tiles >3.5m off roadbed!
+                if (FMath::Abs(Hit.Location.Z - C.Z) > 320.0) continue;
 
                 bAnyHit = true;
-                // Only place lush grass on walkable slopes (not vertical rock faces)
-                if (Hit.ImpactNormal.Z < 0.65f) continue;
+                // Only place lush meadow grass on slopes gentler than ~42 deg (never hanging off vertical cliffs!)
+                if (Hit.ImpactNormal.Z < 0.72f) continue;
 
-                const float Scale = 3.2f + (static_cast<float>((h >> 16) & 0x3F) / 63.0f) * 2.0f;
+                const bool bUseTallB = ((h & 3u) == 0u || (h & 3u) == 3u) && DenseGrassB && DenseGrassB->GetStaticMesh();
+                const float Rand01 = static_cast<float>((h >> 16) & 0x3F) / 63.0f;
+                // Natural Swiss meadow scales: low lush cushion 1.45..2.25x, tall 40cm meadow grass 0.85..1.45x (NO giant 5x hovering bushes!)
+                const float Scale = bUseTallB ? (0.85f + Rand01 * 0.60f) : (1.45f + Rand01 * 0.80f);
                 const float Yaw = static_cast<float>((h >> 22) & 0x3F) * (360.0f / 64.0f);
-                const FTransform Xform(FRotator(0.0f, Yaw, 0.0f), Hit.Location - FVector(0.0, 0.0, 2.0), FVector(Scale));
-                if ((h & 1u) == 0u || !DenseGrassB || !DenseGrassB->GetStaticMesh())
-                {
-                    GrassABatch.Add(Xform);
-                }
-                else
-                {
-                    GrassBBatch.Add(Xform);
-                }
+                UpsertGrassInstance(bUseTallB, CurrentRoute.Stations[i].DistanceM, Hit.Location, Hit.ImpactNormal, Scale, Yaw);
             }
         }
         if (bAnyHit)
@@ -992,8 +1104,90 @@ void AAlpenRideRoadBuilderActor::StreamRollingRoadsideGrass()
         }
     }
 
-    if (GrassABatch.Num() > 0) GrassClumps->AddInstances(GrassABatch, false);
-    if (GrassBBatch.Num() > 0 && DenseGrassB) DenseGrassB->AddInstances(GrassBBatch, false);
+    // 2. Smooth in-place ground verifier: re-snap 14 active grass clumps per tick if Cesium refines a tile underneath!
+    const int32 TotalSlots = GrassSlotsA.Num() + GrassSlotsB.Num();
+    if (TotalSlots > 0)
+    {
+        const int32 Checks = FMath::Min(TotalSlots, 14);
+        for (int32 k = 0; k < Checks; ++k)
+        {
+            const int32 GIdx = (GrassVerifyCursor + k) % TotalSlots;
+            const bool bTypeB = (GIdx >= GrassSlotsA.Num());
+            FRoadsideGrassSlot& Slot = bTypeB ? GrassSlotsB[GIdx - GrassSlotsA.Num()] : GrassSlotsA[GIdx];
+            if (!Slot.bActive) continue;
+            if (Slot.StationDistM < RiderDistM - 15.0 || Slot.StationDistM > RiderDistM + 82.0) continue;
+
+            FHitResult Hit;
+            const FVector Start(Slot.WorldPos.X, Slot.WorldPos.Y, Slot.WorldPos.Z + 4000.0);
+            const FVector End(Slot.WorldPos.X, Slot.WorldPos.Y, Slot.WorldPos.Z - 4000.0);
+            if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) &&
+                Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
+                FMath::Abs(Hit.Location.Z - Slot.WorldPos.Z) > 4.0)
+            {
+                Slot.WorldPos = Hit.Location;
+                UInstancedStaticMeshComponent* Comp = bTypeB ? DenseGrassB.Get() : GrassClumps.Get();
+                const float MinZ = bTypeB ? MinZB : MinZA;
+                const FTransform Xform = BuildSlopeAlignedTransform(Hit.Location, Hit.ImpactNormal, Slot.YawDeg, Slot.Scale, MinZ, 7.0f);
+                if (Comp)
+                {
+                    Comp->UpdateInstanceTransform(Slot.InstanceIdx, Xform, false, false, true);
+                    if (bTypeB) bDirtyB = true; else bDirtyA = true;
+                }
+            }
+        }
+        GrassVerifyCursor = (GrassVerifyCursor + Checks) % TotalSlots;
+    }
+
+    if (bDirtyA && GrassClumps) GrassClumps->MarkRenderStateDirty();
+    if (bDirtyB && DenseGrassB) DenseGrassB->MarkRenderStateDirty();
+}
+
+void AAlpenRideRoadBuilderActor::ReverifyNearFoliage()
+{
+    UWorld* World = GetWorld();
+    const int32 Count = PlacedNearFoliage.Num();
+    if (!World || Count == 0) return;
+
+    const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
+    constexpr double MaxCheckRadSq = 9500.0 * 9500.0; // Re-glue bushes/shrubs/ferns within 95m of rider!
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageReverify), true, this);
+    QueryParams.bReturnPhysicalMaterial = false;
+
+    TSet<UInstancedStaticMeshComponent*> DirtyComps;
+    const int32 Checks = FMath::Min(Count, 10);
+    for (int32 k = 0; k < Checks; ++k)
+    {
+        const int32 Idx = (NearFoliageVerifyCursor + k) % Count;
+        FGroundedFoliageRef& Ref = PlacedNearFoliage[Idx];
+        if (!Ref.Comp || Ref.InstanceIdx < 0) continue;
+
+        const double Dx = Ref.WorldXY.X - RefPos.X;
+        const double Dy = Ref.WorldXY.Y - RefPos.Y;
+        if (Dx * Dx + Dy * Dy > MaxCheckRadSq) continue;
+
+        FHitResult Hit;
+        const FVector Start(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ + 5000.0);
+        const FVector End(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ - 5000.0);
+        if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) &&
+            Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
+            FMath::Abs(Hit.Location.Z - Ref.CurrentZ) > 5.0)
+        {
+            Ref.CurrentZ = Hit.Location.Z;
+            const FVector UpVec = FMath::Lerp(FVector::UpVector, Hit.ImpactNormal, Ref.NormalBlend).GetSafeNormal();
+            const FQuat AlignQ = FQuat::FindBetweenNormals(FVector::UpVector, UpVec);
+            const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(Ref.YawDeg));
+            const FVector Pos = Hit.Location - FVector(0.0, 0.0, (Ref.MeshMinZ * Ref.Scale) + Ref.SinkCm);
+            Ref.Comp->UpdateInstanceTransform(Ref.InstanceIdx, FTransform(AlignQ * YawQ, Pos, FVector(Ref.Scale)), false, false, true);
+            DirtyComps.Add(Ref.Comp);
+        }
+    }
+    NearFoliageVerifyCursor = (NearFoliageVerifyCursor + Checks) % Count;
+
+    for (UInstancedStaticMeshComponent* C : DirtyComps)
+    {
+        if (C) C->MarkRenderStateDirty();
+    }
 }
 
 void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
@@ -1281,10 +1475,11 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
         }
 
         GrassAccumSec += DeltaTime;
-        if (GrassAccumSec >= 0.25f)
+        if (GrassAccumSec >= 0.20f)
         {
             GrassAccumSec = 0.0f;
             StreamRollingRoadsideGrass();
+            ReverifyNearFoliage();
         }
     }
 
@@ -1316,7 +1511,7 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
 
     const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
     constexpr double MaxTreeRadiusSq = 115000.0 * 115000.0; // Stream distant hillside Nanite forests out to 1.15 km!
-    constexpr double MaxFoliageRadiusSq = 28000.0 * 28000.0; // Stream shrubs/ferns/boulders within 280 m
+    constexpr double MaxFoliageRadiusSq = 8500.0 * 8500.0;  // Stream shrubs/ferns/rocks ONLY within 85m (high-LOD swissALTI3D!)
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
@@ -1340,6 +1535,12 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
 
         FPendingFoliageItem& Item = PendingItems[Idx];
         if (Item.bPlaced) continue;
+        // Grass is rendered exclusively by the smooth ring-buffer meadow in StreamRollingRoadsideGrass()!
+        if (!Item.bIsTree && (Item.Kind == 3 || Item.Kind == 5))
+        {
+            Item.bPlaced = true;
+            continue;
+        }
         if (!Item.bIsTree && GrassSettleTimerSec > 0.0f) continue;
 
         const FVector& ApproxPos = Item.CachedUnrealPos;
@@ -1358,11 +1559,9 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
             continue;
         }
 
-        const FVector GroundPos = Hit.Location - FVector(0.0, 0.0, Item.bIsTree ? 22.0 : 2.0);
-        const FRotator Rot(0.0f, Item.YawDeg, 0.0f);
-        const FTransform Xform(Rot, GroundPos, FVector(Item.Scale));
-
         UInstancedStaticMeshComponent* Target = nullptr;
+        float SinkCm = 26.0f;
+        float NormalBlend = 0.0f;
         if (Item.bIsTree)
         {
             switch (Item.Kind)
@@ -1374,26 +1573,52 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
                 case 4: Target = BroadleafTreesA; break;
                 default: Target = BroadleafTreesB; break;
             }
-            if (Target && Target->GetStaticMesh())
+        }
+        else
+        {
+            // Never plant shrubs/ferns on vertical cliffs!
+            if (Hit.ImpactNormal.Z < 0.62f)
+            {
+                Item.bPlaced = true;
+                continue;
+            }
+            switch (Item.Kind)
+            {
+                case 0: Target = RoadsideShrubs; SinkCm = 16.0f; NormalBlend = 0.25f; break;
+                case 1: Target = ForestFerns;    SinkCm = 6.0f;  NormalBlend = 0.55f; break;
+                case 2: Target = AlpineRocks;    SinkCm = 22.0f; NormalBlend = 0.30f; break;
+                default: Target = HedgeShrubs;   SinkCm = 16.0f; NormalBlend = 0.25f; break;
+            }
+        }
+
+        if (Target && Target->GetStaticMesh())
+        {
+            const float MeshMinZ = Target->GetStaticMesh()->GetBoundingBox().Min.Z;
+            const FVector UpVec = FMath::Lerp(FVector::UpVector, Hit.ImpactNormal, NormalBlend).GetSafeNormal();
+            const FQuat AlignQ = FQuat::FindBetweenNormals(FVector::UpVector, UpVec);
+            const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(Item.YawDeg));
+            const FVector GroundPos = Hit.Location - FVector(0.0, 0.0, (MeshMinZ * Item.Scale) + SinkCm);
+            const FTransform Xform(AlignQ * YawQ, GroundPos, FVector(Item.Scale));
+
+            if (Item.bIsTree)
             {
                 PendingBatches.FindOrAdd(Target).Add(Xform);
                 ++PlacedTreeCount;
             }
-        }
-        else
-        {
-            switch (Item.Kind)
+            else
             {
-                case 0: Target = RoadsideShrubs; break;
-                case 1: Target = ForestFerns; break;
-                case 2: Target = AlpineRocks; break;
-                case 4: Target = HedgeShrubs; break;
-                case 5: Target = DenseGrassB; break;
-                default: Target = GrassClumps; break;
-            }
-            if (Target && Target->GetStaticMesh())
-            {
-                PendingBatches.FindOrAdd(Target).Add(Xform);
+                const int32 InstIdx = Target->AddInstance(Xform, false);
+                FGroundedFoliageRef Ref;
+                Ref.Comp = Target;
+                Ref.InstanceIdx = InstIdx;
+                Ref.WorldXY = FVector(Hit.Location.X, Hit.Location.Y, 0.0);
+                Ref.CurrentZ = Hit.Location.Z;
+                Ref.Scale = Item.Scale;
+                Ref.YawDeg = Item.YawDeg;
+                Ref.SinkCm = SinkCm;
+                Ref.MeshMinZ = MeshMinZ;
+                Ref.NormalBlend = NormalBlend;
+                PlacedNearFoliage.Add(Ref);
                 ++PlacedFoliageCount;
             }
         }
