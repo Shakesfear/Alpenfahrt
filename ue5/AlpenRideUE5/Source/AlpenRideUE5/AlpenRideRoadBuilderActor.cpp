@@ -265,6 +265,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     PlacedFoliageCount = 0;
     LastSideRoadVertCount = -1;
     LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
+    SideRoadSettlePasses = 0;
     PendingItems.Reset();
     PendingSideRoads.Reset();
 
@@ -300,8 +301,8 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     Centers.Reserve(N);
     Rights.Reserve(N);
 
-    // Slight +22cm vertical lift over swissALTI3D DEM prevents any SWISSIMAGE z-fighting while stone curbs seal the edges!
-    constexpr double RoadLiftCm = 22.0;
+    // +34cm vertical lift over swissALTI3D DEM prevents quantized-mesh chords from poking through hairpins while stone skirts seal both edges!
+    constexpr double RoadLiftCm = 34.0;
 
     for (const FAlpenRideStation& St : Route.Stations)
     {
@@ -644,7 +645,19 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
     }
 
     const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
-    constexpr double MaxRadiusSq = 38000.0 * 38000.0; // Ground surrounding roads within 380m of rider on swissALTI3D
+    const bool bMovedFar = FVector::DistSquared2D(RefPos, LastSideRoadBuildPos) > 5000.0 * 5000.0;
+    if (bMovedFar)
+    {
+        SideRoadSettlePasses = 0;
+        LastSideRoadBuildPos = RefPos;
+    }
+    else if (SideRoadSettlePasses >= 3)
+    {
+        return; // Already grounded for this area — 0 raycasts, 0.00ms game-thread overhead!
+    }
+    ++SideRoadSettlePasses;
+
+    constexpr double MaxRadiusSq = 36000.0 * 36000.0; // Ground surrounding roads within 360m of rider on swissALTI3D
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideSideRoadGround), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
@@ -748,13 +761,12 @@ void AAlpenRideRoadBuilderActor::BuildSideRoadsGeometry()
         }
     }
 
-    if (Verts.Num() == LastSideRoadVertCount && FVector::DistSquared2D(RefPos, LastSideRoadBuildPos) < 2500.0 * 2500.0)
+    if (Verts.Num() == LastSideRoadVertCount && !bMovedFar)
     {
         return; // Unchanged — skip redundant ProcMesh rebuild
     }
 
     LastSideRoadVertCount = Verts.Num();
-    LastSideRoadBuildPos = RefPos;
     SideRoadsMesh->ClearAllMeshSections();
 
     if (Verts.Num() > 0)

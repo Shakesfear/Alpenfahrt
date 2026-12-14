@@ -149,6 +149,7 @@ private:
     float SideRoadAccumSec = 0.0f;
     FVector LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     int32 LastSideRoadVertCount = -1;
+    int32 SideRoadSettlePasses = 0;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;
