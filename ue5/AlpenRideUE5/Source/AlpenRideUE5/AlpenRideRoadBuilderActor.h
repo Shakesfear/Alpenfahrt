@@ -51,11 +51,15 @@ struct FGroundedFoliageRef
     int32 InstanceIdx = -1;
     FVector WorldXY = FVector::ZeroVector;
     double CurrentZ = 0.0;
+    float CurrentNormalZ = 1.0f;
     float Scale = 1.0f;
     float YawDeg = 0.0f;
     float SinkCm = 12.0f;
     float MeshMinZ = 0.0f;
     float NormalBlend = 0.35f;
+    bool bIsTree = false;
+    bool bIsBroadleaf = false;
+    bool bNearVerified = false;
 };
 
 struct FRoadsideGrassSlot
@@ -191,10 +195,13 @@ private:
     void GroundRoadNearRider();
     void StreamRollingRoadsideGrass();
     void ReverifyNearFoliage();
+    void ReverifyNearTrees();
     void BuildSideRoadsGeometry();
     void BuildWaterGeometry();
     void StreamGroundedFoliageNearRider();
     void EnsureAssetsLoaded();
+    int32 FindStationIndexNearDist(double DistM) const;
+    bool IsTooCloseToAnyRoad(const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const;
     UMaterialInstanceDynamic* MakeTintedMaterial(const FLinearColor& Color);
 
     FAlpenRideRouteData CurrentRoute;
@@ -233,9 +240,12 @@ private:
     int32 GrassPoolCursors[4] = { 0, 0, 0, 0 };
     int32 GrassVerifyCursor = 0;
     int32 NearFoliageVerifyCursor = 0;
+    int32 TreeVerifyCursor = 0;
+    int32 TreeNearScanCursor = 0;
 
     TArray<FRoadsideGrassSlot> GrassSlots[4];
     TArray<FGroundedFoliageRef> PlacedNearFoliage;
+    TArray<FGroundedFoliageRef> PlacedTrees;
 
     TArray<FPendingFoliageItem> PendingItems;
     TArray<FPendingSideRoad> PendingSideRoads;
