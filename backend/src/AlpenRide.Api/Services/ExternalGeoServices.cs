@@ -21,17 +21,18 @@ public sealed class SwisstopoElevationService
 
     public async Task<(double[] Elevations, int CacheHits, int Fetched, int Fallback)> SampleElevationsAsync(
         IReadOnlyList<(double East, double North, double FallbackEle)> pts,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool bypassCache = false)
     {
         var keys = pts.Select(p => $"{(int)Math.Round(p.East / 2.0)}:{(int)Math.Round(p.North / 2.0)}").ToArray();
-        var cached = _db.GetElevations(keys);
+        var cached = bypassCache ? new Dictionary<string, double>() : _db.GetElevations(keys);
         var result = new double[pts.Count];
         var missingIdx = new List<int>();
         int cacheHits = 0;
 
         for (int i = 0; i < pts.Count; i++)
         {
-            if (cached.TryGetValue(keys[i], out double ele))
+            if (!bypassCache && cached.TryGetValue(keys[i], out double ele))
             {
                 result[i] = ele;
                 cacheHits++;
@@ -46,7 +47,7 @@ public sealed class SwisstopoElevationService
         int fetched = 0, fallback = 0;
         if (missingIdx.Count > 0)
         {
-            const int batchSize = 180;
+            const int batchSize = 120;
             var toStore = new List<(string, double)>(missingIdx.Count);
             for (int start = 0; start < missingIdx.Count; start += batchSize)
             {
@@ -56,11 +57,13 @@ public sealed class SwisstopoElevationService
 
                 try
                 {
+                    // distinct_points=true + nb_points=2 guarantees swisstopo returns exact 1-to-1 DTM2 bare-ground elevation at EVERY input vertex!
                     using var form = new FormUrlEncodedContent(new Dictionary<string, string>
                     {
                         ["geom"] = geomJson,
                         ["sr"] = "2056",
-                        ["nb_points"] = slice.Count.ToString(CultureInfo.InvariantCulture),
+                        ["nb_points"] = "2",
+                        ["distinct_points"] = "true",
                     });
                     using var res = await _http.PostAsync(SwisstopoEndpoints.ProfileRestApi, form, ct);
                     if (!res.IsSuccessStatusCode)

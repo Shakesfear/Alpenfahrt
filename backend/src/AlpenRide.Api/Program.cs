@@ -261,7 +261,8 @@ app.MapGet("/api/routes/{id}", async (
     bool needsRoadSnap = route.RoadSnapped != true;
     bool needsRoadClass = route.Stations.Any(s => string.IsNullOrEmpty(s.RoadClass));
     bool needsOsmClass = route.OsmRoadClassified != true;
-    if (route.IsSwiss && (needsRoadSnap || needsRoadClass || (needsOsmClass && hydratedRoutes.TryAdd(route.Id, 1))))
+    bool needsDtm2 = route.Dtm2Verified != true;
+    if (route.IsSwiss && (needsRoadSnap || needsRoadClass || needsDtm2 || (needsOsmClass && hydratedRoutes.TryAdd(route.Id, 1))))
     {
         if (needsRoadSnap)
         {
@@ -316,15 +317,16 @@ app.MapGet("/api/routes/{id}", async (
             SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoadsNew);
 
             var (eles, hits, fetched, _) = await eleService.SampleElevationsAsync(
-                route.Stations.Select(s => (s.East, s.North, s.ElevationM)).ToList(), ct);
+                route.Stations.Select(s => (s.East, s.North, s.ElevationM)).ToList(), ct, bypassCache: true);
             if (hits > 0 || fetched > 0)
             {
-                var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eles, 11);
+                var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eles, 5);
                 double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;
                 for (int i = 0; i < route.Stations.Count; i++)
                 {
                     double e = smooth[i];
                     route.Stations[i].ElevationM = e;
+                    if (route.Stations[i].Structure == "bridge") route.Stations[i].Structure = "normal";
                     if (e < minE) minE = e;
                     if (e > maxE) maxE = e;
                     if (i > 0) { var d = e - smooth[i - 1]; if (d > 0) asc += d; else desc += -d; }
@@ -337,6 +339,7 @@ app.MapGet("/api/routes/{id}", async (
                 route.TotalAscentM = asc;
                 route.TotalDescentM = desc;
                 route.OriginLV95.Elevation = route.Stations[0].ElevationM;
+                route.Dtm2Verified = true;
             }
 
             GpxAndRouteBuilder.SanitizeRouteElevations(route);
@@ -350,7 +353,41 @@ app.MapGet("/api/routes/{id}", async (
             // (eliminates 3-9m GPS/OSM offset that caused parallel double roads & corner house clipping!)
             var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
             int aligned = SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
-            if (aligned > 0)
+            bool routeChanged = aligned > 0;
+
+            // One-time exact distinct_points=true DTM2 bare-ground elevation verification so ZERO stations ever carry shifted/fake-bridge sky heights!
+            if (route.Dtm2Verified != true || aligned > 0)
+            {
+                var (eles, hits, fetched, fallbackCount) = await eleService.SampleElevationsAsync(
+                    route.Stations.Select(s => (s.East, s.North, s.ElevationM)).ToList(), ct, bypassCache: route.Dtm2Verified != true);
+                if (fetched > 0 && fallbackCount == 0)
+                {
+                    var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eles, 5);
+                    double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;
+                    for (int i = 0; i < route.Stations.Count; i++)
+                    {
+                        double e = smooth[i];
+                        route.Stations[i].ElevationM = e;
+                        if (route.Stations[i].Structure == "bridge") route.Stations[i].Structure = "normal";
+                        if (e < minE) minE = e;
+                        if (e > maxE) maxE = e;
+                        if (i > 0) { var d = e - smooth[i - 1]; if (d > 0) asc += d; else desc += -d; }
+                        int p = Math.Max(0, i - 1), nx = Math.Min(route.Stations.Count - 1, i + 1);
+                        double dd = route.Stations[nx].DistanceM - route.Stations[p].DistanceM;
+                        route.Stations[i].Grade = dd > 1e-4 ? Math.Clamp((smooth[nx] - smooth[p]) / dd, -0.28, 0.28) : 0;
+                    }
+                    route.MinElevationM = minE;
+                    route.MaxElevationM = maxE;
+                    route.TotalAscentM = asc;
+                    route.TotalDescentM = desc;
+                    route.OriginLV95.Elevation = route.Stations[0].ElevationM;
+                    GpxAndRouteBuilder.SanitizeRouteElevations(route);
+                    route.Dtm2Verified = true;
+                    routeChanged = true;
+                }
+            }
+
+            if (routeChanged)
             {
                 GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
                 database.SaveRoute(route, route.Id.StartsWith("swiss-", StringComparison.Ordinal));
@@ -580,6 +617,17 @@ app.MapPost("/api/routes/import", async (
         stationSpacingM: body.StationSpacingM ?? 10.0);
     if (roadSnapped) route.RoadSnapped = true;
 
+    int osmMatchedStations = 0;
+    if (body.SkipOsmEnrichment != true)
+    {
+        if (route.IsSwiss)
+        {
+            var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
+            SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
+        }
+        osmMatchedStations = await osmClassifier.ClassifyRouteAsync(route, ct);
+    }
+
     int cacheHits = 0, fetched = 0, fallback = 0;
     if (route.IsSwiss && body.SkipElevationFetch != true)
     {
@@ -589,7 +637,7 @@ app.MapPost("/api/routes/import", async (
         fetched = eleRes.Fetched;
         fallback = eleRes.Fallback;
 
-        var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eleRes.Elevations, 11);
+        var smooth = GpxAndRouteBuilder.SavitzkyGolaySmooth(eleRes.Elevations, 5);
         double minE = double.PositiveInfinity, maxE = double.NegativeInfinity, asc = 0, desc = 0;
         for (int i = 0; i < route.Stations.Count; i++)
         {
@@ -609,17 +657,7 @@ app.MapPost("/api/routes/import", async (
         route.OriginLV95.Elevation = route.Stations[0].ElevationM;
         GpxAndRouteBuilder.SanitizeRouteElevations(route);
         GpxAndRouteBuilder.DeduplicateSharedRoadStations(route.Stations);
-    }
-
-    int osmMatchedStations = 0;
-    if (body.SkipOsmEnrichment != true)
-    {
-        if (route.IsSwiss)
-        {
-            var mvtRoads = await vectorSvc.GetRoadPolylinesForRouteAsync(route, ct);
-            SwissRoadAligner.AlignRouteToMvtRoads(route, mvtRoads);
-        }
-        osmMatchedStations = await osmClassifier.ClassifyRouteAsync(route, ct);
+        if (fallback == 0) route.Dtm2Verified = true;
     }
 
     database.SaveRoute(route, isBundled: false);

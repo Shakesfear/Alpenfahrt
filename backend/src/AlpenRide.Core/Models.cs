@@ -83,6 +83,7 @@ public sealed class RoutePackage
     public RouteBoundsLV95 BoundsLV95 { get; set; } = new();
     public bool? RoadSnapped { get; set; }
     public bool? OsmRoadClassified { get; set; }
+    public bool? Dtm2Verified { get; set; }
     public List<RouteStation> Stations { get; set; } = new();
 }
 
