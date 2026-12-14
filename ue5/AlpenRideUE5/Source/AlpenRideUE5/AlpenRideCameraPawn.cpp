@@ -6,6 +6,8 @@
 #include "Components/SpotLightComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "UnrealEngine.h"
+#include "RHI.h"
 
 AAlpenRideCameraPawn::AAlpenRideCameraPawn()
 {
@@ -109,13 +111,13 @@ bool AAlpenRideCameraPawn::SampleCesiumGroundZ(const FVector& ApproxWorldPos, do
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideGroundSnap), true, this);
     QueryParams.bReturnPhysicalMaterial = false;
 
-    const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 1500.0);
-    const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 1500.0);
+    const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 3000.0);
+    const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 3000.0);
 
     FHitResult Hit;
     if (World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_Visibility, QueryParams))
     {
-        if (FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z) < 600.0)
+        if (FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z) < 2000.0)
         {
             OutGroundZCm = Hit.Location.Z;
             return true;
@@ -129,10 +131,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     Super::Tick(DeltaTime);
     if (!bHasPose) return;
 
-    if (DeltaTime > 0.06f)
+    if (DeltaTime > 0.08f && GFrameCounter > 120)
     {
-        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Frame hitch detected: %.1f ms (%.1f FPS)"),
-            DeltaTime * 1000.0f, 1.0f / FMath::Max(DeltaTime, 0.0001f));
+        const float GpuMs = FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Hitch %.1fms | GPU=%.1fms"),
+            DeltaTime * 1000.0f, GpuMs);
     }
 
     TimeSinceLastPoseSec = FMath::Min(TimeSinceLastPoseSec + DeltaTime, 0.12f);
@@ -214,13 +217,16 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         DesiredRot = FRotator(RoadRot.Pitch - 2.4f, RoadRot.Yaw, FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.25f));
     }
 
-    if (!bInitialized)
+    if (!bInitialized || FVector::DistSquared(SmoothPos, DesiredPos) > 5000.0 * 5000.0)
     {
         SmoothPos = DesiredPos;
         SmoothRot = DesiredRot;
-        bInitialized = true;
-        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Camera initialized: mode=%s pos=(%.0f,%.0f,%.0f) rot=(P=%.1f,Y=%.1f)"),
-            *TargetPose.CameraMode, SmoothPos.X, SmoothPos.Y, SmoothPos.Z, SmoothRot.Pitch, SmoothRot.Yaw);
+        if (!bInitialized)
+        {
+            bInitialized = true;
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Camera initialized: mode=%s pos=(%.0f,%.0f,%.0f) rot=(P=%.1f,Y=%.1f)"),
+                *TargetPose.CameraMode, SmoothPos.X, SmoothPos.Y, SmoothPos.Z, SmoothRot.Pitch, SmoothRot.Yaw);
+        }
     }
     else
     {

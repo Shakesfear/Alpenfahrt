@@ -27,6 +27,7 @@ public sealed class Ue5BridgeHub
     private readonly ConcurrentDictionary<string, WebSocket> _psStreamers = new();
 
     private readonly object _cacheLock = new();
+    private string? _activeControllerId;
     private string? _lastRouteJson;
     private string? _lastRouteId;
     private string? _lastWeatherJson;
@@ -53,6 +54,13 @@ public sealed class Ue5BridgeHub
         bool isUe5 = string.Equals(role, "ue5", StringComparison.OrdinalIgnoreCase);
         var ownMap = isUe5 ? _ue5Sockets : _laptopSockets;
         ownMap[id] = socket;
+        if (!isUe5)
+        {
+            lock (_cacheLock)
+            {
+                _activeControllerId = id;
+            }
+        }
 
         try
         {
@@ -79,8 +87,30 @@ public sealed class Ue5BridgeHub
             {
                 if (!isUe5)
                 {
-                    CacheOutboundState(msg);
-                    await BroadcastToMapAsync(_ue5Sockets, msg, ct);
+                    var msgType = TryGetStringProperty(msg, "type");
+                    bool shouldForward;
+                    lock (_cacheLock)
+                    {
+                        if (msgType == "claim_control")
+                        {
+                            _activeControllerId = id;
+                            shouldForward = false;
+                        }
+                        else
+                        {
+                            if (_activeControllerId == null || msgType == "route_loaded")
+                            {
+                                _activeControllerId = id;
+                            }
+                            shouldForward = string.Equals(_activeControllerId, id, StringComparison.Ordinal);
+                        }
+                    }
+
+                    if (shouldForward)
+                    {
+                        CacheOutboundState(msg);
+                        await BroadcastToMapAsync(_ue5Sockets, msg, ct);
+                    }
                 }
                 else
                 {
@@ -92,6 +122,16 @@ public sealed class Ue5BridgeHub
         finally
         {
             ownMap.TryRemove(id, out _);
+            if (!isUe5)
+            {
+                lock (_cacheLock)
+                {
+                    if (string.Equals(_activeControllerId, id, StringComparison.Ordinal))
+                    {
+                        _activeControllerId = _laptopSockets.Keys.FirstOrDefault();
+                    }
+                }
+            }
             await BroadcastStatusAsync(CancellationToken.None);
             await CloseSafeAsync(socket);
         }

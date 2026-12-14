@@ -137,13 +137,15 @@ void AAlpenRideGameMode::StartPlay()
     {
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
-        SwissTerrain->SetCreatePhysicsMeshes(true); // Enables exact terrain raycasting for trees, grass & camera!
-        SwissTerrain->SetMaximumScreenSpaceError(5.0); // Smooth zero-hitch Chaos physics cooking; M_SwissTerrainDetail provides 2K close-range rock/grass detail!
+        SwissTerrain->SetCreatePhysicsMeshes(true); // Ground trees, grass, side roads & camera onto swissALTI3D (zero-thrash with patched Cesium3DTileset)
+        SwissTerrain->SetMaximumScreenSpaceError(16.0); // Standard Cesium SSE keeps tile count ~60-150 (prevents 3,000-tile refinement thrash); M_SwissTerrainDetail provides 2K close-range rock/grass detail!
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
         SwissTerrain->EnableFrustumCulling = true;
         SwissTerrain->EnableFogCulling = true;
-        SwissTerrain->LoadingDescendantLimit = 8; // Small incremental Chaos physics-mesh batches prevent 400ms frame stalls!
+        SwissTerrain->EnforceCulledScreenSpaceError = true;
+        SwissTerrain->CulledScreenSpaceError = 64.0;
+        SwissTerrain->LoadingDescendantLimit = 20; // Prevent ancestor/descendant flip-flop oscillation
         SwissTerrain->MaximumCachedBytes = 2LL * 1024LL * 1024LL * 1024LL;
 
         if (UMaterialInterface* TerrainMat = LoadObject<UMaterialInterface>(
@@ -161,7 +163,8 @@ void AAlpenRideGameMode::StartPlay()
             SwissImage->TemplateUrl = TEXT("https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{reverseY}.jpeg");
             SwissImage->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
             SwissImage->MinimumLevel = 0;
-            SwissImage->MaximumLevel = 20;
+            SwissImage->MaximumLevel = 17; // Crisp aerial color without forcing 3,000+ zoom-20 terrain subdivisions (M_SwissTerrainDetail supplies close-range 2K detail)
+            SwissImage->SetMaximumScreenSpaceError(4.0);
             SwissImage->TileWidth = 256;
             SwissImage->TileHeight = 256;
             SwissImage->bAutoActivate = false;
@@ -182,6 +185,12 @@ void AAlpenRideGameMode::StartPlay()
         SwissBuildings->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json"));
         SwissBuildings->SetCreatePhysicsMeshes(false); // Keep terrain collision clean for road/tree snapping
         SwissBuildings->SetMaximumScreenSpaceError(10.0); // Crisp nearby chalets while keeping RTX 5090 at 90-120 FPS
+        SwissBuildings->PreloadAncestors = true;
+        SwissBuildings->PreloadSiblings = false;
+        SwissBuildings->EnableFrustumCulling = true;
+        SwissBuildings->EnableFogCulling = true;
+        SwissBuildings->LoadingDescendantLimit = 6;
+        SwissBuildings->MaximumSimultaneousTileLoads = 8;
         SwissBuildings->MaximumCachedBytes = 1LL * 1024LL * 1024LL * 1024LL;
         if (UMaterialInterface* SwissBldgMat = LoadObject<UMaterialInterface>(
             nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissBuildings3D.M_SwissBuildings3D")))

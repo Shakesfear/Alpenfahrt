@@ -102,6 +102,12 @@ export class Ue5BridgeClient {
 
   private readonly onStats: (s: Ue5StreamStats) => void;
   private readonly onMediaStream: (stream: MediaStream | null) => void;
+  private readonly handleVisibilityChange = (): void => {
+    if (!this.active || typeof document === 'undefined' || document.hidden) return;
+    this.sendSimRaw(JSON.stringify({ type: 'claim_control' }));
+    if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
+    if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
+  };
 
   constructor(
     onStats: (s: Ue5StreamStats) => void,
@@ -114,12 +120,18 @@ export class Ue5BridgeClient {
   public start(): void {
     if (this.active) return;
     this.active = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
     this.connectSimSocket();
     this.connectPixelStreamingSocket();
   }
 
   public stop(): void {
     this.active = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -172,6 +184,7 @@ export class Ue5BridgeClient {
 
   public sendRiderPose(pose: Ue5RiderPoseMessage, nowMs: number): void {
     if (!this.active || !this.simWs || this.simWs.readyState !== WebSocket.OPEN) return;
+    if (typeof document !== 'undefined' && document.hidden) return; // Background tabs must never fight over the UE5 camera
     if (nowMs - this.lastPoseSentMs < 15) return; // Cap cleanly at ~60 Hz
     this.lastPoseSentMs = nowMs;
     this.sendSimRaw(JSON.stringify(pose));
