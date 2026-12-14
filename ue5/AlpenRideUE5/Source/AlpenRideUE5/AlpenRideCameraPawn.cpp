@@ -154,13 +154,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
             OriginLat, OriginLon, OriginElevationM);
     }
 
-    // Match the +28cm swissALTI3D-grounded PBR Swiss road height cleanly (bridges stay elevated)!
+    // Match the +28cm swissALTI3D-grounded PBR Swiss road height cleanly!
     double TerrainZ = BaseWorld.Z;
     if (SampleCesiumGroundZ(BaseWorld, TerrainZ))
     {
-        const double SafeRoadZ = (TargetPose.Structure == TEXT("bridge"))
-            ? FMath::Max(BaseWorld.Z + 28.0, TerrainZ + 28.0)
-            : (TerrainZ + 28.0);
+        const double SafeRoadZ = TerrainZ + 28.0;
         if (!bHasSmoothedGround || FMath::Abs(SmoothedGroundZCm - SafeRoadZ) > 1500.0)
         {
             SmoothedGroundZCm = SafeRoadZ;

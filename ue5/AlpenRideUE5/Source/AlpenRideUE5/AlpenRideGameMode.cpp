@@ -72,8 +72,8 @@ void AAlpenRideGameMode::StartPlay()
         SLC->SourceType = ESkyLightSourceType::SLS_CapturedScene;
         SLC->bRealTimeCapture = true;
         SLC->bLowerHemisphereIsBlack = false;
-        SLC->LowerHemisphereColor = FLinearColor(0.16f, 0.21f, 0.16f, 1.0f);
-        SLC->SetIntensity(1.50f);
+        SLC->LowerHemisphereColor = FLinearColor(0.26f, 0.30f, 0.25f, 1.0f);
+        SLC->SetIntensity(1.85f);
         SLC->RecaptureSky();
     }
 

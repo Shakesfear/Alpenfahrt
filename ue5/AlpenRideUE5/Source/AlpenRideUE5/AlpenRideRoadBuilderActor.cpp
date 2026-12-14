@@ -644,11 +644,6 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     for (int32 i = GStart; i <= GEnd && TracesUsed < MaxTraces; ++i)
     {
         if (StationGrounded[i]) continue;
-        if (CurrentRoute.Stations[i].Structure == TEXT("bridge"))
-        {
-            StationGrounded[i] = 1;
-            continue;
-        }
 
         ++TracesUsed;
         const FVector& Cur = CachedRoadCenters[i];
@@ -657,7 +652,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
         const FVector End(Cur.X, Cur.Y, Cur.Z - 18000.0);
         if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams))
         {
-            if (FMath::Abs(Hit.Location.Z - Cur.Z) < 3500.0) // Correct up to +-35m GPX barometric drift!
+            if (FMath::Abs(Hit.Location.Z - Cur.Z) < 3500.0) // Correct up to +-35m GPX barometric drift & false bridge jumps!
             {
                 CachedRoadCenters[i].Z = Hit.Location.Z + 28.0;
                 StationGrounded[i] = 1;
@@ -1009,7 +1004,7 @@ void AAlpenRideRoadBuilderActor::StreamGroundedFoliageNearRider()
 
     // Strictly bound BOTH raycast count AND scan count per tick (<0.15ms total CPU, ZERO frame stutters!)
     constexpr int32 MaxTracesPerTick = 8;
-    constexpr int32 MaxScanPerTick = 450;
+    constexpr int32 MaxScanPerTick = 1200;
     int32 TracesUsed = 0;
     int32 PlacedThisBatch = 0;
 
