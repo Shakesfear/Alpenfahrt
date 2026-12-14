@@ -340,8 +340,8 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     GrassSettleTimerSec = 1.6f;
     LocalRoadRefreshCursor = 0;
 
-    // +32cm vertical lift above clamped 3-point swissALTI3D max keeps road flush without floating or terrain poke-through!
-    constexpr double RoadLiftCm = 32.0;
+    // +22cm vertical lift above clamped 3-point swissALTI3D max keeps road flush without floating or viaduct walls!
+    constexpr double RoadLiftCm = 22.0;
 
     for (const FAlpenRideStation& St : Route.Stations)
     {
@@ -498,7 +498,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
     BuildSurfaceSection(1, TEXT("cobblestone"), CobblestoneMaterial);
     BuildSurfaceSection(2, TEXT("gravel"), GravelMaterial);
 
-    // 1b. Compact Battered Stone Shoulder Skirts sealing road edges cleanly into swissALTI3D without tall viaduct walls!
+    // 1b. Gentle Grassy Earthen Road Shoulder Verge blending road edges smoothly into swissALTI3D meadows (no stark black viaduct walls!)
     {
         TArray<FVector> StoneVerts;
         TArray<int32> StoneTris;
@@ -524,9 +524,9 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
             {
                 const int32 SB = StoneVerts.Num();
                 StoneVerts.Add(C0 + R0 * (Side * HalfW0));
-                StoneVerts.Add(C0 + R0 * (Side * (HalfW0 + 155.0f)) - FVector(0, 0, 190.0f));
+                StoneVerts.Add(C0 + R0 * (Side * (HalfW0 + 260.0f)) - FVector(0, 0, 175.0f));
                 StoneVerts.Add(C1 + R1 * (Side * HalfW1));
-                StoneVerts.Add(C1 + R1 * (Side * (HalfW1 + 155.0f)) - FVector(0, 0, 190.0f));
+                StoneVerts.Add(C1 + R1 * (Side * (HalfW1 + 260.0f)) - FVector(0, 0, 175.0f));
 
                 StoneUVs.Add(FVector2D(0.0f, V0));
                 StoneUVs.Add(FVector2D(1.0f, V0));
@@ -540,7 +540,8 @@ void AAlpenRideRoadBuilderActor::BuildRoadWindowGeometry()
             ComputeSmoothNormals(StoneVerts, StoneTris, StoneNormals);
             RoadMesh->CreateMeshSection_LinearColor(
                 3, StoneVerts, StoneTris, StoneNormals, StoneUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
-            if (RetainingWallMaterial) RoadMesh->SetMaterial(3, RetainingWallMaterial);
+            UMaterialInterface* VergeMat = GrassVergeMaterial ? GrassVergeMaterial.Get() : RetainingWallMaterial.Get();
+            if (VergeMat) RoadMesh->SetMaterial(3, VergeMat);
         }
     }
 
@@ -720,7 +721,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
             MaxFloorZ = FMath::Max(MaxFloorZ, FMath::Min(EdgeZ, CenterZ + 45.0));
         }
 
-        const double NewZ = MaxFloorZ + 32.0;
+        const double NewZ = MaxFloorZ + 22.0;
         const double DeltaZ = FMath::Abs(NewZ - CachedRoadCenters[i].Z);
 
         // If this was a continuous high-LOD refresh and terrain moved < 12cm, skip redundant rebuild!
@@ -848,7 +849,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
             {
                 if (StationGrounded[i] > 0)
                 {
-                    CachedRoadCenters[i].Z = FMath::Max(TempZ[i - SmoothLo], StationFloorZ[i] + 26.0);
+                    CachedRoadCenters[i].Z = FMath::Max(TempZ[i - SmoothLo], StationFloorZ[i] + 18.0);
                 }
             }
         }

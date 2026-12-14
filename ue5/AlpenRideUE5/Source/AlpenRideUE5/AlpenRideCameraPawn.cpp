@@ -153,58 +153,87 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
             FVector(7.0f, Side * 21.5f, -7.5f), FRotator(10.0f, 0.0f, 0.0f), FVector(0.024f, 0.024f, 0.13f), MatTape);
     }
 
-    // === 2. 3RD-PERSON CARBON ROAD BIKE + ANIMATED SWISS-JERSEY CYCLIST ===
-    // Wheels (rim + tire + 4 spoke bars per wheel so spinning is unmistakably visible!)
+    // === 2. 3RD-PERSON PRO CARBON ROAD BIKE + SCULPTED SWISS CYCLIST AVATAR ===
+    // Sleek aero road wheels (thin tire + deep carbon rim + silver hub + 6 radial spokes — NO chunky solid disc!)
     auto BuildWheel = [&](USceneComponent* Pivot, const TCHAR* Prefix)
     {
-        AddPart(Pivot, *FString::Printf(TEXT("%s_Tire"), Prefix), Cyl, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.68f, 0.68f, 0.032f), MatTire);
-        AddPart(Pivot, *FString::Printf(TEXT("%s_Rim"), Prefix), Cyl, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.58f, 0.58f, 0.036f), MatCarbon);
-        AddPart(Pivot, *FString::Printf(TEXT("%s_Hub"), Prefix), Cyl, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.10f, 0.10f, 0.08f), MatSilver);
-        AddPart(Pivot, *FString::Printf(TEXT("%s_SpokeA"), Prefix), Cube, FVector::ZeroVector, FRotator(0.0f, 0.0f, 0.0f), FVector(0.56f, 0.042f, 0.015f), MatSilver);
-        AddPart(Pivot, *FString::Printf(TEXT("%s_SpokeB"), Prefix), Cube, FVector::ZeroVector, FRotator(90.0f, 0.0f, 0.0f), FVector(0.56f, 0.042f, 0.015f), MatSilver);
+        AddPart(Pivot, *FString::Printf(TEXT("%s_Tire"), Prefix), Cyl, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.68f, 0.68f, 0.024f), MatTire);
+        AddPart(Pivot, *FString::Printf(TEXT("%s_Rim"), Prefix), Cyl, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.60f, 0.60f, 0.026f), MatCarbon);
+        AddPart(Pivot, *FString::Printf(TEXT("%s_Hub"), Prefix), Cyl, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.09f, 0.09f, 0.075f), MatSilver);
+        for (int32 s = 0; s < 3; ++s)
+        {
+            const float Ang = s * 60.0f;
+            AddPart(Pivot, *FString::Printf(TEXT("%s_Spoke_%d"), Prefix, s), Cyl,
+                FVector::ZeroVector, FRotator(Ang, 0.0f, 0.0f), FVector(0.010f, 0.010f, 0.58f), MatSilver);
+        }
     };
     BuildWheel(RearWheelPivot, TEXT("Bk_Rear"));
     BuildWheel(FrontWheelPivot, TEXT("Bk_Front"));
 
-    // Carbon aero frame tubes
-    AddPart(CyclistRoot, TEXT("Bk_DownTube"), Cube, FVector(18.0f, 0.0f, 58.0f), FRotator(42.0f, 0.0f, 0.0f), FVector(0.68f, 0.042f, 0.052f), MatSwissRed);
-    AddPart(CyclistRoot, TEXT("Bk_TopTube"), Cube, FVector(12.0f, 0.0f, 84.0f), FRotator(6.0f, 0.0f, 0.0f), FVector(0.58f, 0.038f, 0.040f), MatSwissRed);
-    AddPart(CyclistRoot, TEXT("Bk_SeatTube"), Cube, FVector(-14.0f, 0.0f, 62.0f), FRotator(-16.0f, 0.0f, 0.0f), FVector(0.042f, 0.038f, 0.68f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_ChainStayL"), Cube, FVector(-29.0f, -5.0f, 32.0f), FRotator(-4.0f, 0.0f, 0.0f), FVector(0.46f, 0.022f, 0.028f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_ChainStayR"), Cube, FVector(-29.0f, 5.0f, 32.0f), FRotator(-4.0f, 0.0f, 0.0f), FVector(0.46f, 0.022f, 0.028f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_SeatStayL"), Cube, FVector(-34.0f, -5.0f, 58.0f), FRotator(52.0f, 0.0f, 0.0f), FVector(0.56f, 0.018f, 0.022f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_SeatStayR"), Cube, FVector(-34.0f, 5.0f, 58.0f), FRotator(52.0f, 0.0f, 0.0f), FVector(0.56f, 0.018f, 0.022f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_ForkL"), Cube, FVector(46.0f, -5.0f, 58.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.034f, 0.020f, 0.52f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_ForkR"), Cube, FVector(46.0f, 5.0f, 58.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.034f, 0.020f, 0.52f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_Saddle"), Cube, FVector(-22.0f, 0.0f, 97.0f), FRotator::ZeroRotator, FVector(0.27f, 0.14f, 0.04f), MatCarbon);
-    AddPart(CyclistRoot, TEXT("Bk_Handlebar"), Cyl, FVector(44.0f, 0.0f, 92.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.030f, 0.030f, 0.44f), MatTape);
+    // Sleek cylindrical carbon aero road frame tubes (zero blocky cubes!)
+    AddPart(CyclistRoot, TEXT("Bk_DownTube"), Cyl, FVector(18.0f, 0.0f, 58.0f), FRotator(-48.0f, 0.0f, 0.0f), FVector(0.044f, 0.036f, 0.68f), MatSwissRed);
+    AddPart(CyclistRoot, TEXT("Bk_TopTube"), Cyl, FVector(12.0f, 0.0f, 84.0f), FRotator(84.0f, 0.0f, 0.0f), FVector(0.036f, 0.034f, 0.58f), MatSwissRed);
+    AddPart(CyclistRoot, TEXT("Bk_SeatTube"), Cyl, FVector(-14.0f, 0.0f, 62.0f), FRotator(-16.0f, 0.0f, 0.0f), FVector(0.036f, 0.034f, 0.68f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_HeadTube"), Cyl, FVector(41.0f, 0.0f, 82.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.042f, 0.042f, 0.16f), MatSwissRed);
+    AddPart(CyclistRoot, TEXT("Bk_ChainStayL"), Cyl, FVector(-29.0f, -4.5f, 33.0f), FRotator(86.0f, 0.0f, 0.0f), FVector(0.020f, 0.020f, 0.46f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_ChainStayR"), Cyl, FVector(-29.0f, 4.5f, 33.0f), FRotator(86.0f, 0.0f, 0.0f), FVector(0.020f, 0.020f, 0.46f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_SeatStayL"), Cyl, FVector(-34.0f, -4.5f, 58.0f), FRotator(-38.0f, 0.0f, 0.0f), FVector(0.016f, 0.016f, 0.56f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_SeatStayR"), Cyl, FVector(-34.0f, 4.5f, 58.0f), FRotator(-38.0f, 0.0f, 0.0f), FVector(0.016f, 0.016f, 0.56f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_ForkL"), Cyl, FVector(46.0f, -4.5f, 58.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.026f, 0.018f, 0.52f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_ForkR"), Cyl, FVector(46.0f, 4.5f, 58.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.026f, 0.018f, 0.52f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_Chainring"), Cyl, FVector(-4.0f, 4.0f, 35.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.20f, 0.20f, 0.012f), MatSilver);
+    AddPart(CyclistRoot, TEXT("Bk_Saddle"), Sphere, FVector(-22.0f, 0.0f, 97.0f), FRotator(0.0f, 0.0f, 0.0f), FVector(0.26f, 0.13f, 0.045f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_Stem"), Cyl, FVector(43.0f, 0.0f, 91.0f), FRotator(82.0f, 0.0f, 0.0f), FVector(0.026f, 0.026f, 0.12f), MatCarbon);
+    AddPart(CyclistRoot, TEXT("Bk_Handlebar"), Cyl, FVector(47.0f, 0.0f, 92.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.026f, 0.026f, 0.42f), MatTape);
+    AddPart(CyclistRoot, TEXT("Bk_DropL"), Cyl, FVector(52.0f, -20.0f, 88.0f), FRotator(35.0f, 0.0f, 0.0f), FVector(0.024f, 0.024f, 0.15f), MatTape);
+    AddPart(CyclistRoot, TEXT("Bk_DropR"), Cyl, FVector(52.0f, 20.0f, 88.0f), FRotator(35.0f, 0.0f, 0.0f), FVector(0.024f, 0.024f, 0.15f), MatTape);
 
-    // Cyclist pelvis/bib shorts
-    AddPart(CyclistRoot, TEXT("Rd_Pelvis"), Sphere, FVector(-20.0f, 0.0f, 102.0f), FRotator::ZeroRotator, FVector(0.24f, 0.30f, 0.20f), MatBib);
+    // Sculpted anatomical cyclist pelvis & hips (matte black cycling bib-shorts)
+    AddPart(CyclistRoot, TEXT("Rd_Pelvis"), Sphere, FVector(-19.0f, 0.0f, 102.0f), FRotator(-15.0f, 0.0f, 0.0f), FVector(0.23f, 0.26f, 0.19f), MatBib);
+    AddPart(CyclistRoot, TEXT("Rd_HipL"), Sphere, FVector(-18.0f, -10.5f, 97.0f), FRotator::ZeroRotator, FVector(0.14f, 0.13f, 0.14f), MatBib);
+    AddPart(CyclistRoot, TEXT("Rd_HipR"), Sphere, FVector(-18.0f, 10.5f, 97.0f), FRotator::ZeroRotator, FVector(0.14f, 0.13f, 0.14f), MatBib);
 
-    // Cyclist torso (Swiss red jersey + white Swiss cross on back + shoulders + arms + aero helmet)
-    AddPart(RiderTorsoPivot, TEXT("Rd_Torso"), Cube, FVector(22.0f, 0.0f, 22.0f), FRotator(-42.0f, 0.0f, 0.0f), FVector(0.24f, 0.34f, 0.52f), MatSwissRed);
-    AddPart(RiderTorsoPivot, TEXT("Rd_CrossV"), Cube, FVector(9.0f, 0.0f, 30.0f), FRotator(-42.0f, 0.0f, 0.0f), FVector(0.02f, 0.045f, 0.16f), MatWhite);
-    AddPart(RiderTorsoPivot, TEXT("Rd_CrossH"), Cube, FVector(9.0f, 0.0f, 30.0f), FRotator(-42.0f, 0.0f, 0.0f), FVector(0.02f, 0.16f, 0.045f), MatWhite);
-    AddPart(RiderTorsoPivot, TEXT("Rd_Head"), Sphere, FVector(44.0f, 0.0f, 44.0f), FRotator::ZeroRotator, FVector(0.21f, 0.18f, 0.21f), MatSkin);
-    AddPart(RiderTorsoPivot, TEXT("Rd_Helmet"), Sphere, FVector(43.0f, 0.0f, 49.0f), FRotator(-15.0f, 0.0f, 0.0f), FVector(0.29f, 0.21f, 0.17f), MatWhite);
+    // Sculpted organic forward-leaning aero torso (overlapping rounded ellipsoids — ZERO boxy cubes!)
+    AddPart(RiderTorsoPivot, TEXT("Rd_Waist"), Sphere, FVector(10.0f, 0.0f, 11.0f), FRotator(-42.0f, 0.0f, 0.0f), FVector(0.22f, 0.25f, 0.30f), MatSwissRed);
+    AddPart(RiderTorsoPivot, TEXT("Rd_Chest"), Sphere, FVector(25.0f, 0.0f, 24.0f), FRotator(-50.0f, 0.0f, 0.0f), FVector(0.25f, 0.31f, 0.36f), MatSwissRed);
+    AddPart(RiderTorsoPivot, TEXT("Rd_Collar"), Cyl, FVector(37.0f, 0.0f, 34.0f), FRotator(-48.0f, 0.0f, 0.0f), FVector(0.12f, 0.13f, 0.08f), MatBib);
+    // Crisp Swiss cross nestled flush on the arched upper back
+    AddPart(RiderTorsoPivot, TEXT("Rd_CrossV"), Cube, FVector(15.5f, 0.0f, 33.0f), FRotator(-46.0f, 0.0f, 0.0f), FVector(0.015f, 0.036f, 0.125f), MatWhite);
+    AddPart(RiderTorsoPivot, TEXT("Rd_CrossH"), Cube, FVector(15.5f, 0.0f, 33.0f), FRotator(-46.0f, 0.0f, 0.0f), FVector(0.015f, 0.125f, 0.036f), MatWhite);
+    // Neck, Head, Aero Road Helmet (white shell + Swiss red aero stripe + dark sunglasses visor)
+    AddPart(RiderTorsoPivot, TEXT("Rd_Neck"), Cyl, FVector(41.0f, 0.0f, 38.0f), FRotator(-32.0f, 0.0f, 0.0f), FVector(0.085f, 0.085f, 0.12f), MatSkin);
+    AddPart(RiderTorsoPivot, TEXT("Rd_Head"), Sphere, FVector(47.0f, 0.0f, 44.0f), FRotator::ZeroRotator, FVector(0.19f, 0.165f, 0.20f), MatSkin);
+    AddPart(RiderTorsoPivot, TEXT("Rd_Helmet"), Sphere, FVector(45.5f, 0.0f, 49.0f), FRotator(-14.0f, 0.0f, 0.0f), FVector(0.28f, 0.195f, 0.155f), MatWhite);
+    AddPart(RiderTorsoPivot, TEXT("Rd_HelmetStripe"), Sphere, FVector(45.5f, 0.0f, 50.2f), FRotator(-14.0f, 0.0f, 0.0f), FVector(0.27f, 0.055f, 0.150f), MatSwissRed);
+    AddPart(RiderTorsoPivot, TEXT("Rd_Glasses"), Sphere, FVector(54.5f, 0.0f, 44.5f), FRotator::ZeroRotator, FVector(0.06f, 0.155f, 0.055f), MatCarbon);
+    // Rounded shoulders, bent upper arms, elbows, forearms & gloved hands gripping the hoods
     for (const float Side : { -1.0f, 1.0f })
     {
         const FString S = (Side < 0.0f) ? TEXT("L") : TEXT("R");
-        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_Arm_%s"), *S), Cyl,
-            FVector(46.0f, Side * 19.0f, 12.0f), FRotator(38.0f, 0.0f, 0.0f), FVector(0.085f, 0.085f, 0.50f), MatSkin);
-        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_Sleeve_%s"), *S), Cyl,
-            FVector(38.0f, Side * 19.0f, 26.0f), FRotator(38.0f, 0.0f, 0.0f), FVector(0.10f, 0.10f, 0.20f), MatSwissRed);
+        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_Shoulder_%s"), *S), Sphere,
+            FVector(33.0f, Side * 16.5f, 29.0f), FRotator::ZeroRotator, FVector(0.125f, 0.115f, 0.125f), MatSwissRed);
+        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_UpperArm_%s"), *S), Cyl,
+            FVector(42.0f, Side * 18.5f, 18.0f), FRotator(34.0f, 0.0f, 0.0f), FVector(0.088f, 0.088f, 0.26f), MatSwissRed);
+        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_Elbow_%s"), *S), Sphere,
+            FVector(50.0f, Side * 19.5f, 7.0f), FRotator::ZeroRotator, FVector(0.082f, 0.082f, 0.082f), MatSkin);
+        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_Forearm_%s"), *S), Cyl,
+            FVector(59.0f, Side * 20.0f, -1.0f), FRotator(52.0f, 0.0f, 0.0f), FVector(0.072f, 0.072f, 0.25f), MatSkin);
+        AddPart(RiderTorsoPivot, *FString::Printf(TEXT("Rd_Glove_%s"), *S), Sphere,
+            FVector(67.0f, Side * 20.0f, -8.0f), FRotator::ZeroRotator, FVector(0.085f, 0.065f, 0.075f), MatBib);
     }
 
-    // Articulated pedaling legs (thighs + shins + white road cycling shoes)
-    AddPart(LeftThighPivot, TEXT("Rd_ThighL"), Cyl, FVector(0.0f, 0.0f, -21.0f), FRotator::ZeroRotator, FVector(0.135f, 0.135f, 0.42f), MatBib);
-    AddPart(LeftShinPivot, TEXT("Rd_ShinL"), Cyl, FVector(0.0f, 0.0f, -20.0f), FRotator::ZeroRotator, FVector(0.095f, 0.095f, 0.40f), MatSkin);
-    AddPart(LeftShinPivot, TEXT("Rd_ShoeL"), Cube, FVector(6.0f, 0.0f, -41.0f), FRotator::ZeroRotator, FVector(0.25f, 0.10f, 0.08f), MatWhite);
-
-    AddPart(RightThighPivot, TEXT("Rd_ThighR"), Cyl, FVector(0.0f, 0.0f, -21.0f), FRotator::ZeroRotator, FVector(0.135f, 0.135f, 0.42f), MatBib);
-    AddPart(RightShinPivot, TEXT("Rd_ShinR"), Cyl, FVector(0.0f, 0.0f, -20.0f), FRotator::ZeroRotator, FVector(0.095f, 0.095f, 0.40f), MatSkin);
-    AddPart(RightShinPivot, TEXT("Rd_ShoeR"), Cube, FVector(6.0f, 0.0f, -41.0f), FRotator::ZeroRotator, FVector(0.25f, 0.10f, 0.08f), MatWhite);
+    // Articulated pedaling legs (rounded knees, muscular thighs, calves, white cycling socks, sleek road shoes)
+    auto BuildLeg = [&](USceneComponent* ThighP, USceneComponent* ShinP, const TCHAR* S)
+    {
+        AddPart(ThighP, *FString::Printf(TEXT("Rd_ThighBib_%s"), S), Cyl, FVector(0.0f, 0.0f, -15.0f), FRotator::ZeroRotator, FVector(0.132f, 0.122f, 0.30f), MatBib);
+        AddPart(ThighP, *FString::Printf(TEXT("Rd_ThighLow_%s"), S), Cyl, FVector(0.0f, 0.0f, -33.0f), FRotator::ZeroRotator, FVector(0.108f, 0.102f, 0.16f), MatSkin);
+        AddPart(ThighP, *FString::Printf(TEXT("Rd_Knee_%s"), S), Sphere, FVector(0.0f, 0.0f, -42.0f), FRotator::ZeroRotator, FVector(0.105f, 0.098f, 0.105f), MatSkin);
+        AddPart(ShinP, *FString::Printf(TEXT("Rd_Calf_%s"), S), Cyl, FVector(0.0f, 0.0f, -15.0f), FRotator::ZeroRotator, FVector(0.094f, 0.088f, 0.28f), MatSkin);
+        AddPart(ShinP, *FString::Printf(TEXT("Rd_Sock_%s"), S), Cyl, FVector(0.0f, 0.0f, -33.0f), FRotator::ZeroRotator, FVector(0.076f, 0.074f, 0.14f), MatWhite);
+        AddPart(ShinP, *FString::Printf(TEXT("Rd_Shoe_%s"), S), Sphere, FVector(6.5f, 0.0f, -41.0f), FRotator::ZeroRotator, FVector(0.24f, 0.095f, 0.085f), MatWhite);
+    };
+    BuildLeg(LeftThighPivot, LeftShinPivot, TEXT("L"));
+    BuildLeg(RightThighPivot, RightShinPivot, TEXT("R"));
 
     CockpitRoot->SetVisibility(false, true);
     CyclistRoot->SetVisibility(false, true);
@@ -346,15 +375,16 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     const FVector FlatFwd = FVector(Forward.X, Forward.Y, 0.0f).GetSafeNormal();
     const FVector Right = FVector::CrossProduct(FVector::UpVector, FlatFwd).GetSafeNormal();
 
-    // 3-point cross-width swissALTI3D ground sample matching the +46cm grounded PBR Swiss road deck!
+    // Clamped 3-point cross-width swissALTI3D ground sample matching the +22cm grounded PBR Swiss road deck!
     double TerrainZ = BaseWorld.Z;
     if (SampleCesiumGroundZ(BaseWorld, TerrainZ))
     {
-        double LeftZ = TerrainZ, RightZ = TerrainZ;
-        if (SampleCesiumGroundZ(BaseWorld - Right * 280.0, LeftZ)) TerrainZ = FMath::Max(TerrainZ, LeftZ);
-        if (SampleCesiumGroundZ(BaseWorld + Right * 280.0, RightZ)) TerrainZ = FMath::Max(TerrainZ, RightZ);
+        const double CenterZ = TerrainZ;
+        double LeftZ = CenterZ, RightZ = CenterZ;
+        if (SampleCesiumGroundZ(BaseWorld - Right * 180.0, LeftZ)) TerrainZ = FMath::Max(TerrainZ, FMath::Min(LeftZ, CenterZ + 45.0));
+        if (SampleCesiumGroundZ(BaseWorld + Right * 180.0, RightZ)) TerrainZ = FMath::Max(TerrainZ, FMath::Min(RightZ, CenterZ + 45.0));
 
-        const double SafeRoadZ = TerrainZ + 46.0;
+        const double SafeRoadZ = TerrainZ + 22.0;
         if (!bHasSmoothedGround || FMath::Abs(SmoothedGroundZCm - SafeRoadZ) > 1500.0)
         {
             SmoothedGroundZCm = SafeRoadZ;
@@ -368,7 +398,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     }
     else
     {
-        BaseWorld.Z += 46.0;
+        BaseWorld.Z += 22.0;
     }
 
     // Smooth dead-reckoning extrapolation between 60 Hz WebSocket pose packets eliminates 90-120 FPS micro-judder!
