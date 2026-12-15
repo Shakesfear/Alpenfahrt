@@ -72,6 +72,11 @@ public sealed class SwissVectorService
         List<Ue5SideRoad> SideRoads,
         List<Ue5WaterPoly> WaterPolygons);
 
+    public sealed record Ue5WaterChunkPayload(
+        string RouteId,
+        double CenterDistM,
+        List<Ue5WaterPoly> WaterPolygons);
+
     public sealed record Ue5ForestChunkPayload(
         string RouteId,
         double CenterDistM,
@@ -103,6 +108,337 @@ public sealed class SwissVectorService
             off += 32;
         }
         return buf;
+    }
+
+    /// <summary>
+    /// Streams all official swisstopo 3D lakes & rivers in a 7x7 z=14 MVT window (~12 km x 12 km) around
+    /// the rider's current distance with exact swisstopo DTM2 lake surface elevations (zero 220-poly route cap!).
+    /// </summary>
+    public async Task<Ue5WaterChunkPayload?> GetUe5WaterChunkAsync(string routeId, double centerDistM, CancellationToken ct)
+    {
+        var route = _db.GetRoute(routeId);
+        if (route == null || route.Stations.Count == 0) return null;
+        if (!route.IsSwiss) return new Ue5WaterChunkPayload(routeId, centerDistM, []);
+
+        // Locate rider station at centerDistM
+        var stations = route.Stations;
+        int lo = 0, hi = stations.Count - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (stations[mid].DistanceM < centerDistM) lo = mid + 1;
+            else hi = mid;
+        }
+        var centerSt = stations[lo];
+        var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(centerSt.Lon, centerSt.Lat, SwissVectorTileProcessor.MvtZoom);
+        int cx = (int)Math.Floor(txF);
+        int cy = (int)Math.Floor(tyF);
+
+        // Fetch 7x7 surrounding z=14 MVT tiles (~12 km x 12 km) in parallel to cover wide lakes like Lake Zurich / Obersee!
+        var tileCoords = new List<(int X, int Y, int Idx)>(49);
+        int idxCounter = 0;
+        for (int dy = -3; dy <= 3; dy++)
+        {
+            for (int dx = -3; dx <= 3; dx++)
+            {
+                tileCoords.Add((cx + dx, cy + dy, idxCounter++));
+            }
+        }
+
+        var loadedTiles = new ConcurrentBag<ProcessedVectorTile>();
+        await Parallel.ForEachAsync(
+            tileCoords,
+            new ParallelOptions { MaxDegreeOfParallelism = 12, CancellationToken = ct },
+            async (item, token) =>
+            {
+                var tile = await GetProcessedTileAsync(item.X, item.Y, item.Idx, token);
+                if (tile != null) loadedTiles.Add(tile);
+            });
+
+        // Gather all candidate water polygons within 7.5 km of rider, sorted nearest-first
+        var candidates = new List<(ProcessedWaterPolygon Poly, double DistSq)>(512);
+        const double maxRadSq = 7600.0 * 7600.0;
+        foreach (var tile in loadedTiles)
+        {
+            foreach (var wp in tile.WaterPolygons)
+            {
+                if (wp.OuterRingLV95.Count < 3) continue;
+                double dE = wp.CentroidEast - centerSt.East;
+                double dN = wp.CentroidNorth - centerSt.North;
+                double d2 = dE * dE + dN * dN;
+                if (d2 > maxRadSq) continue;
+                candidates.Add((wp, d2));
+            }
+        }
+
+        if (candidates.Count == 0)
+            return new Ue5WaterChunkPayload(routeId, centerDistM, []);
+
+        candidates.Sort((a, b) => a.DistSq.CompareTo(b.DistSq));
+        if (candidates.Count > 900) candidates.RemoveRange(900, candidates.Count - 900);
+
+        // Fetch exact swisstopo DTM2 water-surface elevation using guaranteed INTERIOR scanline points (NEVER concave
+        // vertex-average centroids which can land on dry hillsides +10m above a bay!).
+        var eleQueries = new List<(double East, double North, double FallbackEle)>(candidates.Count * 4);
+        var sampleRanges = new (int Start, int Count)[candidates.Count];
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var wp = candidates[i].Poly;
+            int start = eleQueries.Count;
+            var interiorPts = GetPolygonInteriorSamplesLV95(wp.OuterRingLV95);
+            if (interiorPts.Count > 0)
+            {
+                foreach (var pt in interiorPts)
+                    eleQueries.Add((pt.East, pt.North, centerSt.ElevationM));
+            }
+            else
+            {
+                eleQueries.Add((wp.CentroidEast, wp.CentroidNorth, centerSt.ElevationM));
+            }
+            sampleRanges[i] = (start, eleQueries.Count - start);
+        }
+        var (waterEles, _, _, _) = await _eleSvc.SampleElevationsAsync(eleQueries, ct, bypassCache: false);
+
+        var resultPolys = new List<Ue5WaterPoly>(candidates.Count);
+        var validEles = new List<double>(8);
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var wp = candidates[i].Poly;
+            var (start, count) = sampleRanges[i];
+            validEles.Clear();
+            for (int k = 0; k < count; k++)
+            {
+                int qIdx = start + k;
+                if (qIdx < waterEles.Length && !double.IsNaN(waterEles[qIdx]) && waterEles[qIdx] > 150.0 && waterEles[qIdx] < 4600.0)
+                    validEles.Add(waterEles[qIdx]);
+            }
+
+            double waterEle = centerSt.ElevationM;
+            if (validEles.Count > 0)
+            {
+                validEles.Sort();
+                bool isFlowing = wp.WaterClass is "river" or "canal" or "stream";
+                if (isFlowing)
+                {
+                    // Rivers slope downhill across tiles: use median interior elevation
+                    waterEle = validEles[validEles.Count / 2];
+                }
+                else
+                {
+                    // Standing lakes/ponds are strictly level at the basin minimum; guard only against single-sample spikes
+                    waterEle = (validEles.Count >= 3 && (validEles[1] - validEles[0]) > 3.0)
+                        ? validEles[1]
+                        : validEles[0];
+                }
+            }
+
+            // Corner-preserving Ramer-Douglas-Peucker simplification (NEVER chops 90° MVT tile corners!)
+            var simplified = SimplifyClosedRingRdp(wp.OuterRingLV95, toleranceM: 1.2, maxVertices: 220);
+            var ring = new List<double[]>(simplified.Count);
+            for (int r = 0; r < simplified.Count; r++)
+            {
+                var pt = simplified[r];
+                var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pt.East, pt.North, waterEle);
+                ring.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(waterEle, 2)]);
+            }
+            if (ring.Count >= 3)
+            {
+                resultPolys.Add(new Ue5WaterPoly(wp.WaterClass, ring));
+            }
+        }
+
+        return new Ue5WaterChunkPayload(routeId, centerDistM, resultPolys);
+    }
+
+    /// <summary>
+    /// Computes up to 4 guaranteed interior points inside any concave polygon via horizontal scanline
+    /// even-odd intersection (widest interior span midpoint at 20%, 40%, 60%, 80% of North extent).
+    /// </summary>
+    private static List<(double East, double North)> GetPolygonInteriorSamplesLV95(List<(double East, double North)> ring)
+    {
+        var samples = new List<(double East, double North)>(4);
+        int n = ring.Count;
+        if (n < 3) return samples;
+
+        double minN = double.MaxValue, maxN = double.MinValue;
+        for (int i = 0; i < n; i++)
+        {
+            if (ring[i].North < minN) minN = ring[i].North;
+            if (ring[i].North > maxN) maxN = ring[i].North;
+        }
+        double spanN = maxN - minN;
+        if (spanN < 0.2) return samples;
+
+        var xs = new List<double>(16);
+        ReadOnlySpan<double> fracs = [0.20, 0.40, 0.60, 0.80];
+        foreach (double f in fracs)
+        {
+            double scanN = minN + spanN * f;
+            xs.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                var a = ring[i];
+                var b = ring[(i + 1) % n];
+                if ((a.North <= scanN && b.North > scanN) || (b.North <= scanN && a.North > scanN))
+                {
+                    double t = (scanN - a.North) / (b.North - a.North);
+                    xs.Add(a.East + t * (b.East - a.East));
+                }
+            }
+            if (xs.Count < 2) continue;
+            xs.Sort();
+
+            double bestWidth = 0.0;
+            double bestMidE = 0.0;
+            for (int k = 0; k + 1 < xs.Count; k += 2)
+            {
+                double w = xs[k + 1] - xs[k];
+                if (w > bestWidth)
+                {
+                    bestWidth = w;
+                    bestMidE = 0.5 * (xs[k] + xs[k + 1]);
+                }
+            }
+            if (bestWidth > 0.25)
+            {
+                samples.Add((bestMidE, scanN));
+            }
+        }
+        return samples;
+    }
+
+    /// <summary>
+    /// Corner-preserving Ramer-Douglas-Peucker simplification for closed LV95 rings.
+    /// Splits the closed ring at opposite geometric extremes so 90° MVT tile boundary corners are NEVER dropped.
+    /// </summary>
+    private static List<(double East, double North)> SimplifyClosedRingRdp(
+        List<(double East, double North)> ring, double toleranceM, int maxVertices)
+    {
+        int n = ring.Count;
+        if (n <= 4 || (n <= maxVertices && toleranceM <= 0.0)) return ring;
+
+        // First drop near-duplicate consecutive vertices (< 0.25m)
+        var clean = new List<(double East, double North)>(n);
+        for (int i = 0; i < n; i++)
+        {
+            var p = ring[i];
+            if (clean.Count > 0)
+            {
+                var prev = clean[^1];
+                if ((p.East - prev.East) * (p.East - prev.East) + (p.North - prev.North) * (p.North - prev.North) < 0.0625)
+                    continue;
+            }
+            clean.Add(p);
+        }
+        if (clean.Count > 2)
+        {
+            var first = clean[0];
+            var last = clean[^1];
+            if ((first.East - last.East) * (first.East - last.East) + (first.North - last.North) * (first.North - last.North) < 0.0625)
+                clean.RemoveAt(clean.Count - 1);
+        }
+        if (clean.Count <= 4) return clean;
+        if (clean.Count <= 120) return clean;
+
+        // Find two opposite extreme vertices (guarantees sharp bounding corners stay anchored!)
+        int idxA = 0;
+        for (int i = 1; i < clean.Count; i++)
+        {
+            if (clean[i].East < clean[idxA].East || (clean[i].East == clean[idxA].East && clean[i].North < clean[idxA].North))
+                idxA = i;
+        }
+        int idxB = (idxA + clean.Count / 2) % clean.Count;
+        double bestD2 = -1.0;
+        for (int i = 0; i < clean.Count; i++)
+        {
+            double dx = clean[i].East - clean[idxA].East;
+            double dy = clean[i].North - clean[idxA].North;
+            double d2 = dx * dx + dy * dy;
+            if (d2 > bestD2) { bestD2 = d2; idxB = i; }
+        }
+        if (idxB == idxA) return clean;
+
+        var half1 = new List<(double East, double North)>(clean.Count);
+        for (int i = idxA; ; i = (i + 1) % clean.Count)
+        {
+            half1.Add(clean[i]);
+            if (i == idxB) break;
+        }
+        var half2 = new List<(double East, double North)>(clean.Count);
+        for (int i = idxB; ; i = (i + 1) % clean.Count)
+        {
+            half2.Add(clean[i]);
+            if (i == idxA) break;
+        }
+
+        static List<(double East, double North)> RdpOpen(List<(double East, double North)> pts, double eps)
+        {
+            int m = pts.Count;
+            if (m <= 2) return pts;
+            var keep = new bool[m];
+            keep[0] = true;
+            keep[m - 1] = true;
+            var stack = new Stack<(int Lo, int Hi)>();
+            stack.Push((0, m - 1));
+            double epsSq = eps * eps;
+
+            while (stack.Count > 0)
+            {
+                var (lo, hi) = stack.Pop();
+                if (hi <= lo + 1) continue;
+                var a = pts[lo];
+                var b = pts[hi];
+                double abx = b.East - a.East;
+                double aby = b.North - a.North;
+                double abLenSq = abx * abx + aby * aby;
+
+                int maxIdx = -1;
+                double maxDistSq = -1.0;
+                for (int i = lo + 1; i < hi; i++)
+                {
+                    double px = pts[i].East - a.East;
+                    double py = pts[i].North - a.North;
+                    double d2;
+                    if (abLenSq < 1e-9)
+                    {
+                        d2 = px * px + py * py;
+                    }
+                    else
+                    {
+                        double t = Math.Clamp((px * abx + py * aby) / abLenSq, 0.0, 1.0);
+                        double ex = px - t * abx;
+                        double ey = py - t * aby;
+                        d2 = ex * ex + ey * ey;
+                    }
+                    if (d2 > maxDistSq) { maxDistSq = d2; maxIdx = i; }
+                }
+                if (maxIdx > lo && maxDistSq > epsSq)
+                {
+                    keep[maxIdx] = true;
+                    stack.Push((lo, maxIdx));
+                    stack.Push((maxIdx, hi));
+                }
+            }
+
+            var outPts = new List<(double East, double North)>(m);
+            for (int i = 0; i < m; i++)
+                if (keep[i]) outPts.Add(pts[i]);
+            return outPts;
+        }
+
+        double eps = toleranceM;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            var s1 = RdpOpen(half1, eps);
+            var s2 = RdpOpen(half2, eps);
+            var merged = new List<(double East, double North)>(s1.Count + s2.Count);
+            merged.AddRange(s1);
+            for (int i = 1; i < s2.Count - 1; i++) merged.Add(s2[i]);
+            if (merged.Count <= maxVertices || attempt == 3)
+                return merged.Count >= 3 ? merged : clean;
+            eps *= 2.0;
+        }
+        return clean;
     }
 
     public async Task<byte[]?> GetUe5ForestChunkBinaryAsync(string routeId, double centerDistM, CancellationToken ct)
@@ -818,7 +1154,9 @@ public sealed class SwissVectorService
         {
             byte r = (byte)((m & LandcoverBits.Forest) != 0 ? 255 : 0);
             byte g = (byte)((m & (LandcoverBits.Road | LandcoverBits.Building)) != 0 ? 255 : 0);
-            byte b = (byte)((m & LandcoverBits.RockScree) != 0 ? 255 : ((m & LandcoverBits.Water) != 0 ? 128 : 0));
+            // Cesium samples PNG overlays in sRGB: byte 188 (0.737 sRGB) -> 0.511 linear, matching M_SwissTerrainDetail's
+            // gisWater band [0.28..0.74] dead-center so Lake Zurich & Swiss lakes never get painted as green pasture!
+            byte b = (byte)((m & LandcoverBits.RockScree) != 0 ? 255 : ((m & LandcoverBits.Water) != 0 ? 188 : 0));
             rgb[dstIdx] = r;
             rgb[dstIdx + 1] = g;
             rgb[dstIdx + 2] = b;

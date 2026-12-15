@@ -355,7 +355,7 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         bFurnitureDirty = true;
         LastFurnitureCenterChunk = INDEX_NONE;
 
-        if (WaterComp) WaterComp->InvalidateSettle();
+        if (WaterComp) WaterComp->HandleJumpOrRebase(CurrentRoute.RouteId, LastRiderDistanceM, ACesiumGeoreference::GetDefaultGeoreference(GetWorld()), WaterMaterial);
         if (FoliageComp) FoliageComp->HandleBigJump(N, CurrentRoute.RouteId, LastRiderDistanceM, CurrentRoute);
 
         RoadGroundAccumSec = 0.0f;
@@ -396,7 +396,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
 
     const int32 N = Route.Stations.Num();
     if (SideRoadComp) SideRoadComp->ResetForRoute();
-    if (WaterComp) WaterComp->ResetForRoute();
+    if (WaterComp) WaterComp->ResetForRoute(Route.RouteId);
     if (FoliageComp) FoliageComp->ResetForRoute(N, Route.RouteId);
 
     ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
@@ -413,6 +413,10 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
         *Route.Name, N);
 
     FetchUe5SceneData(Route.RouteId);
+    if (WaterComp)
+    {
+        WaterComp->FetchWaterChunk(Route.RouteId, LastRiderDistanceM, WaterMaterial);
+    }
     if (FoliageComp)
     {
         FoliageComp->FetchForestChunkBinary(Route.RouteId, LastRiderDistanceM);
@@ -454,7 +458,7 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
     RebuildStationWorldCoords(Georef);
 
     if (SideRoadComp) SideRoadComp->ReprojectToGeoref(Georef);
-    if (WaterComp) WaterComp->ReprojectToGeoref(Georef);
+    if (WaterComp) WaterComp->HandleJumpOrRebase(CurrentRoute.RouteId, LastRiderDistanceM, Georef, WaterMaterial);
     if (FoliageComp) FoliageComp->HandleOriginRebase(CurrentRoute.Stations.Num(), CurrentRoute.RouteId, LastRiderDistanceM, Georef);
 
     RoadGroundAccumSec = 0.0f;
@@ -1751,18 +1755,16 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
                 ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(Self->GetWorld());
                 const int32 FolCount = Fol.Num();
                 const int32 SideCount = Roads.Num();
-                const int32 WaterCount = Water.Num();
 
                 if (Self->FoliageComp) Self->FoliageComp->SetSceneFoliageItems(MoveTemp(Fol), Georef);
                 if (Self->SideRoadComp) Self->SideRoadComp->SetSideRoads(MoveTemp(Roads), Georef);
-                if (Self->WaterComp) Self->WaterComp->SetWaterPolys(MoveTemp(Water), Georef);
+                // WaterComp streams rolling 7x7 MVT exact-DTM2 lake chunks directly via /ue5-water!
 
-                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-scene off-thread for '%s': %d shrubs/rocks, %d side roads, %d 3D water bodies!"),
-                    *RouteId, FolCount, SideCount, WaterCount);
+                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-scene off-thread for '%s': %d shrubs/rocks, %d side roads!"),
+                    *RouteId, FolCount, SideCount);
 
                 const FVector RefPos = Self->bHasRiderPos ? Self->LastRiderWorldPos : FVector::ZeroVector;
                 if (Self->SideRoadComp) Self->SideRoadComp->BuildGeometry(RefPos, Self->AsphaltMaterial);
-                if (Self->WaterComp) Self->WaterComp->BuildGeometry(RefPos, Self->WaterMaterial);
                 if (Self->FoliageComp) Self->FoliageComp->StreamGroundedFoliageNearRider(*Self, RefPos, Self->LastRiderDistanceM);
             });
         });
@@ -1783,6 +1785,11 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
         {
             RoadGroundAccumSec = 0.0f;
             GroundRoadNearRider();
+        }
+
+        if (WaterComp)
+        {
+            WaterComp->MaybeTriggerWaterFetch(CurrentRoute.RouteId, LastRiderDistanceM, WaterMaterial);
         }
 
         if (FoliageComp)

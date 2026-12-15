@@ -573,6 +573,18 @@ app.MapGet("/api/routes/{id}/ue5-forest-bin", async (
     return Results.File(bytes, "application/octet-stream");
 });
 
+// Rolling 7x7 MVT (~12km x 12km) 3D lake & river water chunk with exact swisstopo DTM2 lake levels!
+app.MapGet("/api/routes/{id}/ue5-water", async (
+    string id,
+    double? distM,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var payload = await vectorSvc.GetUe5WaterChunkAsync(id, distM ?? 0.0, ct);
+    if (payload == null) return Results.NotFound();
+    return Results.Json(payload, AlpenJson.Options);
+});
+
 // Official swisstopo MVT GIS landcover RGB PNG overlay for UE 5.9 Cesium M_SwissTerrainDetail (Overlay1)
 app.MapGet("/api/landcover/{z:int}/{x:int}/{y:int}.png", async (
     HttpContext ctx,
