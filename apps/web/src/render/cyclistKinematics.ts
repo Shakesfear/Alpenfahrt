@@ -3,6 +3,44 @@ import type { TelemetryFrame } from '@swiss-cycling/shared';
 
 export type CyclistPosture = TelemetryFrame['posture'];
 
+export interface RiderAnthropometry {
+  heightCm: number;
+  weightKg: number;
+  bmi: number;
+  massRatio: number;
+  thighGirth: number;
+  calfGirth: number;
+  waistGirth: number;
+  chestGirth: number;
+  armGirth: number;
+  uprightOffsetRad: number;
+  kneeTdcClearanceM: number;
+  swayInertiaScale: number;
+}
+
+export function computeRiderAnthropometry(heightCm = 178, weightKg = 75): RiderAnthropometry {
+  const safeH = THREE.MathUtils.clamp(Number.isFinite(heightCm) ? heightCm : 178, 135, 220);
+  const safeW = THREE.MathUtils.clamp(Number.isFinite(weightKg) ? weightKg : 75, 35, 160);
+  const hM = safeH * 0.01;
+  const bmi = THREE.MathUtils.clamp(safeW / Math.max(1, hM * hM), 15.5, 44.0);
+  const massRatio = THREE.MathUtils.clamp(bmi / 22.2, 0.70, 1.90);
+
+  return {
+    heightCm: safeH,
+    weightKg: safeW,
+    bmi,
+    massRatio,
+    thighGirth: THREE.MathUtils.clamp(Math.pow(massRatio, 0.56), 0.80, 1.50),
+    calfGirth: THREE.MathUtils.clamp(Math.pow(massRatio, 0.48), 0.82, 1.40),
+    waistGirth: THREE.MathUtils.clamp(Math.pow(massRatio, 0.68), 0.78, 1.62),
+    chestGirth: THREE.MathUtils.clamp(Math.pow(massRatio, 0.52), 0.82, 1.46),
+    armGirth: THREE.MathUtils.clamp(Math.pow(massRatio, 0.46), 0.80, 1.38),
+    uprightOffsetRad: THREE.MathUtils.degToRad(THREE.MathUtils.clamp((bmi - 23.5) * 0.65, 0, 9.0)),
+    kneeTdcClearanceM: THREE.MathUtils.clamp((bmi - 24.0) * 0.0022, 0, 0.028),
+    swayInertiaScale: THREE.MathUtils.clamp(Math.pow(72.0 / safeW, 0.28), 0.76, 1.18),
+  };
+}
+
 export interface CyclistKinematicsInput {
   dtSec: number;
   speedMs: number;
@@ -11,6 +49,9 @@ export interface CyclistKinematicsInput {
   grade: number; // rise/run (e.g. 0.08 = 8% climb)
   leanAngleRad: number;
   posture: CyclistPosture;
+  weightKg?: number;
+  heightCm?: number;
+  ftpW?: number;
 }
 
 export interface CyclistPostureBlend {
@@ -225,12 +266,15 @@ export function advanceCyclistBiomechanics(
     state.crankAngle += delta * (1 - Math.exp(-dt * 4.0));
   }
 
+  const anthro = computeRiderAnthropometry(input.heightCm ?? 178, input.weightKg ?? 75);
+  const wPerKg = powerW / Math.max(35, anthro.weightKg);
+
   // 2. Smoothly blend standing climb/sprint ("danseuse") & aero drops postures (ZERO binary snaps!)
   const wantsStand =
     !isCoasting &&
     cadenceRpm > 32 &&
     ((input.grade > 0.068 && speedMs < 7.2) ||
-      (powerW > 410 && cadenceRpm < 88) ||
+      (wPerKg > 5.0 && cadenceRpm < 88) ||
       (input.posture === 'climbing' && input.grade > 0.06 && speedMs < 6.8));
 
   const wantsDrops =
@@ -242,7 +286,8 @@ export function advanceCyclistBiomechanics(
 
   const standTarget = wantsStand ? 1 : 0;
   const dropsTarget = wantsDrops ? 1 : 0;
-  const effortTarget = THREE.MathUtils.clamp((powerW - 80) / 340, 0.05, 1.0);
+  const refFtp = Math.max(120, input.ftpW ?? 260);
+  const effortTarget = THREE.MathUtils.clamp((powerW - refFtp * 0.30) / (refFtp * 1.15), 0.05, 1.0);
 
   const postureAlpha = 1 - Math.exp(-dt * 3.4);
   state.standWeight += (standTarget - state.standWeight) * postureAlpha;
@@ -261,9 +306,9 @@ export function advanceCyclistBiomechanics(
   const doubleFreqBob = Math.sin(state.crankAngle * 2.0 - 0.5); // peaks twice per revolution
   const activeFactor = (1 - state.coastWeight) * THREE.MathUtils.clamp(cadenceRpm / 45, 0, 1);
 
-  // Bike counter-rocking ("danseuse" when standing, tiny micro-rock at high seated power)
-  const standRockAmp = 0.115 * state.standWeight;
-  const seatedRockAmp = 0.014 * state.effortLevel * (1 - state.standWeight);
+  // Bike counter-rocking ("danseuse" when standing, tiny micro-rock at high seated power) scaled by rider mass inertia
+  const standRockAmp = 0.115 * anthro.swayInertiaScale * state.standWeight;
+  const seatedRockAmp = 0.014 * anthro.swayInertiaScale * state.effortLevel * (1 - state.standWeight);
   const bikeRockRad = pedalPushWave * (standRockAmp + seatedRockAmp) * activeFactor;
 
   // Subtle counter-steering / front fork turn into corners + micro-balance when climbing slowly
@@ -286,9 +331,9 @@ export function advanceCyclistBiomechanics(
   const pelvisRotY = -pedalPushWave * (0.035 + state.standWeight * 0.04) * activeFactor;
   const pelvisRotZ = -bikeRockRad * 0.72 + pedalPushWave * 0.032 * (1 - state.standWeight) * activeFactor;
 
-  // 5. Articulated Spine & Shoulders (torquing opposite the downstroke, flattening in drops, breathing!)
+  // 5. Articulated Spine & Shoulders (torquing opposite the downstroke, flattening in drops, breathing, BMI hip clearance!)
   const spinePitch =
-    0.0 +
+    -anthro.uprightOffsetRad * (1 - state.dropsWeight * 0.45) +
     state.dropsWeight * 0.24 -
     state.standWeight * 0.16 +
     breathWave * (0.008 + state.effortLevel * 0.014) +

@@ -228,7 +228,7 @@ export class SceneManager {
       ...DEFAULT_RIDER_CONFIG,
       ...riderProfileToPhysicsConfig(initialProfile),
     });
-    this.cameraRig.setRiderHeightCm(initialProfile.heightCm);
+    this.cameraRig.setRiderProfile(initialProfile);
   }
 
   public loadRoute(route: RoutePackage): void {
@@ -339,7 +339,7 @@ export class SceneManager {
 
   public setRiderProfile(profile: RiderProfile): void {
     this.physics.updateConfig(riderProfileToPhysicsConfig(profile));
-    this.cameraRig.setRiderHeightCm(profile.heightCm);
+    this.cameraRig.setRiderProfile(profile);
   }
 
   public setVirtualGearLabel(label: string): void {

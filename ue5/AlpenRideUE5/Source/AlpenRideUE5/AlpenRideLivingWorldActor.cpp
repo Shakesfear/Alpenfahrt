@@ -1,6 +1,7 @@
 #include "AlpenRideLivingWorldActor.h"
 #include "AlpenRideBridgeSubsystem.h"
 #include "AlpenRideRoadBuilderActor.h"
+#include "AlpenRideCyclistComponent.h"
 #include "AlpenRideMathHelpers.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -40,34 +41,9 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     VehicleHeadlightISM = MakeTrafficISM(TEXT("TrafficHeadlights"), false);
     VehicleTaillightISM = MakeTrafficISM(TEXT("TrafficTaillights"), false);
 
-    // 3D Articulated Pacing / Ghost Cyclist hierarchy
-    PacerRoot = CreateDefaultSubobject<USceneComponent>(TEXT("PacerCyclistRoot"));
-    PacerRoot->SetupAttachment(Root);
-    PacerRoot->SetVisibility(false, true);
-
-    PacerRearWheel = CreateDefaultSubobject<USceneComponent>(TEXT("PacerRearWheel"));
-    PacerRearWheel->SetupAttachment(PacerRoot);
-    PacerRearWheel->SetRelativeLocation(FVector(-52.0f, 0.0f, 34.0f));
-
-    PacerFrontWheel = CreateDefaultSubobject<USceneComponent>(TEXT("PacerFrontWheel"));
-    PacerFrontWheel->SetupAttachment(PacerRoot);
-    PacerFrontWheel->SetRelativeLocation(FVector(52.0f, 0.0f, 34.0f));
-
-    PacerLeftThigh = CreateDefaultSubobject<USceneComponent>(TEXT("PacerLeftThigh"));
-    PacerLeftThigh->SetupAttachment(PacerRoot);
-    PacerLeftThigh->SetRelativeLocation(FVector(-18.0f, -11.0f, 96.0f));
-
-    PacerLeftShin = CreateDefaultSubobject<USceneComponent>(TEXT("PacerLeftShin"));
-    PacerLeftShin->SetupAttachment(PacerLeftThigh);
-    PacerLeftShin->SetRelativeLocation(FVector(0.0f, 0.0f, -42.0f));
-
-    PacerRightThigh = CreateDefaultSubobject<USceneComponent>(TEXT("PacerRightThigh"));
-    PacerRightThigh->SetupAttachment(PacerRoot);
-    PacerRightThigh->SetRelativeLocation(FVector(-18.0f, 11.0f, 96.0f));
-
-    PacerRightShin = CreateDefaultSubobject<USceneComponent>(TEXT("PacerRightShin"));
-    PacerRightShin->SetupAttachment(PacerRightThigh);
-    PacerRightShin->SetRelativeLocation(FVector(0.0f, 0.0f, -42.0f));
+    // 3D Biomechanical IK Pacing / Ghost Cyclist
+    PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
+    PacerCyclistComp->CreateSubobjects(this, Root, TEXT("PacerCyclist"));
 }
 
 UMaterialInstanceDynamic* AAlpenRideLivingWorldActor::MakeColorMat(const FLinearColor& Color)
@@ -83,27 +59,6 @@ UMaterialInstanceDynamic* AAlpenRideLivingWorldActor::MakeColorMat(const FLinear
     return Dyn;
 }
 
-UStaticMeshComponent* AAlpenRideLivingWorldActor::AddPacerPart(
-    USceneComponent* Parent, const TCHAR* Name, const TCHAR* ShapePath,
-    const FVector& RelPos, const FRotator& RelRot, const FVector& RelScale,
-    UMaterialInterface* Mat)
-{
-    if (!Parent) return nullptr;
-    UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, ShapePath);
-    if (!Mesh) return nullptr;
-    UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this, Name);
-    Comp->SetStaticMesh(Mesh);
-    Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Comp->SetCastShadow(true);
-    if (Mat) Comp->SetMaterial(0, Mat);
-    Comp->SetupAttachment(Parent);
-    Comp->SetRelativeLocation(RelPos);
-    Comp->SetRelativeRotation(RelRot);
-    Comp->SetRelativeScale3D(RelScale);
-    Comp->RegisterComponent();
-    return Comp;
-}
-
 void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
 {
     if (bAssetsBuilt) return;
@@ -111,7 +66,6 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
 
     const TCHAR* CubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
     const TCHAR* CylPath = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
-    const TCHAR* SpherePath = TEXT("/Engine/BasicShapes/Sphere.Sphere");
 
     UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, CubePath);
     UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, CylPath);
@@ -149,51 +103,20 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
     SetupISM(VehicleHeadlightISM, Cube, MatHeadlight);
     SetupISM(VehicleTaillightISM, Cube, MatTaillight);
 
-    // Build sculpted 3D Alpine Pace-Partner Cyclist (alpine cobalt-blue jersey + white helmet so distinct from rider!)
-    UMaterialInterface* MatCarbon = MakeColorMat(FLinearColor(0.045f, 0.048f, 0.055f));
-    UMaterialInterface* MatPacerBlue = MakeColorMat(FLinearColor(0.05f, 0.28f, 0.74f));
-    UMaterialInterface* MatBib = MakeColorMat(FLinearColor(0.05f, 0.055f, 0.07f));
-    UMaterialInterface* MatSkin = MakeColorMat(FLinearColor(0.78f, 0.56f, 0.44f));
-
-    auto BuildWheel = [&](USceneComponent* Pivot, const TCHAR* Prefix)
+    // Initialize sculpted 3D Alpine Pace-Partner Cyclist (lean 176cm / 68kg climber in cobalt-blue jersey!)
+    if (PacerCyclistComp)
     {
-        AddPacerPart(Pivot, *FString::Printf(TEXT("%s_Tire"), Prefix), CylPath, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.68f, 0.68f, 0.024f), MatTire);
-        AddPacerPart(Pivot, *FString::Printf(TEXT("%s_Rim"), Prefix), CylPath, FVector::ZeroVector, FRotator(0.0f, 0.0f, 90.0f), FVector(0.58f, 0.58f, 0.026f), MatCarbon);
-    };
-    BuildWheel(PacerRearWheel, TEXT("Pc_Rear"));
-    BuildWheel(PacerFrontWheel, TEXT("Pc_Front"));
-
-    // Road frame
-    AddPacerPart(PacerRoot, TEXT("Pc_DownTube"), CylPath, FVector(18.0f, 0.0f, 58.0f), FRotator(-48.0f, 0.0f, 0.0f), FVector(0.042f, 0.034f, 0.68f), MatPacerBlue);
-    AddPacerPart(PacerRoot, TEXT("Pc_TopTube"), CylPath, FVector(12.0f, 0.0f, 84.0f), FRotator(84.0f, 0.0f, 0.0f), FVector(0.034f, 0.032f, 0.58f), MatPacerBlue);
-    AddPacerPart(PacerRoot, TEXT("Pc_SeatTube"), CylPath, FVector(-14.0f, 0.0f, 62.0f), FRotator(-16.0f, 0.0f, 0.0f), FVector(0.034f, 0.032f, 0.68f), MatCarbon);
-    AddPacerPart(PacerRoot, TEXT("Pc_ForkL"), CylPath, FVector(46.0f, -4.5f, 58.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.024f, 0.018f, 0.52f), MatCarbon);
-    AddPacerPart(PacerRoot, TEXT("Pc_ForkR"), CylPath, FVector(46.0f, 4.5f, 58.0f), FRotator(-18.0f, 0.0f, 0.0f), FVector(0.024f, 0.018f, 0.52f), MatCarbon);
-    AddPacerPart(PacerRoot, TEXT("Pc_Handlebar"), CylPath, FVector(47.0f, 0.0f, 92.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.026f, 0.026f, 0.42f), MatCarbon);
-
-    // Sculpted cyclist body
-    AddPacerPart(PacerRoot, TEXT("Pc_Pelvis"), SpherePath, FVector(-19.0f, 0.0f, 102.0f), FRotator(-15.0f, 0.0f, 0.0f), FVector(0.22f, 0.25f, 0.18f), MatBib);
-    AddPacerPart(PacerRoot, TEXT("Pc_Waist"), SpherePath, FVector(-8.0f, 0.0f, 113.0f), FRotator(-42.0f, 0.0f, 0.0f), FVector(0.22f, 0.25f, 0.30f), MatPacerBlue);
-    AddPacerPart(PacerRoot, TEXT("Pc_Chest"), SpherePath, FVector(7.0f, 0.0f, 126.0f), FRotator(-50.0f, 0.0f, 0.0f), FVector(0.25f, 0.31f, 0.36f), MatPacerBlue);
-    AddPacerPart(PacerRoot, TEXT("Pc_Stripe"), CubePath, FVector(-3.0f, 0.0f, 134.0f), FRotator(-46.0f, 0.0f, 0.0f), FVector(0.016f, 0.24f, 0.055f), MatWhite);
-    AddPacerPart(PacerRoot, TEXT("Pc_Head"), SpherePath, FVector(28.0f, 0.0f, 146.0f), FRotator::ZeroRotator, FVector(0.18f, 0.16f, 0.19f), MatSkin);
-    AddPacerPart(PacerRoot, TEXT("Pc_Helmet"), SpherePath, FVector(27.0f, 0.0f, 151.0f), FRotator(-14.0f, 0.0f, 0.0f), FVector(0.27f, 0.19f, 0.15f), MatWhite);
-
-    for (const float Side : { -1.0f, 1.0f })
-    {
-        const FString S = (Side < 0.0f) ? TEXT("L") : TEXT("R");
-        AddPacerPart(PacerRoot, *FString::Printf(TEXT("Pc_ArmU_%s"), *S), CylPath, FVector(24.0f, Side * 18.0f, 120.0f), FRotator(34.0f, 0.0f, 0.0f), FVector(0.082f, 0.082f, 0.26f), MatPacerBlue);
-        AddPacerPart(PacerRoot, *FString::Printf(TEXT("Pc_ArmF_%s"), *S), CylPath, FVector(40.0f, Side * 19.5f, 102.0f), FRotator(52.0f, 0.0f, 0.0f), FVector(0.068f, 0.068f, 0.25f), MatSkin);
+        FAlpenRideRiderProfile PacerProfile;
+        PacerProfile.HeightCm = 176.0f;
+        PacerProfile.WeightKg = 68.0f;
+        PacerProfile.FtpW = 285.0f;
+        PacerCyclistComp->SetRiderProfile(PacerProfile);
+        PacerCyclistComp->InitializeVisuals(
+            FLinearColor(0.05f, 0.28f, 0.78f),
+            FLinearColor(0.05f, 0.28f, 0.78f),
+            false);
+        PacerCyclistComp->SetCyclistVisible(false);
     }
-
-    auto BuildLeg = [&](USceneComponent* ThighP, USceneComponent* ShinP, const TCHAR* S)
-    {
-        AddPacerPart(ThighP, *FString::Printf(TEXT("Pc_Thigh_%s"), S), CylPath, FVector(0.0f, 0.0f, -18.0f), FRotator::ZeroRotator, FVector(0.125f, 0.115f, 0.36f), MatBib);
-        AddPacerPart(ShinP, *FString::Printf(TEXT("Pc_Calf_%s"), S), CylPath, FVector(0.0f, 0.0f, -18.0f), FRotator::ZeroRotator, FVector(0.090f, 0.085f, 0.34f), MatSkin);
-        AddPacerPart(ShinP, *FString::Printf(TEXT("Pc_Shoe_%s"), S), SpherePath, FVector(6.5f, 0.0f, -40.0f), FRotator::ZeroRotator, FVector(0.24f, 0.095f, 0.085f), MatWhite);
-    };
-    BuildLeg(PacerLeftThigh, PacerLeftShin, TEXT("L"));
-    BuildLeg(PacerRightThigh, PacerRightShin, TEXT("R"));
 }
 
 void AAlpenRideLivingWorldActor::BeginPlay()
@@ -436,9 +359,9 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
 void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
 {
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
-    if (!RB || !PacerRoot) return;
+    if (!RB || !PacerCyclistComp) return;
 
-    // Gentle pacing cyclist riding ahead on the road (~1.04x rider pace when moving, or steady 25 km/h when warming up, softly rubber-banded within -30m..+135m)
+    // Gentle pacing cyclist riding ahead on the road (~1.03x rider pace when moving, or steady 25 km/h when warming up, softly rubber-banded within -30m..+135m)
     const float BaseSpeedMs = (RiderSpeedMs > 1.5f) ? FMath::Clamp(RiderSpeedMs * 1.03f, 3.0f, 16.0f) : 7.0f;
     const double GapM = PacerDistanceM - RiderDistanceM;
     float TargetSpeedMs = BaseSpeedMs;
@@ -457,33 +380,27 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
     double EleM = 500.0;
     if (!RB->SampleRouteFrame(PacerDistanceM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
     {
-        PacerRoot->SetVisibility(false, true);
+        PacerCyclistComp->SetCyclistVisible(false);
         return;
     }
 
-    if (!PacerRoot->IsVisible())
-    {
-        PacerRoot->SetVisibility(true, true);
-    }
+    PacerCyclistComp->SetCyclistVisible(true);
 
     // Sit neatly inside the right-hand cycling strip (offset slightly from rider if side-by-side!)
     const float LatCm = FMath::Clamp(HalfWCm * 0.42f, 55.0f, 110.0f);
     const FVector BikePos = Pos + Right * LatCm + FVector(0.0, 0.0, 2.0);
-    PacerRoot->SetWorldLocationAndRotation(BikePos, Fwd.Rotation());
+    const float PacerGrade = FMath::Clamp(static_cast<float>(Fwd.Z), -0.20f, 0.20f);
+    const float PacerPowerW = FMath::Clamp(190.0f + FMath::Max(0.0f, PacerGrade) * 1800.0f, 160.0f, 360.0f);
+    const FString PacerPosture = (PacerGrade > 0.07f) ? TEXT("climbing") : (TargetSpeedMs > 11.5f ? TEXT("drops") : TEXT("hoods"));
 
-    // Animate spinning wheels & smooth 86 RPM pedaling cadence
-    const float WheelOmegaDeg = FMath::RadiansToDegrees(TargetSpeedMs / 0.34f);
-    PacerWheelDeg = FMath::Fmod(PacerWheelDeg + WheelOmegaDeg * DeltaTime, 360.0f);
-    if (PacerFrontWheel) PacerFrontWheel->SetRelativeRotation(FRotator(-PacerWheelDeg, 0.0f, 0.0f));
-    if (PacerRearWheel) PacerRearWheel->SetRelativeRotation(FRotator(-PacerWheelDeg, 0.0f, 0.0f));
-
-    const float CadenceRadS = (86.0f / 60.0f) * 2.0f * PI;
-    PacerCrankRad = FMath::Fmod(PacerCrankRad + CadenceRadS * DeltaTime, 2.0f * PI);
-    auto PoseLeg = [](USceneComponent* Thigh, USceneComponent* Shin, float PhaseRad)
-    {
-        if (Thigh) Thigh->SetRelativeRotation(FRotator(28.0f + FMath::Sin(PhaseRad) * 26.0f, 0.0f, 0.0f));
-        if (Shin) Shin->SetRelativeRotation(FRotator(-42.0f - FMath::Cos(PhaseRad) * 28.0f, 0.0f, 0.0f));
-    };
-    PoseLeg(PacerLeftThigh, PacerLeftShin, PacerCrankRad);
-    PoseLeg(PacerRightThigh, PacerRightShin, PacerCrankRad + PI);
+    PacerCyclistComp->UpdateKinematics(
+        DeltaTime,
+        BikePos,
+        Fwd.Rotation(),
+        TargetSpeedMs,
+        86.0f,
+        PacerPowerW,
+        PacerGrade,
+        0.0f,
+        PacerPosture);
 }

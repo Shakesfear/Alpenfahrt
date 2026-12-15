@@ -12,6 +12,7 @@ class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class ACesiumGeoreference;
 class AAlpenRideRoadBuilderActor;
+class UAlpenRideCyclistComponent;
 
 /**
  * Driven at 60-120 FPS by incoming WebSocket RiderPose telemetry from the laptop browser.
@@ -36,30 +37,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
     TObjectPtr<USceneComponent> CockpitRoot;
 
-    // 3rd-Person Road Bike + Pedaling Swiss-Jersey Cyclist Avatar (visible in Chase & Drone modes)
+    // 3rd-Person Anthropometric Road Bike + Biomechanical IK Cyclist Avatar (visible in Chase & Drone modes)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> CyclistRoot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> FrontWheelPivot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> RearWheelPivot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> RiderTorsoPivot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> LeftThighPivot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> LeftShinPivot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> RightThighPivot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
-    TObjectPtr<USceneComponent> RightShinPivot;
+    TObjectPtr<UAlpenRideCyclistComponent> CyclistComp;
 
 protected:
     virtual void BeginPlay() override;
@@ -76,6 +56,7 @@ private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
     void HandleWeatherUpdated(const FAlpenRideWeatherState& Weather);
+    void HandleProfileUpdated(const FAlpenRideRiderProfile& Profile);
     bool SampleCesiumGroundZ(const FVector& ApproxWorldPos, double& OutGroundZCm) const;
 
     double OriginLat = 46.5284;
@@ -92,8 +73,6 @@ private:
     double SmoothedGroundZCm = 0.0;
     float TimeSinceLastPoseSec = 0.0f;
     float DroneAngleRad = 0.0f;
-    float CrankAngleRad = 0.0f;
-    float WheelAngleDeg = 0.0f;
     float CurrentTimeOfDayHours = 9.0f;
     FVector SmoothPos = FVector(65.0f, 0.0f, 150.0f);
     FRotator SmoothRot = FRotator(-2.0f, -90.0f, 0.0f);

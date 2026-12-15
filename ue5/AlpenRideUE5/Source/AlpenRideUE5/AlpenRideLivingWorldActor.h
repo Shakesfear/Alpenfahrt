@@ -11,6 +11,7 @@ class UStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class AAlpenRideRoadBuilderActor;
+class UAlpenRideCyclistComponent;
 
 struct FSwissTrafficVehicle
 {
@@ -62,27 +63,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> VehicleTaillightISM;
 
-    // 3D Articulated Pacing / Ghost Cyclist
+    // 3D Anthropometric & Biomechanical IK Pacing / Ghost Cyclist
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerRoot;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerFrontWheel;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerRearWheel;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerLeftThigh;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerLeftShin;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerRightThigh;
-
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
-    TObjectPtr<USceneComponent> PacerRightShin;
+    TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
 
 protected:
     virtual void BeginPlay() override;
@@ -91,10 +74,6 @@ protected:
 private:
     void BuildAssetsAndPacerMesh();
     UMaterialInstanceDynamic* MakeColorMat(const FLinearColor& Color);
-    UStaticMeshComponent* AddPacerPart(
-        USceneComponent* Parent, const TCHAR* Name, const TCHAR* ShapePath,
-        const FVector& RelPos, const FRotator& RelRot, const FVector& RelScale,
-        UMaterialInterface* Mat);
 
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
@@ -114,6 +93,4 @@ private:
     bool bAssetsBuilt = false;
 
     double PacerDistanceM = 35.0;
-    float PacerCrankRad = 0.0f;
-    float PacerWheelDeg = 0.0f;
 };

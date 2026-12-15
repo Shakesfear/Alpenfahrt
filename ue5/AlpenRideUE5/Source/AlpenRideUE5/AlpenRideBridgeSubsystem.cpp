@@ -248,6 +248,26 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             OnWeatherUpdated.Broadcast(LatestWeather);
         }
     }
+    else if (MsgType == TEXT("rider_profile"))
+    {
+        const TSharedPtr<FJsonObject>* PObj = nullptr;
+        if (Root->TryGetObjectField(TEXT("profile"), PObj) && PObj && PObj->IsValid())
+        {
+            double Val = 0.0;
+            if ((*PObj)->TryGetNumberField(TEXT("weightKg"), Val))
+                LatestProfile.WeightKg = FMath::Clamp(static_cast<float>(Val), 35.0f, 160.0f);
+            if ((*PObj)->TryGetNumberField(TEXT("heightCm"), Val))
+                LatestProfile.HeightCm = FMath::Clamp(static_cast<float>(Val), 135.0f, 220.0f);
+            if ((*PObj)->TryGetNumberField(TEXT("bikeWeightKg"), Val))
+                LatestProfile.BikeWeightKg = FMath::Clamp(static_cast<float>(Val), 5.5f, 22.0f);
+            if ((*PObj)->TryGetNumberField(TEXT("ftpW"), Val))
+                LatestProfile.FtpW = FMath::Clamp(static_cast<float>(Val), 80.0f, 550.0f);
+
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied rider profile: %.1f kg, %.0f cm, bike=%.1f kg, FTP=%.0f W"),
+                LatestProfile.WeightKg, LatestProfile.HeightCm, LatestProfile.BikeWeightKg, LatestProfile.FtpW);
+            OnRiderProfileUpdated.Broadcast(LatestProfile);
+        }
+    }
 }
 
 void UAlpenRideBridgeSubsystem::FetchRouteByIdHttp(const FString& RouteId)

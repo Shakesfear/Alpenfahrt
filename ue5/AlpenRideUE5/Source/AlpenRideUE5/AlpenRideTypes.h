@@ -73,3 +73,14 @@ struct FAlpenRideWeatherState
     UPROPERTY(BlueprintReadOnly) float WindFromDeg = 220.0f;
     UPROPERTY(BlueprintReadOnly) float Wetness = 0.0f;
 };
+
+USTRUCT(BlueprintType)
+struct FAlpenRideRiderProfile
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) float WeightKg = 75.0f;
+    UPROPERTY(BlueprintReadOnly) float HeightCm = 178.0f;
+    UPROPERTY(BlueprintReadOnly) float BikeWeightKg = 8.2f;
+    UPROPERTY(BlueprintReadOnly) float FtpW = 260.0f;
+};

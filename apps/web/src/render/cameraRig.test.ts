@@ -5,6 +5,7 @@ import {
   advanceCyclistBiomechanics,
   computeAnkleFromPedal,
   computeAnklePitchRad,
+  computeRiderAnthropometry,
   createInitialPostureBlend,
   solveCyclistElbowIK,
 } from './cyclistKinematics.js';
@@ -139,5 +140,23 @@ describe('Cyclist Kinematics & Biomechanical IK', () => {
     rig.setRiderHeightCm(155);
     expect(rig.getRiderHeightCm()).toBe(155);
     expect(rig.riderGroup.scale.y).toBeLessThan(0.92);
+  });
+
+  it('scales anthropometric girth, posture clearance, and sway inertia realistically by height and weight', () => {
+    const climber = computeRiderAnthropometry(162, 54); // lean 20.6 BMI climber
+    const powerful = computeRiderAnthropometry(192, 108); // heavy 29.3 BMI rider
+
+    expect(powerful.thighGirth).toBeGreaterThan(climber.thighGirth * 1.18);
+    expect(powerful.waistGirth).toBeGreaterThan(climber.waistGirth * 1.24);
+    expect(powerful.chestGirth).toBeGreaterThan(climber.chestGirth * 1.16);
+    expect(powerful.uprightOffsetRad).toBeGreaterThan(climber.uprightOffsetRad);
+    expect(powerful.kneeTdcClearanceM).toBeGreaterThan(climber.kneeTdcClearanceM);
+    // Lighter climbers have snappier standing-climb bike sway than heavy riders
+    expect(climber.swayInertiaScale).toBeGreaterThan(powerful.swayInertiaScale);
+
+    const rig = new CameraRig(16 / 9);
+    rig.setRiderProfile({ heightCm: 192, weightKg: 108, ftpW: 320 });
+    expect(rig.getRiderWeightKg()).toBe(108);
+    expect(rig.getRiderAnthropometry().thighGirth).toBeGreaterThan(1.1);
   });
 });

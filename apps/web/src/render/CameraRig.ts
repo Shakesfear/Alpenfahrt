@@ -4,9 +4,11 @@ import {
   advanceCyclistBiomechanics,
   computeAnkleFromPedal,
   computeAnklePitchRad,
+  computeRiderAnthropometry,
   createInitialPostureBlend,
   solveCyclistElbowIK,
   type CyclistPosture,
+  type RiderAnthropometry,
 } from './cyclistKinematics.js';
 
 export type CameraMode = 'cockpit' | 'chase' | 'drone';
@@ -70,6 +72,7 @@ function orientSegmentBetween(
   b: THREE.Vector3,
   upAxis: THREE.Vector3,
   dirScratch: THREE.Vector3,
+  girthScale = 1,
 ): void {
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
   dirScratch.subVectors(b, a);
@@ -77,7 +80,7 @@ function orientSegmentBetween(
   if (len > 1e-4) {
     dirScratch.divideScalar(len);
     mesh.quaternion.setFromUnitVectors(upAxis, dirScratch);
-    mesh.scale.set(1, len, 1);
+    mesh.scale.set(girthScale, len, girthScale);
   }
 }
 
@@ -381,6 +384,9 @@ export class CameraRig {
   private mode: CameraMode = 'cockpit';
   private showCockpit = false;
   private riderHeightCm = 178;
+  private riderWeightKg = 75;
+  private riderFtpW = 260;
+  private riderAnthro: RiderAnthropometry = computeRiderAnthropometry(178, 75);
   private activeSurface: SurfaceType = 'asphalt';
   private droneAngle = 0;
   private readonly smoothCamPos = new THREE.Vector3();
@@ -1095,14 +1101,33 @@ export class CameraRig {
   }
 
   public setRiderHeightCm(heightCm: number): void {
-    const clamped = Math.max(135, Math.min(220, Number.isFinite(heightCm) ? heightCm : 178));
-    this.riderHeightCm = clamped;
-    const scale = Math.max(0.84, Math.min(1.18, clamped / 178));
+    this.setRiderProfile({ heightCm, weightKg: this.riderWeightKg, ftpW: this.riderFtpW });
+  }
+
+  public setRiderProfile(profile: { heightCm: number; weightKg: number; ftpW?: number }): void {
+    const clampedH = Math.max(135, Math.min(220, Number.isFinite(profile.heightCm) ? profile.heightCm : 178));
+    const clampedW = Math.max(35, Math.min(160, Number.isFinite(profile.weightKg) ? profile.weightKg : 75));
+    this.riderHeightCm = clampedH;
+    this.riderWeightKg = clampedW;
+    if (profile.ftpW && Number.isFinite(profile.ftpW)) {
+      this.riderFtpW = Math.max(80, Math.min(550, profile.ftpW));
+    }
+    this.riderAnthro = computeRiderAnthropometry(clampedH, clampedW);
+    const scale = Math.max(0.84, Math.min(1.18, clampedH / 178));
     this.riderGroup.scale.set(scale, scale, scale);
+    this.pelvisGroup.scale.set(this.riderAnthro.waistGirth, 1.0, this.riderAnthro.waistGirth);
   }
 
   public getRiderHeightCm(): number {
     return this.riderHeightCm;
+  }
+
+  public getRiderWeightKg(): number {
+    return this.riderWeightKg;
+  }
+
+  public getRiderAnthropometry(): RiderAnthropometry {
+    return this.riderAnthro;
   }
 
   public updateCockpitTelemetry(data: CockpitTelemetry, nowMs: number): void {
@@ -1155,7 +1180,7 @@ export class CameraRig {
     this.riderGroup.rotation.set(pitch, yaw, -leanAngleRad);
     this.riderGroup.visible = this.mode !== 'cockpit';
 
-    // Advance continuous biomechanical posture & crank/wheel physics
+    // Advance continuous biomechanical posture & crank/wheel physics (calibrated to rider height/weight/FTP)
     const pose = advanceCyclistBiomechanics(this.postureState, {
       dtSec,
       speedMs,
@@ -1164,6 +1189,9 @@ export class CameraRig {
       grade,
       leanAngleRad,
       posture,
+      heightCm: this.riderHeightCm,
+      weightKg: this.riderWeightKg,
+      ftpW: this.riderFtpW,
     });
 
     // Apply wheel spin, crank spin, bike counter-rocking ("danseuse"), and front-fork steering!
@@ -1182,7 +1210,11 @@ export class CameraRig {
     this.pelvisGroup.rotation.set(pose.pelvisRot.x, pose.pelvisRot.y, pose.pelvisRot.z);
 
     this.spineGroup.rotation.set(pose.spineRot.x, pose.spineRot.y, pose.spineRot.z);
-    this.ribcageGroup.scale.set(pose.breathScale, 1.0, 0.96 + (pose.breathScale - 1.0) * 1.4 + 0.04);
+    this.ribcageGroup.scale.set(
+      pose.breathScale * this.riderAnthro.chestGirth,
+      1.0,
+      (0.96 + (pose.breathScale - 1.0) * 1.4 + 0.04) * this.riderAnthro.chestGirth,
+    );
 
     this.headGroup.rotation.set(pose.headRot.x, pose.headRot.y, pose.headRot.z);
 
@@ -1235,21 +1267,24 @@ export class CameraRig {
         shinLen,
       );
 
-      // Subtle authentic knee tracking (slight outward flare on inside leg during fast cornering!)
+      // Subtle authentic knee tracking (BMI TDC clearance + outward flare on inside leg during fast cornering!)
+      const tdcFactor = Math.max(0, Math.sin(angle));
+      const bmiFlare = side * this.riderAnthro.kneeTdcClearanceM * tdcFactor;
       const cornerKneeFlare =
         side * Math.max(0, side * leanAngleRad) * 0.18 * THREE.MathUtils.clamp(speedMs / 12, 0, 1);
-      const kneeX = THREE.MathUtils.lerp(this.tmpHip.x, pedalX, 0.55) + cornerKneeFlare;
+      const kneeX = THREE.MathUtils.lerp(this.tmpHip.x, pedalX, 0.55) + bmiFlare + cornerKneeFlare;
 
       this.tmpKnee.set(kneeX, kneeY, kneeZ);
       this.tmpAnkle.set(pedalX, ankleY, ankleZ);
 
-      orientSegmentBetween(thighMesh, this.tmpHip, this.tmpKnee, this.upAxis, this.tmpDir);
+      orientSegmentBetween(thighMesh, this.tmpHip, this.tmpKnee, this.upAxis, this.tmpDir, this.riderAnthro.thighGirth);
       kneeMesh.position.copy(this.tmpKnee);
-      orientSegmentBetween(shinMesh, this.tmpKnee, this.tmpAnkle, this.upAxis, this.tmpDir);
+      kneeMesh.scale.setScalar(this.riderAnthro.thighGirth);
+      orientSegmentBetween(shinMesh, this.tmpKnee, this.tmpAnkle, this.upAxis, this.tmpDir, this.riderAnthro.calfGirth);
 
       // High-cuff Swiss pro cycling sock covering the lower 28% of shin down to ankle
       this.tmpSockMid.lerpVectors(this.tmpKnee, this.tmpAnkle, 0.72);
-      orientSegmentBetween(sockMesh, this.tmpSockMid, this.tmpAnkle, this.upAxis, this.tmpDir);
+      orientSegmentBetween(sockMesh, this.tmpSockMid, this.tmpAnkle, this.upAxis, this.tmpDir, this.riderAnthro.calfGirth);
       ankleMesh.position.copy(this.tmpAnkle);
 
       // Cleat locked directly to pedal spindle, pitching smoothly with ankling biomechanics!
@@ -1311,9 +1346,10 @@ export class CameraRig {
         this.tmpElbow,
       );
 
-      orientSegmentBetween(upperArmMesh, this.tmpShoulder, this.tmpElbow, this.upAxis, this.tmpDir);
+      orientSegmentBetween(upperArmMesh, this.tmpShoulder, this.tmpElbow, this.upAxis, this.tmpDir, this.riderAnthro.armGirth);
       elbowMesh.position.copy(this.tmpElbow);
-      orientSegmentBetween(forearmMesh, this.tmpElbow, this.tmpHand, this.upAxis, this.tmpDir);
+      elbowMesh.scale.setScalar(this.riderAnthro.armGirth);
+      orientSegmentBetween(forearmMesh, this.tmpElbow, this.tmpHand, this.upAxis, this.tmpDir, this.riderAnthro.armGirth);
       gloveMesh.position.copy(this.tmpHand);
     };
 

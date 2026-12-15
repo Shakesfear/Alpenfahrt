@@ -10,6 +10,7 @@ class IWebSocket;
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRouteLoaded, const FAlpenRideRouteData&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRiderPoseUpdated, const FAlpenRideRiderPose&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenWeatherUpdated, const FAlpenRideWeatherState&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRiderProfileUpdated, const FAlpenRideRiderProfile&);
 
 /**
  * Maintains the persistent local WebSocket link (ws://127.0.0.1:3001/ws/sim?role=ue5)
@@ -28,10 +29,12 @@ public:
     FOnAlpenRouteLoaded OnRouteLoaded;
     FOnAlpenRiderPoseUpdated OnRiderPoseUpdated;
     FOnAlpenWeatherUpdated OnWeatherUpdated;
+    FOnAlpenRiderProfileUpdated OnRiderProfileUpdated;
 
     const FAlpenRideRouteData& GetActiveRoute() const { return ActiveRoute; }
     const FAlpenRideRiderPose& GetLatestPose() const { return LatestPose; }
     const FAlpenRideWeatherState& GetLatestWeather() const { return LatestWeather; }
+    const FAlpenRideRiderProfile& GetLatestProfile() const { return LatestProfile; }
     bool HasActiveRoute() const { return ActiveRoute.Stations.Num() >= 2; }
 
 private:
@@ -48,6 +51,7 @@ private:
     FAlpenRideRouteData ActiveRoute;
     FAlpenRideRiderPose LatestPose;
     FAlpenRideWeatherState LatestWeather;
+    FAlpenRideRiderProfile LatestProfile;
     int32 LastViewportWidth = 0;
     int32 LastViewportHeight = 0;
     uint64 RouteFetchGeneration = 0;

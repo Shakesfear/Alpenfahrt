@@ -1,0 +1,216 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "AlpenRideTypes.h"
+#include "AlpenRideCyclistComponent.generated.h"
+
+class USceneComponent;
+class UProceduralMeshComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
+
+/**
+ * Scientifically calibrated anthropometric & bike-fit parameters derived from rider HeightCm & WeightKg
+ * using Winter / Drillis-Contini human body segment proportions, Du Bois / BMI somatotype volume scaling,
+ * and Greg LeMond's 88.3% inseam bike-fit formula.
+ */
+struct FAlpenRideAnthropometry
+{
+    float HeightCm = 178.0f;
+    float WeightKg = 75.0f;
+    float Bmi = 23.67f;
+    float MassRatio = 1.066f;
+
+    // Anatomical segment lengths (cm)
+    float InseamCm = 84.0f;
+    float ThighLenCm = 43.6f;
+    float ShinLenCm = 42.0f;
+    float CleatToAnkleCm = 10.7f;
+    float ShoeLenCm = 26.3f;
+    float TorsoLenCm = 52.0f;
+    float UpperArmLenCm = 32.8f;
+    float ForearmLenCm = 29.5f;
+    float HeadScale = 1.0f;
+
+    // Regional anatomical girth/width multipliers (BMI-driven volume scaling)
+    float ThighGirth = 1.03f;
+    float CalfGirth = 1.03f;
+    float WaistGirth = 1.04f;
+    float BellyDepthCm = 0.0f;
+    float ChestGirth = 1.03f;
+    float ArmGirth = 1.03f;
+    float ShoulderHalfW = 19.6f;
+    float HipHalfW = 10.2f;
+
+    // Custom-fitted road bike geometry (cm, 700c wheel radius = 34.0 cm)
+    float WheelRadiusCm = 34.0f;
+    float CrankLenCm = 17.25f;
+    float SaddleToBBCm = 74.2f;
+    float FrameReachCm = 40.3f;
+    float FrameStackCm = 56.6f;
+    float StemLenCm = 10.5f;
+    float BarHalfWCm = 20.4f;
+    float RearAxleX = -44.0f;
+    float FrontAxleX = 57.5f;
+    FVector BottomBracket = FVector(-3.0f, 0.0f, 27.5f);
+    FVector SaddleTop = FVector(-24.0f, 0.0f, 98.6f);
+    FVector HeadTubeTop = FVector(37.3f, 0.0f, 84.1f);
+    FVector HeadTubeBot = FVector(41.5f, 0.0f, 70.2f);
+    FVector BarClamp = FVector(47.2f, 0.0f, 88.2f);
+
+    // Weight/size biomechanical modifiers
+    float UprightsOffsetDeg = 0.0f;   // Higher BMI subtly opens hip angle at TDC
+    float KneeTdcClearanceCm = 0.0f;  // Lateral knee tracking clearance at TDC
+    float SwayInertiaScale = 1.0f;    // Lighter climbers rock snappier; heavier riders rock smoother
+    float EyeHeightSeatedCm = 148.0f; // 1st-person camera eye level matching rider height
+};
+
+/**
+ * Continuous biomechanical posture & crank state (smoothly damped across Seated Hoods,
+ * Aero Drops, Standing "Danseuse" Climb, and Freewheel Coasting with outside-foot corner drop).
+ */
+struct FAlpenRideCyclistState
+{
+    float StandWeight = 0.0f;
+    float DropsWeight = 0.0f;
+    float CoastWeight = 0.0f;
+    float EffortLevel = 0.35f;
+    float SmoothLeanRad = 0.0f;
+    float BreathPhaseRad = 0.0f;
+    float CrankAngleRad = 0.0f;
+    float WheelAngleDeg = 0.0f;
+    float ElapsedSec = 0.0f;
+};
+
+/**
+ * Intricate, anatomically sculpted 3D road bike & biomechanical cyclist component with:
+ * - Full Height & Weight anthropometric proportions + LeMond custom bike-fit frame sizing (XS–XXL)
+ * - Rotating 52T crankset, forged crank arms (165–175mm), and level clipless pedals
+ * - Exact analytical 2-bone Leg IK (Hip -> Knee -> Ankle -> Cleat locked to pedal spindle)
+ * - Biomechanical 360° ankling + freewheel outside-foot corner drop
+ * - Multi-segment articulated spine (Pelvis -> Lumbar/Ribcage with live breathing -> Stabilized Head)
+ * - Exact 3D 2-bone Arm IK locked onto steered brake hoods or curved aero drops
+ * - Sculpted multi-ring procedural meshes (hollow spoked 700c aero wheels, disc rotors, cassette,
+ *   chain, dual water bottles, aero helmet with vents & visor, Swiss national jersey with pockets & cross)
+ */
+UCLASS(ClassGroup=(AlpenRide), meta=(BlueprintSpawnableComponent))
+class ALPENRIDEUE5_API UAlpenRideCyclistComponent : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UAlpenRideCyclistComponent();
+
+    static FAlpenRideAnthropometry ComputeAnthropometry(float HeightCm, float WeightKg);
+
+    /** Creates the scene hierarchy attached to ParentRoot (must be called in owner's constructor). */
+    void CreateSubobjects(AActor* Owner, USceneComponent* ParentRoot, const FString& NamePrefix);
+
+    /** Configures visual theme (e.g. Swiss Red for player, Alpine Cobalt Blue for pacer) and builds procedural geometry. */
+    void InitializeVisuals(const FLinearColor& JerseyColor, const FLinearColor& FrameAccentColor, bool bShowSwissCross);
+
+    /** Updates rider height/weight and rebuilds custom-fitted bike frame & anatomical limb meshes when changed. */
+    void SetRiderProfile(const FAlpenRideRiderProfile& Profile);
+
+    /** Shows or hides the entire 3D bike + cyclist hierarchy. */
+    void SetCyclistVisible(bool bVisible);
+
+    /** Places the cyclist root in world space and advances full biomechanical IK for this frame. */
+    void UpdateKinematics(
+        float DeltaTime,
+        const FVector& BikeWorldPos,
+        const FRotator& RoadRot,
+        float SpeedMs,
+        float CadenceRpm,
+        float PowerW,
+        float Grade,
+        float LeanAngleRad,
+        const FString& Posture);
+
+    const FAlpenRideAnthropometry& GetAnthropometry() const { return Anthro; }
+    float GetStandWeight() const { return State.StandWeight; }
+    float GetEyeHeightCm() const { return Anthro.EyeHeightSeatedCm + State.StandWeight * 14.0f - State.DropsWeight * 11.0f; }
+
+private:
+    void EnsureMaterials();
+    void RebuildAllMeshes();
+    void BuildBikeFrameMesh();
+    void BuildWheelMesh(UProceduralMeshComponent* WheelMesh, bool bIsRear);
+    void BuildCranksetMesh();
+    void BuildSteerCockpitMesh();
+    void BuildPelvisMesh();
+    void BuildTorsoMesh();
+    void BuildHeadHelmetMesh();
+    void BuildThighMesh(UProceduralMeshComponent* Mesh, float Side);
+    void BuildShinMesh(UProceduralMeshComponent* Mesh, float Side);
+    void BuildShoeMesh(UProceduralMeshComponent* Mesh, float Side);
+    void BuildUpperArmMesh(UProceduralMeshComponent* Mesh, float Side);
+    void BuildForearmMesh(UProceduralMeshComponent* Mesh, float Side);
+
+    UMaterialInstanceDynamic* MakeMat(const FLinearColor& Color);
+    static void OrientSegmentBetween(
+        USceneComponent* Comp,
+        const FVector& StartPos,
+        const FVector& EndPos,
+        const FVector& HintUpAxis);
+
+    // Hierarchy
+    UPROPERTY() TObjectPtr<USceneComponent> RootPivot;
+    UPROPERTY() TObjectPtr<USceneComponent> BikeRigPivot;      // Counter-rocks ("danseuse") around road contact patch
+    UPROPERTY() TObjectPtr<USceneComponent> SteerPivot;        // Pivots around 73° head-tube steering axis
+    UPROPERTY() TObjectPtr<USceneComponent> RearWheelPivot;
+    UPROPERTY() TObjectPtr<USceneComponent> FrontWheelPivot;
+    UPROPERTY() TObjectPtr<USceneComponent> CrankPivot;        // Rotates 52T chainring + left/right forged crank arms
+    UPROPERTY() TObjectPtr<USceneComponent> PelvisPivot;       // Seated/standing pelvis center
+    UPROPERTY() TObjectPtr<USceneComponent> SpinePivot;        // Lumbar flexion, counter-twist, counter-roll
+    UPROPERTY() TObjectPtr<USceneComponent> RibcagePivot;      // Breathing expansion + chest/shoulders
+    UPROPERTY() TObjectPtr<USceneComponent> HeadPivot;         // Vestibular-stabilized head + corner look-ahead
+
+    // Procedural sculpted meshes
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> FrameMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RearWheelMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> FrontWheelMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> CranksetMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> SteerMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> PelvisMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> TorsoMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> HeadHelmetMesh;
+
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> LeftThighMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> LeftShinMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> LeftShoeMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightThighMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightShinMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightShoeMesh;
+
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> LeftUpperArmMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> LeftForearmMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightUpperArmMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightForearmMesh;
+
+    // Materials (reusing cooked PBR assets + dynamic color instances)
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatCarbon;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatFrameAccent;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatMetal;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatTire;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatTape;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatJersey;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatBib;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatWhite;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatSkin;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatVisor;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatBottle;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatScreen;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatTaillight;
+
+    FLinearColor ThemeJerseyColor = FLinearColor(0.84f, 0.05f, 0.08f);
+    FLinearColor ThemeFrameColor = FLinearColor(0.84f, 0.05f, 0.08f);
+    bool bThemeSwissCross = true;
+    bool bInitialized = false;
+    bool bIsVisible = false;
+
+    FAlpenRideRiderProfile CurrentProfile;
+    FAlpenRideAnthropometry Anthro;
+    FAlpenRideCyclistState State;
+};
