@@ -128,6 +128,21 @@ public sealed class ZoneDistributionBucket
     public string Color { get; set; } = "#94a3b8";
 }
 
+public sealed class FitnessTrendPoint
+{
+    public string Date { get; set; } = string.Empty; // yyyy-MM-dd
+    public string RideId { get; set; } = string.Empty;
+    public string RideName { get; set; } = string.Empty;
+    public double? Vo2MaxRaw { get; set; }
+    public double? Vo2MaxSmoothed { get; set; }
+    public string? Vo2MaxMethod { get; set; } // power_hr | map_5m | ftp_est
+    public double? EstimatedFtpW { get; set; }
+    public double? EfficiencyFactor { get; set; } // NP / AvgHR
+    public double Ctl { get; set; }
+    public double Atl { get; set; }
+    public double Tsb { get; set; }
+}
+
 public sealed class TrainingAnalyticsReport
 {
     public int WindowDays { get; set; } = 180;
@@ -149,8 +164,44 @@ public sealed class TrainingAnalyticsReport
     public bool IsColdStart { get; set; }
     public double ConfiguredFtpW { get; set; }
     public double? EstimatedFtpW { get; set; }
+    public double? FtpDelta30dW { get; set; }
+    public double FtpWkg { get; set; }
+    public string CogganCategory { get; set; } = "Untrained";
     public double? CriticalPowerW { get; set; }
     public double? WPrimeKj { get; set; }
+    // Comprehensive Fitness, VO2max, Fatigue & Training Readiness Assessment
+    public double? CurrentVo2Max { get; set; }
+    public double? Vo2MaxDelta30d { get; set; }
+    public string Vo2MaxClassification { get; set; } = "Baseline";
+    public string FitnessTrendLabel { get; set; } = "Building";
+    public double FitnessDelta28d { get; set; }
+    public int FatigueScore { get; set; } // 0 (fresh) .. 100 (exhausted)
+    public string FatigueLabel { get; set; } = "Fresh";
+    public double Recent48hTss { get; set; }
+    public int TrainingReadinessScore { get; set; } // 0 .. 100
+    public string TrainingReadinessLabel { get; set; } = "Ready";
+    public string TrainingReadinessAdvice { get; set; } = string.Empty;
+    public double? LatestEfficiencyFactor { get; set; }
+    public double? EfficiencyFactorDelta30d { get; set; }
+    public double? AvgAerobicDecouplingPct { get; set; } // Pw:Hr cardiac drift (<5% = strong aerobic durability)
+    public double? FractionalUtilizationPct { get; set; } // eFTP / 5-min MAP %
+    public double? AvgVariabilityIndex { get; set; }      // NP / AvgPower
+    public double? AvgIntensityFactor { get; set; }
+    public double? AvgCadenceRpm { get; set; }
+    public double? ObservedMaxHrBpm { get; set; }
+    public double TotalWorkKj { get; set; }
+    public double Last7dHours { get; set; }
+    public double Last7dTss { get; set; }
+    public double TrainingMonotony7d { get; set; }        // Foster monotony (Mean / SD of daily TSS; >2.0 = monotonous stress)
+    public double TrainingStrain7d { get; set; }          // Foster strain (Weekly TSS * Monotony)
+    public int? DaysSinceLastRide { get; set; }
+    public int ActiveDaysLast28d { get; set; }
+    public double LongestRideKm { get; set; }
+    public double LongestRideHours { get; set; }
+    public double BiggestTssRide { get; set; }
+    public List<string> ExecutiveSummaryParagraphs { get; set; } = new();
+    public List<string> AnalysisInsights { get; set; } = new();
+    public List<FitnessTrendPoint> FitnessTrend { get; set; } = new();
     public string Phenotype { get; set; } = "All-Rounder";
     public string PrimaryLimiter { get; set; } = string.Empty;
     public string IntensityDiagnosis { get; set; } = string.Empty;

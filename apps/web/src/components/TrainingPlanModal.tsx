@@ -29,6 +29,20 @@ interface ZoneDistributionBucket {
   color: string;
 }
 
+interface FitnessTrendPoint {
+  date: string;
+  rideId: string;
+  rideName: string;
+  vo2MaxRaw?: number | null;
+  vo2MaxSmoothed?: number | null;
+  vo2MaxMethod?: string | null;
+  estimatedFtpW?: number | null;
+  efficiencyFactor?: number | null;
+  ctl: number;
+  atl: number;
+  tsb: number;
+}
+
 interface TrainingAnalyticsReport {
   windowDays: number;
   totalRides: number;
@@ -49,8 +63,43 @@ interface TrainingAnalyticsReport {
   isColdStart: boolean;
   configuredFtpW: number;
   estimatedFtpW?: number | null;
+  ftpDelta30dW?: number | null;
+  ftpWkg: number;
+  cogganCategory: string;
   criticalPowerW?: number | null;
   wPrimeKj?: number | null;
+  currentVo2Max?: number | null;
+  vo2MaxDelta30d?: number | null;
+  vo2MaxClassification: string;
+  fitnessTrendLabel: string;
+  fitnessDelta28d: number;
+  fatigueScore: number;
+  fatigueLabel: string;
+  recent48hTss: number;
+  trainingReadinessScore: number;
+  trainingReadinessLabel: string;
+  trainingReadinessAdvice: string;
+  latestEfficiencyFactor?: number | null;
+  efficiencyFactorDelta30d?: number | null;
+  avgAerobicDecouplingPct?: number | null;
+  fractionalUtilizationPct?: number | null;
+  avgVariabilityIndex?: number | null;
+  avgIntensityFactor?: number | null;
+  avgCadenceRpm?: number | null;
+  observedMaxHrBpm?: number | null;
+  totalWorkKj: number;
+  last7dHours: number;
+  last7dTss: number;
+  trainingMonotony7d: number;
+  trainingStrain7d: number;
+  daysSinceLastRide?: number | null;
+  activeDaysLast28d: number;
+  longestRideKm: number;
+  longestRideHours: number;
+  biggestTssRide: number;
+  executiveSummaryParagraphs: string[];
+  analysisInsights: string[];
+  fitnessTrend: FitnessTrendPoint[];
   phenotype: string;
   primaryLimiter: string;
   intensityDiagnosis: string;
@@ -285,6 +334,201 @@ function PmcChartSvg({ points, title }: { points: PmcDailyPoint[]; title: string
   );
 }
 
+function ReadinessGaugeSvg({ score }: { score: number }) {
+  const clamped = Math.max(0, Math.min(100, score));
+  const r = 40;
+  const circ = 2 * Math.PI * r;
+  const dash = (clamped / 100) * circ;
+  const color = clamped >= 80 ? '#4ade80' : clamped >= 62 ? '#38bdf8' : clamped >= 42 ? '#facc15' : '#f87171';
+  return (
+    <svg viewBox="0 0 100 100" className="tp-readiness-svg" aria-label={`Training Readiness ${clamped} out of 100`}>
+      <circle cx="50" cy="50" r={r} fill="none" stroke="rgba(148,163,184,0.18)" strokeWidth="9" />
+      <circle
+        cx="50"
+        cy="50"
+        r={r}
+        fill="none"
+        stroke={color}
+        strokeWidth="9"
+        strokeLinecap="round"
+        strokeDasharray={`${dash.toFixed(1)} ${circ.toFixed(1)}`}
+        transform="rotate(-90 50 50)"
+      />
+      <text x="50" y="48" textAnchor="middle" fontSize="22" fontWeight="900" fill="#f8fafc">
+        {clamped}
+      </text>
+      <text x="50" y="64" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#94a3b8">
+        READINESS
+      </text>
+    </svg>
+  );
+}
+
+function Vo2MaxTrendSvg({ trend }: { trend: FitnessTrendPoint[] }) {
+  const pts = trend.filter((t) => t.vo2MaxSmoothed != null);
+  if (pts.length === 0) {
+    return (
+      <div className="tp-chart-empty">
+        Import .FIT / .FIT.GZ / .ZIP rides with Power + HR (or 5-min peak efforts) to plot your VO₂max estimation over time.
+      </div>
+    );
+  }
+  const W = 360;
+  const H = 155;
+  const padL = 34;
+  const padR = 14;
+  const padT = 16;
+  const padB = 24;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+
+  const vals = pts.flatMap((p) => [p.vo2MaxSmoothed ?? 45, p.vo2MaxRaw ?? p.vo2MaxSmoothed ?? 45]);
+  const minV = Math.max(20, Math.floor((Math.min(...vals) - 3) / 5) * 5);
+  const maxV = Math.min(90, Math.ceil((Math.max(...vals) + 3) / 5) * 5);
+  const span = Math.max(10, maxV - minV);
+
+  const xOf = (i: number) => padL + (pts.length === 1 ? innerW / 2 : (i / (pts.length - 1)) * innerW);
+  const yOf = (v: number) => padT + innerH - ((v - minV) / span) * innerH;
+  const smoothPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.vo2MaxSmoothed!).toFixed(1)}`).join(' ');
+
+  return (
+    <div className="tp-chart-card">
+      <div className="tp-chart-head">
+        <span>VO₂max Estimation Over Time</span>
+        <span style={{ color: '#22d3ee', fontSize: 11 }}>ml/kg/min (EWMA + Per-Ride)</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="tp-svg-chart">
+        {[0, 0.33, 0.67, 1.0].map((f) => {
+          const val = Math.round(minV + span * f);
+          const y = yOf(val);
+          return (
+            <g key={f}>
+              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="rgba(148,163,184,0.14)" />
+              <text x={padL - 5} y={y + 3} textAnchor="end" fontSize={9} fill="#94a3b8">
+                {val}
+              </text>
+            </g>
+          );
+        })}
+        {pts.map((p, i) =>
+          p.vo2MaxRaw != null ? (
+            <circle
+              key={`raw-${p.rideId}-${i}`}
+              cx={xOf(i)}
+              cy={yOf(p.vo2MaxRaw)}
+              r={2.4}
+              fill="rgba(34, 211, 238, 0.38)"
+            />
+          ) : null,
+        )}
+        {pts.length >= 2 && <path d={smoothPath} fill="none" stroke="#22d3ee" strokeWidth={2.4} />}
+        {pts.map((p, i) => (
+          <circle
+            key={`sm-${p.rideId}-${i}`}
+            cx={xOf(i)}
+            cy={yOf(p.vo2MaxSmoothed!)}
+            r={pts.length <= 16 ? 3.0 : 1.8}
+            fill="#22d3ee"
+          />
+        ))}
+        <text x={padL} y={H - 6} fontSize={9} fill="#94a3b8">
+          {pts[0]?.date}
+        </text>
+        <text x={W - padR} y={H - 6} textAnchor="end" fontSize={9} fill="#94a3b8">
+          {pts[pts.length - 1]?.date}
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+function FtpAndEfficiencyTrendSvg({ trend }: { trend: FitnessTrendPoint[] }) {
+  const ftpPts = trend.filter((t) => t.estimatedFtpW != null);
+  const efPts = trend.filter((t) => t.efficiencyFactor != null);
+  if (ftpPts.length === 0 && efPts.length === 0) {
+    return (
+      <div className="tp-chart-empty">
+        Import power-metered .FIT / .FIT.GZ / .ZIP rides to track Estimated FTP (W) &amp; Aerobic Efficiency (NP/HR) over time.
+      </div>
+    );
+  }
+  const W = 360;
+  const H = 155;
+  const padL = 36;
+  const padR = 32;
+  const padT = 16;
+  const padB = 24;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+
+  const ftpVals = ftpPts.map((p) => p.estimatedFtpW!);
+  const minF = ftpVals.length > 0 ? Math.max(80, Math.floor((Math.min(...ftpVals) - 15) / 10) * 10) : 150;
+  const maxF = ftpVals.length > 0 ? Math.ceil((Math.max(...ftpVals) + 15) / 10) * 10 : 300;
+  const spanF = Math.max(20, maxF - minF);
+
+  const efVals = efPts.map((p) => p.efficiencyFactor!);
+  const minE = efVals.length > 0 ? Math.max(0.5, Math.floor((Math.min(...efVals) - 0.15) * 10) / 10) : 1.0;
+  const maxE = efVals.length > 0 ? Math.ceil((Math.max(...efVals) + 0.15) * 10) / 10 : 2.2;
+  const spanE = Math.max(0.3, maxE - minE);
+
+  const xOf = (idx: number, len: number) => padL + (len <= 1 ? innerW / 2 : (idx / (len - 1)) * innerW);
+  const yFtp = (v: number) => padT + innerH - ((v - minF) / spanF) * innerH;
+  const yEf = (v: number) => padT + innerH - ((v - minE) / spanE) * innerH;
+
+  const ftpPath = ftpPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i, ftpPts.length).toFixed(1)},${yFtp(p.estimatedFtpW!).toFixed(1)}`).join(' ');
+  const efPath = efPts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i, efPts.length).toFixed(1)},${yEf(p.efficiencyFactor!).toFixed(1)}`).join(' ');
+  const dateSource = ftpPts.length >= efPts.length ? ftpPts : efPts;
+
+  return (
+    <div className="tp-chart-card">
+      <div className="tp-chart-head">
+        <span>eFTP &amp; Aerobic Efficiency (EF) Over Time</span>
+        <div className="tp-chart-legend">
+          <span style={{ color: '#fb923c' }}>● eFTP (W)</span>
+          <span style={{ color: '#4ade80' }}>● EF (W/bpm)</span>
+        </div>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="tp-svg-chart">
+        {[0, 0.5, 1.0].map((f) => {
+          const valF = Math.round(minF + spanF * f);
+          const valE = (minE + spanE * f).toFixed(2);
+          const y = padT + innerH - f * innerH;
+          return (
+            <g key={f}>
+              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="rgba(148,163,184,0.14)" />
+              <text x={padL - 5} y={y + 3} textAnchor="end" fontSize={9} fill="#fb923c">
+                {valF}
+              </text>
+              {efVals.length > 0 && (
+                <text x={W - padR + 4} y={y + 3} textAnchor="start" fontSize={8.5} fill="#4ade80">
+                  {valE}
+                </text>
+              )}
+            </g>
+          );
+        })}
+        {efPts.length >= 2 && <path d={efPath} fill="none" stroke="#4ade80" strokeWidth={1.8} opacity={0.9} />}
+        {ftpPts.length >= 2 && <path d={ftpPath} fill="none" stroke="#fb923c" strokeWidth={2.4} />}
+        {ftpPts.map((p, i) => (
+          <circle
+            key={`ftp-${p.rideId}-${i}`}
+            cx={xOf(i, ftpPts.length)}
+            cy={yFtp(p.estimatedFtpW!)}
+            r={ftpPts.length <= 16 ? 3.0 : 1.8}
+            fill="#fb923c"
+          />
+        ))}
+        <text x={padL} y={H - 6} fontSize={9} fill="#94a3b8">
+          {dateSource[0]?.date}
+        </text>
+        <text x={W - padR} y={H - 6} textAnchor="end" fontSize={9} fill="#94a3b8">
+          {dateSource[dateSource.length - 1]?.date}
+        </text>
+      </svg>
+    </div>
+  );
+}
+
 function PowerCurveSvg({ curve }: { curve: PowerDurationPoint[] }) {
   const valid = curve.filter((c) => c.watts > 0);
   if (valid.length === 0) {
@@ -367,6 +611,7 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
   const [analytics, setAnalytics] = useState<TrainingAnalyticsReport | null>(null);
   const [activePlan, setActivePlan] = useState<TrainingPlan | null>(null);
   const [loading, setLoading] = useState(true);
+  const [analyzing, setAnalyzing] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [importingFiles, setImportingFiles] = useState(false);
 
@@ -496,6 +741,32 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
       setBannerMsg(err instanceof Error ? err.message : 'Activity import failed.');
     } finally {
       setImportingFiles(false);
+    }
+  };
+
+  const handleRunFitnessAnalysis = async () => {
+    setAnalyzing(true);
+    setBannerMsg(null);
+    try {
+      const resp = await fetch('/api/training/analytics?days=180');
+      if (resp.ok) {
+        const d = (await resp.json()) as { report?: TrainingAnalyticsReport };
+        if (d.report) {
+          setAnalytics(d.report);
+          setActiveTab('analytics');
+          setBannerMsg(
+            `Analyzed ${d.report.totalRides} rides (${d.report.powerRides} with power): ` +
+              `Fitness CTL ${d.report.currentCtl.toFixed(1)} (${d.report.fitnessTrendLabel}) · ` +
+              `Readiness ${d.report.trainingReadinessScore}/100 · ` +
+              `VO₂max ${d.report.currentVo2Max?.toFixed(1) ?? '--'} ml/kg/min · ` +
+              `FTP ${Math.round(d.report.estimatedFtpW ?? d.report.configuredFtpW)} W.`,
+          );
+        }
+      }
+    } catch (err) {
+      setBannerMsg(err instanceof Error ? err.message : 'Fitness analysis failed.');
+    } finally {
+      setAnalyzing(false);
     }
   };
 
@@ -679,7 +950,7 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
             className={`tp-tab ${activeTab === 'analytics' ? 'is-active' : ''}`}
             onClick={() => setActiveTab('analytics')}
           >
-            6-Month Fitness &amp; PMC
+            Fitness Analysis &amp; PMC
           </button>
           <button
             type="button"
@@ -734,6 +1005,15 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    className="btn-analyze"
+                    disabled={analyzing || loading}
+                    onClick={() => void handleRunFitnessAnalysis()}
+                    title="Analyze all imported .FIT rides for fitness trend, VO2max over time, fatigue, readiness & FTP"
+                  >
+                    {analyzing ? 'Analyzing Rides…' : 'Analyze Fitness'}
+                  </button>
+                  <button
+                    type="button"
                     className="btn-secondary"
                     onClick={() => void handleDeduplicateHistory()}
                     title="Scan history and merge/remove overlapping or dual-recorded duplicate rides"
@@ -767,42 +1047,73 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
               </div>
 
               {loading && !analytics ? (
-                <div className="tp-chart-empty">Computing 180-day Banister PMC &amp; Power Duration Curve…</div>
+                <div className="tp-chart-empty">Computing 180-day Fitness Analysis, VO₂max Trend, Readiness &amp; Power Duration Curve…</div>
               ) : analytics ? (
                 <>
-                  {/* KPI Tile Strip */}
+                  {/* Hero Training Readiness & Physiological Status Card */}
+                  <div className="tp-readiness-hero">
+                    <div className="tp-readiness-left">
+                      <ReadinessGaugeSvg score={analytics.trainingReadinessScore} />
+                      <div className="tp-readiness-copy">
+                        <div className="tp-readiness-kicker">TRAINING READINESS &amp; CURRENT FORM</div>
+                        <div className="tp-readiness-label">{analytics.trainingReadinessLabel}</div>
+                        <p className="tp-readiness-advice">{analytics.trainingReadinessAdvice}</p>
+                        <div className="tp-readiness-pills">
+                          <span className="tp-pill-trend">
+                            Trend: <strong>{analytics.fitnessTrendLabel}</strong> ({analytics.fitnessDelta28d >= 0 ? '+' : ''}
+                            {analytics.fitnessDelta28d.toFixed(1)} CTL / 28d)
+                          </span>
+                          <span className="tp-pill-fatigue">
+                            Fatigue: <strong>{analytics.fatigueLabel}</strong> ({analytics.fatigueScore}/100 · 48h {Math.round(analytics.recent48hTss)} TSS)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Primary Physiological KPI Tile Strip */}
                   <div className="tp-kpi-grid">
                     <div className="tp-kpi">
                       <span className="tp-kpi-lbl">FITNESS (CTL 42d)</span>
                       <strong className="tp-kpi-val" style={{ color: '#38bdf8' }}>
                         {analytics.currentCtl.toFixed(1)}
                       </strong>
-                      <span className="tp-kpi-sub">Ramp {analytics.rampRate4Wk >= 0 ? '+' : ''}{analytics.rampRate4Wk.toFixed(1)}/wk</span>
-                    </div>
-                    <div className="tp-kpi">
-                      <span className="tp-kpi-lbl">FATIGUE (ATL 7d)</span>
-                      <strong className="tp-kpi-val" style={{ color: '#f472b6' }}>
-                        {analytics.currentAtl.toFixed(1)}
-                      </strong>
-                      <span className="tp-kpi-sub">ACWR {analytics.acwr.toFixed(2)}</span>
-                    </div>
-                    <div className="tp-kpi">
-                      <span className="tp-kpi-lbl">FORM (TSB)</span>
-                      <strong
-                        className="tp-kpi-val"
-                        style={{ color: analytics.currentTsb >= 0 ? '#4ade80' : analytics.currentTsb < -20 ? '#f87171' : '#facc15' }}
-                      >
-                        {analytics.currentTsb >= 0 ? '+' : ''}
-                        {analytics.currentTsb.toFixed(1)}
-                      </strong>
                       <span className="tp-kpi-sub">
-                        {analytics.currentTsb > 5 ? 'Fresh / Race Ready' : analytics.currentTsb < -20 ? 'Overreached' : 'Productive Load'}
+                        {analytics.fitnessTrendLabel} · {analytics.rampRate4Wk >= 0 ? '+' : ''}
+                        {analytics.rampRate4Wk.toFixed(1)}/wk
                       </span>
                     </div>
                     <div className="tp-kpi">
-                      <span className="tp-kpi-lbl">ESTIMATED FTP (eFTP)</span>
+                      <span className="tp-kpi-lbl">FATIGUE &amp; FORM</span>
+                      <strong className="tp-kpi-val" style={{ color: '#f472b6' }}>
+                        {analytics.currentAtl.toFixed(1)}{' '}
+                        <small style={{ fontSize: 12, color: analytics.currentTsb >= 0 ? '#4ade80' : '#facc15' }}>
+                          TSB {analytics.currentTsb >= 0 ? '+' : ''}
+                          {analytics.currentTsb.toFixed(0)}
+                        </small>
+                      </strong>
+                      <span className="tp-kpi-sub">
+                        ACWR {analytics.acwr.toFixed(2)} · {analytics.fatigueLabel}
+                      </span>
+                    </div>
+                    <div className="tp-kpi">
+                      <span className="tp-kpi-lbl">EST. VO₂MAX</span>
+                      <strong className="tp-kpi-val" style={{ color: '#22d3ee' }}>
+                        {analytics.currentVo2Max != null ? analytics.currentVo2Max.toFixed(1) : '--'}
+                        <small style={{ fontSize: 10, color: '#94a3b8' }}> ml/kg</small>
+                      </strong>
+                      <span className="tp-kpi-sub">
+                        {analytics.vo2MaxClassification}
+                        {analytics.vo2MaxDelta30d != null
+                          ? ` · ${analytics.vo2MaxDelta30d >= 0 ? '+' : ''}${analytics.vo2MaxDelta30d.toFixed(1)} (30d)`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="tp-kpi">
+                      <span className="tp-kpi-lbl">ESTIMATED FTP</span>
                       <strong className="tp-kpi-val" style={{ color: '#fb923c' }}>
                         {analytics.estimatedFtpW ? `${Math.round(analytics.estimatedFtpW)} W` : `${profile.ftpW} W`}
+                        <small style={{ fontSize: 11, color: '#cbd5e1' }}> {analytics.ftpWkg.toFixed(2)} W/kg</small>
                       </strong>
                       <span className="tp-kpi-sub">
                         {analytics.estimatedFtpW && Math.abs(analytics.estimatedFtpW - profile.ftpW) >= 4 ? (
@@ -811,36 +1122,129 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
                             className="tp-inline-link"
                             onClick={() => onUpdateProfile({ ftpW: Math.round(analytics.estimatedFtpW!) })}
                           >
-                            Apply to Profile ({profile.ftpW}W → {Math.round(analytics.estimatedFtpW)}W)
+                            Apply ({profile.ftpW}W → {Math.round(analytics.estimatedFtpW)}W)
                           </button>
                         ) : (
-                          `CP ${analytics.criticalPowerW ? Math.round(analytics.criticalPowerW) : '--'} W · W′ ${analytics.wPrimeKj?.toFixed(1) ?? '--'} kJ`
+                          `${analytics.cogganCategory}${analytics.ftpDelta30dW != null ? ` · ${analytics.ftpDelta30dW >= 0 ? '+' : ''}${analytics.ftpDelta30dW}W (30d)` : ''}`
                         )}
+                      </span>
+                    </div>
+                    <div className="tp-kpi">
+                      <span className="tp-kpi-lbl">AEROBIC EFFICIENCY</span>
+                      <strong className="tp-kpi-val" style={{ color: '#4ade80' }}>
+                        {analytics.latestEfficiencyFactor != null ? analytics.latestEfficiencyFactor.toFixed(2) : '--'}
+                        <small style={{ fontSize: 10, color: '#94a3b8' }}> W/bpm</small>
+                      </strong>
+                      <span className="tp-kpi-sub">
+                        CP {analytics.criticalPowerW ? Math.round(analytics.criticalPowerW) : '--'}W · W′ {analytics.wPrimeKj?.toFixed(1) ?? '--'} kJ
                       </span>
                     </div>
                     <div className="tp-kpi">
                       <span className="tp-kpi-lbl">6-MONTH VOLUME</span>
                       <strong className="tp-kpi-val">{analytics.totalHours.toFixed(1)} h</strong>
                       <span className="tp-kpi-sub">
-                        {analytics.totalRides} rides · {analytics.avgWeeklyHours28d.toFixed(1)} h/wk (28d)
+                        {analytics.totalRides} rides · {analytics.avgWeeklyHours28d.toFixed(1)} h/wk · {Math.round(analytics.consistencyPct)}% cons.
                       </span>
-                    </div>
-                    <div className="tp-kpi">
-                      <span className="tp-kpi-lbl">PHENOTYPE &amp; LIMITER</span>
-                      <strong className="tp-kpi-val" style={{ fontSize: 15 }}>
-                        {analytics.phenotype}
-                      </strong>
-                      <span className="tp-kpi-sub">Focus: {analytics.primaryLimiter || 'Aerobic Base'}</span>
                     </div>
                   </div>
 
-                  {/* 180-Day PMC Chart */}
-                  <PmcChartSvg points={analytics.pmcHistory} title="180-Day Banister Performance Management Chart (PMC)" />
+                  {/* Coach's Narrative Textual Summary */}
+                  {analytics.executiveSummaryParagraphs && analytics.executiveSummaryParagraphs.length > 0 && (
+                    <div className="tp-summary-prose-card">
+                      <div className="tp-chart-head">
+                        <span>Coach&apos;s Textual Summary &amp; Physiological Assessment ({analytics.phenotype})</span>
+                        <span style={{ fontSize: 11, color: '#7dd3fc' }}>
+                          {analytics.totalRides} rides · {analytics.totalDistanceKm.toFixed(0)} km · +{Math.round(analytics.totalAscentM)} m · {Math.round(analytics.totalTss)} TSS
+                        </span>
+                      </div>
+                      <div className="tp-prose-paragraphs">
+                        {analytics.executiveSummaryParagraphs.map((para, idx) => (
+                          <p key={idx}>{para}</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
-                  {/* Power Duration Curve + Seiler 3-Zone Audit Side by Side */}
+                  {/* VO2max Over Time + eFTP & Aerobic Efficiency Over Time */}
+                  <div className="tp-two-col">
+                    <Vo2MaxTrendSvg trend={analytics.fitnessTrend} />
+                    <FtpAndEfficiencyTrendSvg trend={analytics.fitnessTrend} />
+                  </div>
+
+                  {/* 180-Day PMC Chart */}
+                  <PmcChartSvg points={analytics.pmcHistory} title="180-Day Banister Performance Management Chart (Fitness · Fatigue · Form)" />
+
+                  {/* Complete Calculable Physiological Metrics Matrix */}
+                  <div className="tp-metrics-matrix">
+                    <div className="tp-metric-group">
+                      <div className="tp-metric-group-title">Training Load &amp; Recovery</div>
+                      <div className="tp-metric-line"><span>Fitness (CTL 42d)</span><strong>{analytics.currentCtl.toFixed(1)} ({analytics.fitnessDelta28d >= 0 ? '+' : ''}{analytics.fitnessDelta28d.toFixed(1)} / 28d)</strong></div>
+                      <div className="tp-metric-line"><span>Fatigue (ATL 7d)</span><strong>{analytics.currentAtl.toFixed(1)} ({analytics.fatigueScore}/100)</strong></div>
+                      <div className="tp-metric-line"><span>Form (TSB)</span><strong>{analytics.currentTsb >= 0 ? '+' : ''}{analytics.currentTsb.toFixed(1)}</strong></div>
+                      <div className="tp-metric-line"><span>ACWR (ATL / CTL)</span><strong>{analytics.acwr.toFixed(2)}</strong></div>
+                      <div className="tp-metric-line"><span>4-Week Ramp Rate</span><strong>{analytics.rampRate4Wk >= 0 ? '+' : ''}{analytics.rampRate4Wk.toFixed(1)} CTL/wk</strong></div>
+                      <div className="tp-metric-line"><span>48h / 7d Load</span><strong>{Math.round(analytics.recent48hTss)} / {Math.round(analytics.last7dTss)} TSS ({analytics.last7dHours.toFixed(1)} h)</strong></div>
+                      <div className="tp-metric-line"><span>Foster Monotony / Strain</span><strong>{analytics.trainingMonotony7d.toFixed(2)} / {Math.round(analytics.trainingStrain7d)}</strong></div>
+                    </div>
+
+                    <div className="tp-metric-group">
+                      <div className="tp-metric-group-title">Power, FTP &amp; Anaerobic</div>
+                      <div className="tp-metric-line"><span>Estimated / Config FTP</span><strong>{analytics.estimatedFtpW ? `${Math.round(analytics.estimatedFtpW)} W` : '--'} / {Math.round(analytics.configuredFtpW)} W</strong></div>
+                      <div className="tp-metric-line"><span>Relative FTP (W/kg)</span><strong>{analytics.ftpWkg.toFixed(2)} W/kg ({analytics.cogganCategory})</strong></div>
+                      <div className="tp-metric-line"><span>FTP 30-Day Trend</span><strong>{analytics.ftpDelta30dW != null ? `${analytics.ftpDelta30dW >= 0 ? '+' : ''}${analytics.ftpDelta30dW} W` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Critical Power (CP) / W′</span><strong>{analytics.criticalPowerW ? `${Math.round(analytics.criticalPowerW)} W` : '--'} / {analytics.wPrimeKj != null ? `${analytics.wPrimeKj.toFixed(1)} kJ` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Fractional Util (FTP/5m)</span><strong>{analytics.fractionalUtilizationPct != null ? `${analytics.fractionalUtilizationPct.toFixed(1)}%` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Avg IF / Variability (VI)</span><strong>{analytics.avgIntensityFactor != null ? analytics.avgIntensityFactor.toFixed(2) : '--'} / {analytics.avgVariabilityIndex != null ? analytics.avgVariabilityIndex.toFixed(2) : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Total Mechanical Work</span><strong>{Math.round(analytics.totalWorkKj).toLocaleString()} kJ</strong></div>
+                    </div>
+
+                    <div className="tp-metric-group">
+                      <div className="tp-metric-group-title">Cardiovascular &amp; Durability</div>
+                      <div className="tp-metric-line"><span>Est. VO₂max</span><strong>{analytics.currentVo2Max != null ? `${analytics.currentVo2Max.toFixed(1)} ml/kg/min` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>VO₂max Class / 30d Δ</span><strong>{analytics.vo2MaxClassification}{analytics.vo2MaxDelta30d != null ? ` (${analytics.vo2MaxDelta30d >= 0 ? '+' : ''}${analytics.vo2MaxDelta30d.toFixed(1)})` : ''}</strong></div>
+                      <div className="tp-metric-line"><span>Efficiency Factor (NP/HR)</span><strong>{analytics.latestEfficiencyFactor != null ? `${analytics.latestEfficiencyFactor.toFixed(2)} W/bpm` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>EF 30-Day Change</span><strong>{analytics.efficiencyFactorDelta30d != null ? `${analytics.efficiencyFactorDelta30d >= 0 ? '+' : ''}${analytics.efficiencyFactorDelta30d.toFixed(2)}` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Aerobic Decoupling (Pw:Hr)</span><strong>{analytics.avgAerobicDecouplingPct != null ? `${analytics.avgAerobicDecouplingPct.toFixed(1)}%` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Observed Peak HR</span><strong>{analytics.observedMaxHrBpm != null ? `${Math.round(analytics.observedMaxHrBpm)} bpm` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Average Cadence</span><strong>{analytics.avgCadenceRpm != null ? `${Math.round(analytics.avgCadenceRpm)} rpm` : '--'}</strong></div>
+                    </div>
+
+                    <div className="tp-metric-group">
+                      <div className="tp-metric-group-title">Volume, Peaks &amp; Consistency</div>
+                      <div className="tp-metric-line"><span>Rides (Power / HR-Only)</span><strong>{analytics.totalRides} ({analytics.powerRides} / {analytics.hrOnlyRides})</strong></div>
+                      <div className="tp-metric-line"><span>6-Month Distance / Ascent</span><strong>{analytics.totalDistanceKm.toFixed(0)} km / +{Math.round(analytics.totalAscentM)} m</strong></div>
+                      <div className="tp-metric-line"><span>28-Day Weekly Avg</span><strong>{analytics.avgWeeklyHours28d.toFixed(1)} h · {Math.round(analytics.avgWeeklyTss28d)} TSS/wk</strong></div>
+                      <div className="tp-metric-line"><span>Active Days (28d) / Consist.</span><strong>{analytics.activeDaysLast28d} d · {Math.round(analytics.consistencyPct)}% wks</strong></div>
+                      <div className="tp-metric-line"><span>Days Since Last Ride</span><strong>{analytics.daysSinceLastRide != null ? `${analytics.daysSinceLastRide} d` : '--'}</strong></div>
+                      <div className="tp-metric-line"><span>Longest Ride</span><strong>{analytics.longestRideKm.toFixed(1)} km ({analytics.longestRideHours.toFixed(1)} h)</strong></div>
+                      <div className="tp-metric-line"><span>Single Biggest Load</span><strong>{Math.round(analytics.biggestTssRide)} TSS</strong></div>
+                    </div>
+                  </div>
+
+                  {/* Power Duration Curve + Mean Maximal Power Table */}
                   <div className="tp-two-col">
                     <PowerCurveSvg curve={analytics.powerCurve} />
 
+                    <div className="tp-chart-card">
+                      <div className="tp-chart-head">
+                        <span>Peak Power Benchmarks (5s – 60m)</span>
+                        <span style={{ fontSize: 11, color: '#94a3b8' }}>Watts · W/kg · Achieved</span>
+                      </div>
+                      <div className="tp-pdc-table">
+                        {analytics.powerCurve.map((pt) => (
+                          <div key={pt.label} className="tp-pdc-row">
+                            <span className="tp-pdc-dur">{pt.label}</span>
+                            <strong className="tp-pdc-w">{pt.watts > 0 ? `${Math.round(pt.watts)} W` : '--'}</strong>
+                            <span className="tp-pdc-wkg">{pt.watts > 0 ? `${pt.wattsPerKg.toFixed(2)} W/kg` : '--'}</span>
+                            <span className="tp-pdc-date">{pt.sourceDate ?? '--'}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Seiler 3-Zone Polarized Audit + Coggan 7-Zone Distribution Side by Side */}
+                  <div className="tp-two-col">
                     <div className="tp-chart-card">
                       <div className="tp-chart-head">
                         <span>Seiler 3-Zone Intensity Distribution</span>
@@ -871,6 +1275,28 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
                       {analytics.intensityDiagnosis && (
                         <div className="tp-diagnosis">{analytics.intensityDiagnosis}</div>
                       )}
+                    </div>
+
+                    <div className="tp-chart-card">
+                      <div className="tp-chart-head">
+                        <span>Coggan 7-Zone Time-in-Zone Breakdown</span>
+                        <span style={{ fontSize: 11, color: '#94a3b8' }}>Minutes &amp; Share</span>
+                      </div>
+                      <div className="tp-coggan-bars">
+                        {analytics.cogganZones.map((z) => (
+                          <div key={z.label} className="tp-coggan-row">
+                            <span className="tp-coggan-lbl">{z.label}</span>
+                            <div className="tp-coggan-track">
+                              <div
+                                className="tp-coggan-fill"
+                                style={{ width: `${Math.min(100, Math.max(z.minutes > 0 ? 2 : 0, z.percent))}%`, background: z.color }}
+                              />
+                            </div>
+                            <span className="tp-zone-pct">{z.percent.toFixed(0)}%</span>
+                            <span className="tp-zone-min">{Math.round(z.minutes)}m</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </>

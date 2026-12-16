@@ -1467,28 +1467,41 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
-                className="btn-secondary"
+                className="btn-analyze"
                 style={{ fontSize: 11, padding: '7px 8px' }}
                 onClick={() => {
                   setTrainingPlanTab('analytics');
                   setShowTrainingPlan(true);
                 }}
               >
-                Training Plan
+                Fitness Analysis
               </button>
             </div>
-            <button
-              type="button"
-              className={stravaStatus?.connected ? 'btn-strava-connected' : 'btn-strava-outline'}
-              onClick={() => {
-                setTrainingPlanTab('strava');
-                setShowTrainingPlan(true);
-              }}
-            >
-              {stravaStatus?.connected
-                ? `Strava Connected · ${stravaStatus.athleteName || 'Synced'} (${stravaStatus.syncedRideCount} rides)`
-                : 'Connect Strava (6-Mo Sync & .FIT Upload)'}
-            </button>
+            <div className="exercise-bar">
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: 11, padding: '7px 8px' }}
+                onClick={() => {
+                  setTrainingPlanTab('builder');
+                  setShowTrainingPlan(true);
+                }}
+              >
+                Training Plan
+              </button>
+              <button
+                type="button"
+                className={stravaStatus?.connected ? 'btn-strava-connected' : 'btn-strava-outline'}
+                onClick={() => {
+                  setTrainingPlanTab('strava');
+                  setShowTrainingPlan(true);
+                }}
+              >
+                {stravaStatus?.connected
+                  ? `Strava (${stravaStatus.syncedRideCount})`
+                  : 'Strava Connect'}
+              </button>
+            </div>
             {isRecording && (
               <div className="hint-text">
                 Recording: {formatDuration(recordingElapsedSec)} · {(recordingDistM / 1000).toFixed(2)} km

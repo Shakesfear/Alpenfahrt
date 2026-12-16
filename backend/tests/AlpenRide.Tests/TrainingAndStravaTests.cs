@@ -345,6 +345,21 @@ public sealed class TrainingAndStravaTests
             Assert.Equal(7, report.PowerCurve.Count);
             Assert.Equal(3, report.SeilerZones.Count);
             Assert.Equal(7, report.CogganZones.Count);
+            Assert.NotNull(report.CurrentVo2Max);
+            Assert.InRange(report.CurrentVo2Max!.Value, 32, 75);
+            Assert.NotEmpty(report.FitnessTrend);
+            Assert.All(report.FitnessTrend, pt => Assert.NotNull(pt.Vo2MaxSmoothed));
+            Assert.InRange(report.TrainingReadinessScore, 5, 99);
+            Assert.InRange(report.FatigueScore, 0, 100);
+            Assert.False(string.IsNullOrWhiteSpace(report.FitnessTrendLabel));
+            Assert.False(string.IsNullOrWhiteSpace(report.TrainingReadinessAdvice));
+            Assert.True(report.AnalysisInsights.Count >= 4);
+            Assert.Equal(3, report.ExecutiveSummaryParagraphs.Count);
+            Assert.True(report.TotalWorkKj > 0);
+            Assert.NotNull(report.AvgAerobicDecouplingPct);
+            Assert.NotNull(report.ObservedMaxHrBpm);
+            Assert.NotNull(report.AvgVariabilityIndex);
+            Assert.True(report.ActiveDaysLast28d > 0);
         }
         finally
         {

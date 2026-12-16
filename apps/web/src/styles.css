@@ -2548,3 +2548,237 @@ body,
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding-top: 6px;
 }
+
+/* === Fitness Analysis Readiness Hero & Insights === */
+.btn-analyze {
+  background: rgba(14, 165, 233, 0.24);
+  color: #e0f2fe;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.btn-analyze:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.4);
+  color: #ffffff;
+}
+
+.btn-analyze:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tp-readiness-hero {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(15, 23, 42, 0.85));
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 12px;
+  padding: 12px 16px;
+}
+
+.tp-readiness-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.tp-readiness-svg {
+  width: 86px;
+  height: 86px;
+  flex-shrink: 0;
+}
+
+.tp-readiness-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tp-readiness-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  color: #7dd3fc;
+}
+
+.tp-readiness-label {
+  font-size: 17px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.tp-readiness-advice {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+
+.tp-readiness-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.tp-pill-trend,
+.tp-pill-fatigue {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+
+.tp-insights-card {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  border-radius: 11px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tp-insights-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: #e2e8f0;
+  line-height: 1.45;
+}
+
+.tp-summary-prose-card {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 11px;
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tp-prose-paragraphs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tp-prose-paragraphs p {
+  margin: 0;
+  font-size: 12px;
+  color: #e2e8f0;
+  line-height: 1.55;
+}
+
+.tp-metrics-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tp-metric-group {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tp-metric-group-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #7dd3fc;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 5px;
+  margin-bottom: 2px;
+}
+
+.tp-metric-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.tp-metric-line strong {
+  color: #f8fafc;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.tp-pdc-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tp-pdc-row {
+  display: grid;
+  grid-template-columns: 44px 72px 84px 1fr;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.tp-pdc-dur { font-weight: 800; color: #7dd3fc; }
+.tp-pdc-w { color: #fb923c; font-variant-numeric: tabular-nums; }
+.tp-pdc-wkg { color: #e2e8f0; font-variant-numeric: tabular-nums; }
+.tp-pdc-date { color: #94a3b8; text-align: right; font-variant-numeric: tabular-nums; }
+
+.tp-coggan-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tp-coggan-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+.tp-coggan-lbl {
+  width: 96px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-coggan-track {
+  flex: 1;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.tp-coggan-fill {
+  height: 100%;
+  border-radius: 999px;
+}
