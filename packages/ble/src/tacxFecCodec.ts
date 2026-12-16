@@ -78,6 +78,27 @@ export function encodeFecTrackResistance(
 }
 
 /**
+ * ANT+ FE-C Data Page 49 (0x31): Target Power (ERG mode, 0.25 W resolution).
+ * Fallback ERG channel when a Tacx trainer connects over FE-C rather than FTMS 0x1826.
+ */
+export function encodeFecTargetPower(watts: number): Uint8Array<ArrayBuffer> {
+  const page = new Uint8Array(8);
+  const clampedW = Math.max(0, Math.min(4000, watts));
+  const rawQuarterW = Math.round(clampedW * 4);
+
+  page[0] = 0x31; // Page 49 (Target Power)
+  page[1] = 0xff;
+  page[2] = 0xff;
+  page[3] = 0xff;
+  page[4] = 0xff;
+  page[5] = 0xff;
+  page[6] = rawQuarterW & 0xff;
+  page[7] = (rawQuarterW >> 8) & 0xff;
+
+  return wrapAntFecFrame(page);
+}
+
+/**
  * Tacx NEO Road Feel Command (Manufacturer-Specific Page 0xFC / 252).
  * Triggers physical motor-pulsed vibrations on Tacx NEO Bike / NEO 2T when riding
  * cobblestones (Gotthard Tremola), alpine gravel, concrete slabs, or wooden bridges.

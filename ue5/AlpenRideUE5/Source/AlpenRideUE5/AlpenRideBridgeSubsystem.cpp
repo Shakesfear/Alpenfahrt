@@ -195,6 +195,26 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         Root->TryGetBoolField(TEXT("showCockpit"), LatestPose.bShowCockpit);
         Root->TryGetStringField(TEXT("surface"), LatestPose.Surface);
         Root->TryGetStringField(TEXT("structure"), LatestPose.Structure);
+
+        LatestPose.bWorkoutActive = false;
+        LatestPose.WorkoutTargetW = 0.0f;
+        LatestPose.WorkoutBlockRemainingSec = 0;
+        LatestPose.WorkoutTotalRemainingSec = 0;
+        LatestPose.WorkoutNextZone = 0;
+        LatestPose.WorkoutArchDistM = -1.0;
+        Root->TryGetBoolField(TEXT("workoutActive"), LatestPose.bWorkoutActive);
+        double WkNum = 0.0;
+        if (Root->TryGetNumberField(TEXT("workoutTargetW"), WkNum))
+            LatestPose.WorkoutTargetW = static_cast<float>(WkNum);
+        if (Root->TryGetNumberField(TEXT("workoutBlockRemainingSec"), WkNum))
+            LatestPose.WorkoutBlockRemainingSec = FMath::RoundToInt(WkNum);
+        if (Root->TryGetNumberField(TEXT("workoutTotalRemainingSec"), WkNum))
+            LatestPose.WorkoutTotalRemainingSec = FMath::RoundToInt(WkNum);
+        if (Root->TryGetNumberField(TEXT("workoutNextZone"), WkNum))
+            LatestPose.WorkoutNextZone = FMath::RoundToInt(WkNum);
+        if (Root->TryGetNumberField(TEXT("workoutArchDistM"), WkNum))
+            LatestPose.WorkoutArchDistM = WkNum;
+
         OnRiderPoseUpdated.Broadcast(LatestPose);
     }
     else if (MsgType == TEXT("route_ref"))

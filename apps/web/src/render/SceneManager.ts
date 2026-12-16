@@ -117,6 +117,26 @@ export class SceneManager {
   private readonly audio: AudioEngine;
   private readonly physics: CyclingPhysicsEngine;
   private readonly ble: BleDeviceManager;
+  private readonly workoutArchGroup = new THREE.Group();
+  private readonly workoutArchBeamMat: THREE.MeshStandardMaterial;
+  private readonly workoutArchCurtainMat: THREE.MeshBasicMaterial;
+  private workoutArchActive = false;
+  private workoutArchDistM = -1;
+  private readonly archStationScratch: RouteStation = {
+    distanceM: 0,
+    lat: 46.556,
+    lon: 8.567,
+    east: 2686000,
+    north: 1156000,
+    elevationM: 1170,
+    grade: 0,
+    curvature: 0,
+    headingRad: 0,
+    roadWidthM: 6,
+    surface: 'asphalt',
+    structure: 'normal',
+  };
+  private readonly archPosScratch = { x: 0, y: 0, z: 0 };
 
   private route: RoutePackage | null = null;
   private routeLoadVersion = 0;
@@ -209,6 +229,39 @@ export class SceneManager {
     this.computeForest = new ComputeForestSystem();
     this.computeForest.group.visible = false;
     this.audio = new AudioEngine();
+
+    // Sleek 3D translucent glowing Workout Section Arch spanning the road ahead of each interval transition
+    const pillarMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.35,
+      metalness: 0.72,
+    });
+    this.workoutArchBeamMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.9,
+      roughness: 0.25,
+      metalness: 0.3,
+    });
+    this.workoutArchCurtainMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const pillarGeom = new THREE.BoxGeometry(0.28, 4.6, 0.28);
+    const leftPillar = new THREE.Mesh(pillarGeom, pillarMat);
+    leftPillar.position.set(-3.4, 2.3, 0);
+    const rightPillar = new THREE.Mesh(pillarGeom, pillarMat);
+    rightPillar.position.set(3.4, 2.3, 0);
+    const topBeam = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.44, 0.36), this.workoutArchBeamMat);
+    topBeam.position.set(0, 4.55, 0);
+    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 4.2), this.workoutArchCurtainMat);
+    curtain.position.set(0, 2.2, 0);
+    this.workoutArchGroup.add(leftPillar, rightPillar, topBeam, curtain);
+    this.workoutArchGroup.visible = false;
+
     this.scene.add(
       this.terrain.group,
       this.roadNetwork.group,
@@ -221,6 +274,7 @@ export class SceneManager {
       this.groundClutter.group,
       this.computeGrass.group,
       this.computeForest.group,
+      this.workoutArchGroup,
     );
 
     const initialProfile = loadSavedRiderProfile();
@@ -360,6 +414,26 @@ export class SceneManager {
 
   public triggerGearShiftAudio(direction: -1 | 1): void {
     this.audio.triggerGearShift(direction);
+  }
+
+  public playWorkoutCountdownPip(secondsLeft: number): void {
+    this.audio.playWorkoutCountdownPip(secondsLeft);
+  }
+
+  public playWorkoutSectionStart(zone: number, isRecovery: boolean, isComplete = false): void {
+    this.audio.playWorkoutSectionStart(zone, isRecovery, isComplete);
+  }
+
+  public setWorkoutArchState(active: boolean, archDistanceM: number, zoneColorHex: string): void {
+    this.workoutArchActive = active;
+    this.workoutArchDistM = archDistanceM;
+    if (active) {
+      this.workoutArchBeamMat.color.set(zoneColorHex);
+      this.workoutArchBeamMat.emissive.set(zoneColorHex);
+      this.workoutArchCurtainMat.color.set(zoneColorHex);
+    } else {
+      this.workoutArchGroup.visible = false;
+    }
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -837,6 +911,21 @@ export class SceneManager {
         this.ghostElapsedSec,
         this.paused,
       );
+      if (this.workoutArchActive && this.workoutArchDistM >= 0 && this.route) {
+        const clampedArchD = Math.min(this.route.totalDistanceM - 1, Math.max(0, this.workoutArchDistM));
+        const archSt = sampleRouteAtDistance(this.route, clampedArchD, this.archStationScratch);
+        this.origin.lv95ToLocal(
+          { east: archSt.east, north: archSt.north, elevation: archSt.elevationM + 0.04 },
+          this.archPosScratch,
+        );
+        this.workoutArchGroup.position.set(this.archPosScratch.x, this.archPosScratch.y, this.archPosScratch.z);
+        this.workoutArchGroup.rotation.set(0, -archSt.headingRad, 0);
+        const roadScale = Math.max(0.75, Math.min(1.5, (archSt.roadWidthM + 1.4) / 7.2));
+        this.workoutArchGroup.scale.set(roadScale, 1, 1);
+        this.workoutArchGroup.visible = true;
+      } else {
+        this.workoutArchGroup.visible = false;
+      }
       this.nature.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       if (this.rendererBackend === 'WebGPU') {
         this.computeGrass.computeFrame(

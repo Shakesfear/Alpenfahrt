@@ -88,6 +88,9 @@ builder.Services.AddSingleton<TerrainTileService>();
 builder.Services.AddSingleton<SwissVectorService>();
 builder.Services.AddSingleton<OsmRoadClassifierService>();
 builder.Services.AddSingleton<Ue5BridgeHub>();
+builder.Services.AddSingleton<TrainingAnalyticsService>();
+builder.Services.AddSingleton<TrainingPlanService>();
+builder.Services.AddSingleton<StravaService>();
 
 var app = builder.Build();
 app.UseCors();
@@ -651,7 +654,11 @@ app.MapGet("/api/rides", (AppDatabase database) => Results.Json(new
     rides = database.ListRides(),
 }, AlpenJson.Options));
 
-app.MapPost("/api/rides", async (HttpRequest req, AppDatabase database, CancellationToken ct) =>
+app.MapPost("/api/rides", async (
+    HttpRequest req,
+    AppDatabase database,
+    StravaService strava,
+    CancellationToken ct) =>
 {
     var ride = await JsonSerializer.DeserializeAsync<RideSession>(req.Body, AlpenJson.Options, ct);
     if (ride == null || ride.Samples.Count == 0)
@@ -663,7 +670,7 @@ app.MapPost("/api/rides", async (HttpRequest req, AppDatabase database, Cancella
         ride.StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     // Recompute authoritative summary stats from samples on the server
-    double sumPower = 0, maxPower = 0, sumCad = 0, sumHr = 0, ascent = 0;
+    double sumPower = 0, maxPower = 0, sumCad = 0, sumHr = 0, maxHr = 0, ascent = 0;
     int hrCount = 0;
     for (int i = 0; i < ride.Samples.Count; i++)
     {
@@ -674,6 +681,7 @@ app.MapPost("/api/rides", async (HttpRequest req, AppDatabase database, Cancella
         if (s.HeartRateBpm.HasValue && s.HeartRateBpm.Value > 20)
         {
             sumHr += s.HeartRateBpm.Value;
+            if (s.HeartRateBpm.Value > maxHr) maxHr = s.HeartRateBpm.Value;
             hrCount++;
         }
         if (i > 0)
@@ -690,9 +698,45 @@ app.MapPost("/api/rides", async (HttpRequest req, AppDatabase database, Cancella
     ride.AvgCadenceRpm = sumCad / ride.Samples.Count;
     ride.AvgSpeedKmh = ride.DurationSec > 0.5 ? (ride.TotalDistanceM / ride.DurationSec) * 3.6 : 0;
     ride.AvgHeartRateBpm = hrCount > 0 ? sumHr / hrCount : null;
+    ride.MaxHeartRateBpm = hrCount > 0 ? maxHr : null;
+    ride.HasStreams = ride.Samples.Count >= 10;
+
+    // Compute scientific Coggan NP / IF / TSS (or sex-calibrated Banister TRIMP hrTSS)
+    var profile = database.GetAthleteProfile();
+    var (npW, ifVal, tss, tssSource) = TrainingAnalyticsService.ComputeRideMetrics(ride, profile);
+    ride.NormalizedPowerW = npW;
+    ride.IntensityFactor = ifVal;
+    ride.Tss = tss;
+    ride.TssSource = tssSource;
 
     database.SaveRide(ride);
-    return Results.Created($"/api/rides/{ride.Id}", new { ride });
+
+    if (!string.IsNullOrWhiteSpace(ride.PlanSessionId))
+    {
+        database.MarkPlanSessionCompleted(ride.PlanSessionId, true, ride.Id);
+    }
+
+    // Optional automatic Strava .FIT upload in background when enabled & connected
+    var stravaStatus = strava.GetStatus();
+    bool autoUploadQueued = false;
+    if (stravaStatus.Connected && stravaStatus.AutoUpload && ride.DurationSec >= 60)
+    {
+        autoUploadQueued = true;
+        var uploadedRideId = ride.Id;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await strava.UploadRideAsync(uploadedRideId, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Strava AutoUpload] Failed for {uploadedRideId}: {ex.Message}");
+            }
+        });
+    }
+
+    return Results.Created($"/api/rides/{ride.Id}", new { ride, autoUploadQueued });
 });
 
 app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database) =>
@@ -720,6 +764,260 @@ app.MapDelete("/api/rides/{id}", (string id, AppDatabase database) =>
     return database.DeleteRide(id)
         ? Results.Json(new { deleted = true, id }, AlpenJson.Options)
         : Results.NotFound(new { error = "Ride not found" });
+});
+
+// === Athlete Physiological Profile Endpoints ===
+app.MapGet("/api/profile", (AppDatabase database) => Results.Json(new
+{
+    profile = database.GetAthleteProfile(),
+}, AlpenJson.Options));
+
+app.MapPut("/api/profile", async (HttpRequest req, AppDatabase database, CancellationToken ct) =>
+{
+    var incoming = await JsonSerializer.DeserializeAsync<AthleteProfile>(req.Body, AlpenJson.Options, ct);
+    if (incoming == null) return Results.BadRequest(new { error = "Invalid athlete profile payload." });
+    var saved = database.SaveAthleteProfile(incoming);
+    return Results.Json(new { profile = saved }, AlpenJson.Options);
+});
+
+// === Zwift .zwo Workout Library Endpoints ===
+app.MapGet("/api/workouts", (AppDatabase database) => Results.Json(new
+{
+    workouts = database.ListWorkouts(),
+}, AlpenJson.Options));
+
+app.MapPost("/api/workouts", async (HttpRequest req, AppDatabase database, CancellationToken ct) =>
+{
+    var incoming = await JsonSerializer.DeserializeAsync<StoredWorkout>(req.Body, AlpenJson.Options, ct);
+    if (incoming == null || string.IsNullOrWhiteSpace(incoming.ZwoXml) || !incoming.ZwoXml.Contains("<workout", StringComparison.OrdinalIgnoreCase))
+        return Results.BadRequest(new { error = "Invalid Zwift .zwo workout payload." });
+
+    if (string.IsNullOrWhiteSpace(incoming.Id))
+        incoming.Id = $"zwo-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}-{Random.Shared.Next(1000, 9999)}";
+    if (string.IsNullOrWhiteSpace(incoming.Name))
+        incoming.Name = "Imported Workout";
+    if (string.IsNullOrWhiteSpace(incoming.Source))
+        incoming.Source = "user";
+
+    database.SaveWorkout(incoming);
+    return Results.Created($"/api/workouts/{incoming.Id}", new { workout = incoming });
+});
+
+app.MapGet("/api/workouts/{id}/export.zwo", (string id, AppDatabase database) =>
+{
+    var w = database.GetWorkout(id);
+    if (w == null) return Results.NotFound(new { error = "Workout not found" });
+    var safe = string.Concat(w.Name.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+    if (string.IsNullOrEmpty(safe)) safe = w.Id;
+    return Results.File(Encoding.UTF8.GetBytes(w.ZwoXml), "application/xml", $"{safe}.zwo");
+});
+
+app.MapDelete("/api/workouts/{id}", (string id, AppDatabase database) =>
+{
+    return database.DeleteWorkout(id)
+        ? Results.Json(new { deleted = true, id }, AlpenJson.Options)
+        : Results.NotFound(new { error = "Workout not found" });
+});
+
+// === Bulk Activity Import (.FIT / .GPX / .TCX) for 6-Month Analytics ===
+app.MapPost("/api/activities/import", async (HttpRequest req, AppDatabase database, CancellationToken ct) =>
+{
+    if (!req.HasFormContentType)
+        return Results.BadRequest(new { error = "Upload .fit, .gpx, or .tcx files using multipart/form-data." });
+
+    var form = await req.ReadFormAsync(ct);
+    var profile = database.GetAthleteProfile();
+    int imported = 0, skippedDuplicates = 0;
+    var errors = new List<string>();
+    var importedIds = new List<string>();
+
+    foreach (var file in form.Files)
+    {
+        if (file.Length <= 0) continue;
+        try
+        {
+            using var ms = new MemoryStream();
+            await file.CopyToAsync(ms, ct);
+            var ride = ActivityImporter.ParseActivityFile(file.FileName, ms.ToArray());
+
+            var overlapId = database.FindOverlappingRideId(ride.StartedAtUnixMs, ride.DurationSec);
+            if (overlapId != null)
+            {
+                skippedDuplicates++;
+                continue;
+            }
+
+            var (npW, ifVal, tss, src) = TrainingAnalyticsService.ComputeRideMetrics(ride, profile);
+            ride.NormalizedPowerW = npW;
+            ride.IntensityFactor = ifVal;
+            ride.Tss = tss;
+            ride.TssSource = src;
+
+            database.SaveRide(ride);
+            imported++;
+            importedIds.Add(ride.Id);
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"{file.FileName}: {ex.Message}");
+        }
+    }
+
+    return Results.Json(new { imported, skippedDuplicates, importedIds, errors }, AlpenJson.Options);
+});
+
+// === Scientific 6-Month Training Analytics & Periodized Training Plan Endpoints ===
+app.MapGet("/api/training/analytics", (
+    int? days,
+    AppDatabase database,
+    TrainingAnalyticsService analyticsSvc) =>
+{
+    var profile = database.GetAthleteProfile();
+    var report = analyticsSvc.AnalyzeHistory(database, profile, Math.Clamp(days ?? 180, 30, 365));
+    return Results.Json(new { report, profile }, AlpenJson.Options);
+});
+
+app.MapGet("/api/training/plans/active", (AppDatabase database) =>
+{
+    var plan = database.GetActiveTrainingPlan();
+    return Results.Json(new { plan }, AlpenJson.Options);
+});
+
+app.MapPost("/api/training/plans/generate", async (
+    HttpRequest req,
+    AppDatabase database,
+    TrainingAnalyticsService analyticsSvc,
+    TrainingPlanService planSvc,
+    CancellationToken ct) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<TrainingPlanRequest>(req.Body, AlpenJson.Options, ct)
+        ?? new TrainingPlanRequest();
+    var profile = database.GetAthleteProfile();
+    var report = analyticsSvc.AnalyzeHistory(database, profile, 180);
+    var plan = planSvc.GeneratePlan(body, report, profile);
+    database.SaveTrainingPlan(plan, setActive: true);
+    return Results.Created($"/api/training/plans/active", new { plan, report });
+});
+
+app.MapPost("/api/training/plans/sessions/{sessionId}/complete", async (
+    string sessionId,
+    HttpRequest req,
+    AppDatabase database,
+    CancellationToken ct) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<CompletePlanSessionRequest>(req.Body, AlpenJson.Options, ct);
+    bool completed = body?.Completed ?? true;
+    bool ok = database.MarkPlanSessionCompleted(sessionId, completed, body?.RideId);
+    if (!ok) return Results.NotFound(new { error = "Active training plan session not found." });
+    return Results.Json(new { ok = true, sessionId, completed, plan = database.GetActiveTrainingPlan() }, AlpenJson.Options);
+});
+
+// === Strava API v3 OAuth2 & Activity Sync / FIT Upload Endpoints ===
+app.MapGet("/api/strava/status", (StravaService strava) => Results.Json(new
+{
+    status = strava.GetStatus(),
+    sync = strava.GetSyncStatus(),
+}, AlpenJson.Options));
+
+app.MapPost("/api/strava/config", async (HttpRequest req, StravaService strava, CancellationToken ct) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<StravaConfigRequest>(req.Body, AlpenJson.Options, ct);
+    if (body == null) return Results.BadRequest(new { error = "Invalid Strava configuration payload." });
+    var status = strava.SaveConfig(body.ClientId, body.ClientSecret, body.AutoUpload);
+    return Results.Json(new { status }, AlpenJson.Options);
+});
+
+app.MapGet("/api/strava/auth-url", (HttpRequest req, StravaService strava) =>
+{
+    try
+    {
+        var originOverride = req.Query["origin"].FirstOrDefault();
+        var baseUrl = !string.IsNullOrWhiteSpace(originOverride)
+            ? originOverride.TrimEnd('/')
+            : $"{req.Scheme}://{req.Host}";
+        var callbackUrl = $"{baseUrl}/api/strava/callback";
+        var url = strava.BuildAuthorizationUrl(callbackUrl);
+        return Results.Json(new { url, callbackUrl }, AlpenJson.Options);
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+app.MapGet("/api/strava/callback", async (HttpRequest req, StravaService strava, CancellationToken ct) =>
+{
+    var err = req.Query["error"].FirstOrDefault();
+    if (!string.IsNullOrWhiteSpace(err))
+    {
+        var deniedHtml = BuildStravaPopupHtml(false, $"Strava authorization was denied: {WebUtility.HtmlEncode(err)}", null);
+        return Results.Content(deniedHtml, "text/html; charset=utf-8");
+    }
+
+    var code = req.Query["code"].FirstOrDefault();
+    var state = req.Query["state"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(code))
+    {
+        return Results.Content(BuildStravaPopupHtml(false, "Missing Strava authorization code.", null), "text/html; charset=utf-8");
+    }
+
+    try
+    {
+        var status = await strava.ExchangeAuthorizationCodeAsync(code, state, ct);
+        var json = JsonSerializer.Serialize(status, AlpenJson.Options);
+        return Results.Content(
+            BuildStravaPopupHtml(true, $"Connected as {WebUtility.HtmlEncode(status.AthleteName ?? "Strava Athlete")}!", json),
+            "text/html; charset=utf-8");
+    }
+    catch (Exception ex)
+    {
+        return Results.Content(BuildStravaPopupHtml(false, WebUtility.HtmlEncode(ex.Message), null), "text/html; charset=utf-8");
+    }
+});
+
+app.MapPost("/api/strava/disconnect", async (StravaService strava, CancellationToken ct) =>
+{
+    var status = await strava.DisconnectAsync(ct);
+    return Results.Json(new { status }, AlpenJson.Options);
+});
+
+app.MapPost("/api/strava/sync", async (HttpRequest req, StravaService strava, CancellationToken ct) =>
+{
+    int days = int.TryParse(req.Query["days"].FirstOrDefault(), out var d) ? Math.Clamp(d, 7, 365) : 180;
+    int maxStreams = int.TryParse(req.Query["maxStreams"].FirstOrDefault(), out var ms) ? Math.Clamp(ms, 0, 80) : 45;
+    bool wait = string.Equals(req.Query["wait"].FirstOrDefault(), "1", StringComparison.OrdinalIgnoreCase);
+
+    if (wait)
+    {
+        var state = await strava.SyncLastDaysAsync(days, maxStreams, ct);
+        return Results.Json(new { sync = state, status = strava.GetStatus() }, AlpenJson.Options);
+    }
+
+    _ = Task.Run(() => strava.SyncLastDaysAsync(days, maxStreams, CancellationToken.None));
+    await Task.Delay(50, ct);
+    return Results.Accepted("/api/strava/sync-status", new { sync = strava.GetSyncStatus(), status = strava.GetStatus() });
+});
+
+app.MapGet("/api/strava/sync-status", (StravaService strava) => Results.Json(new
+{
+    sync = strava.GetSyncStatus(),
+    status = strava.GetStatus(),
+}, AlpenJson.Options));
+
+app.MapPost("/api/strava/upload/{rideId}", async (string rideId, StravaService strava, CancellationToken ct) =>
+{
+    try
+    {
+        var (ok, activityId, message) = await strava.UploadRideAsync(rideId, ct);
+        var url = !string.IsNullOrEmpty(activityId) ? $"https://www.strava.com/activities/{activityId}" : null;
+        return ok
+            ? Results.Json(new { ok, stravaActivityId = activityId, stravaUrl = url, message }, AlpenJson.Options)
+            : Results.BadRequest(new { ok, error = message });
+    }
+    catch (Exception ex)
+    {
+        return Results.BadRequest(new { ok = false, error = ex.Message });
+    }
 });
 
 app.MapPost("/api/routes/import", async (
@@ -925,6 +1223,46 @@ else if (lanCert != null)
 
 app.Run();
 
+static string BuildStravaPopupHtml(bool ok, string message, string? statusJson)
+{
+    var safePayload = statusJson ?? "null";
+    var okLit = ok ? "true" : "false";
+    var msgJs = JsonSerializer.Serialize(message);
+    return $$"""
+        <!doctype html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <title>AlpenRide · Strava Connection</title>
+          <style>
+            body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0b1120; color:#f1f5f9; display:flex; align-items:center; justify-content:center; min-height:100vh; }
+            .card { background:#111a2e; border:1px solid #233354; border-radius:14px; padding:24px 28px; max-width:420px; text-align:center; box-shadow:0 20px 50px rgba(0,0,0,0.45); }
+            .badge { display:inline-block; padding:4px 12px; border-radius:999px; font-weight:700; font-size:12px; letter-spacing:.04em; background:{{(ok ? "#14532d" : "#7f1d1d")}}; color:{{(ok ? "#86efac" : "#fca5a5")}}; margin-bottom:12px; }
+            h2 { margin:0 0 8px; font-size:18px; }
+            p { margin:0 0 16px; font-size:13px; color:#94a3b8; }
+            button { background:#fc4c02; color:#fff; border:0; border-radius:8px; padding:9px 18px; font-weight:700; cursor:pointer; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="badge">{{(ok ? "STRAVA CONNECTED" : "CONNECTION FAILED")}}</div>
+            <h2>AlpenRide &amp; Strava</h2>
+            <p>{{message}}</p>
+            <button onclick="window.close()">Close Window</button>
+          </div>
+          <script>
+            try {
+              if (window.opener) {
+                window.opener.postMessage({ type: 'alpenride_strava_connected', ok: {{okLit}}, message: {{msgJs}}, status: {{safePayload}} }, '*');
+              }
+            } catch (e) {}
+            if ({{okLit}}) { setTimeout(() => { try { window.close(); } catch (e) {} }, 1200); }
+          </script>
+        </body>
+        </html>
+        """;
+}
+
 public sealed class ImportRouteRequest
 {
     public string GpxXml { get; set; } = string.Empty;
@@ -933,6 +1271,19 @@ public sealed class ImportRouteRequest
     public double? StationSpacingM { get; set; }
     public bool? SkipElevationFetch { get; set; }
     public bool? SkipOsmEnrichment { get; set; }
+}
+
+public sealed class StravaConfigRequest
+{
+    public string? ClientId { get; set; }
+    public string? ClientSecret { get; set; }
+    public bool? AutoUpload { get; set; }
+}
+
+public sealed class CompletePlanSessionRequest
+{
+    public bool? Completed { get; set; }
+    public string? RideId { get; set; }
 }
 
 // Expose Program for WebApplicationFactory integration tests

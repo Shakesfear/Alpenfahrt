@@ -8,6 +8,7 @@ import {
 } from './ftmsCodec.js';
 import { parseHeartRateMeasurement } from './hrmCodec.js';
 import {
+  encodeFecTargetPower,
   encodeFecTrackResistance,
   encodeTacxRoadFeel,
   parseFecFrame,
@@ -72,6 +73,8 @@ export interface TrainerStatusSnapshot {
   activeRoadFeelSurface: SurfaceType;
   ergEnabled: boolean;
   ergTargetW: number;
+  ergPausedForLowCadence: boolean;
+  ergEffectiveTargetW: number;
   lastPacketMs: number;
   error: string | null;
 }
@@ -143,13 +146,19 @@ export class BleDeviceManager {
   private trainerManualDisconnect = false;
   private trainerWriteInFlight = false;
   private pendingSimCommand: BleSimulationCommand | null = null;
+  private pendingErgTargetW: number | null = null;
   private lastSimSentMs = 0;
+  private lastErgSentMs = 0;
+  private lastSentErgW = Number.NaN;
   private lastSentGradePct = Number.NaN;
   private lastSentHeadwindMs = Number.NaN;
   private lastSentSurface: SurfaceType = 'asphalt';
   private roadFeelEnabled = true;
   private ergEnabled = false;
   private ergTargetW = 200;
+  private lowCadenceSinceMs: number | null = null;
+  private ergPausedForLowCadence = false;
+  private ergRecoveryRampUntilMs = 0;
 
   private trainerStatus: TrainerStatusSnapshot = {
     state: 'idle',
@@ -163,6 +172,8 @@ export class BleDeviceManager {
     activeRoadFeelSurface: 'asphalt',
     ergEnabled: false,
     ergTargetW: 200,
+    ergPausedForLowCadence: false,
+    ergEffectiveTargetW: 200,
     lastPacketMs: 0,
     error: null,
   };
@@ -239,6 +250,8 @@ export class BleDeviceManager {
       targetW !== undefined && Number.isFinite(targetW)
         ? Math.round(Math.max(30, Math.min(1500, targetW)))
         : this.ergTargetW;
+    const modeChanged = this.ergEnabled !== enabled;
+    const wattsChanged = Math.abs(clampedW - this.ergTargetW) >= 1;
     this.ergEnabled = enabled;
     this.ergTargetW = clampedW;
     this.trainerStatus.ergEnabled = enabled;
@@ -246,8 +259,23 @@ export class BleDeviceManager {
 
     if (enabled) {
       this.pendingSimCommand = null;
-      void this.sendErgTargetPower(clampedW);
+      if (clampedW < 120) {
+        this.ergPausedForLowCadence = false;
+        this.lowCadenceSinceMs = null;
+      }
+      const effectiveW = this.computeEffectiveErgWatts();
+      this.trainerStatus.ergPausedForLowCadence = this.ergPausedForLowCadence;
+      this.trainerStatus.ergEffectiveTargetW = effectiveW;
+      if (modeChanged || wattsChanged) {
+        this.queueErgTargetPower(effectiveW, modeChanged || Math.abs(effectiveW - this.lastSentErgW) >= 8);
+      }
     } else {
+      this.pendingErgTargetW = null;
+      this.lastSentErgW = Number.NaN;
+      this.ergPausedForLowCadence = false;
+      this.lowCadenceSinceMs = null;
+      this.trainerStatus.ergPausedForLowCadence = false;
+      this.trainerStatus.ergEffectiveTargetW = clampedW;
       // Force next simulation tick to re-apply current road slope
       this.lastSentGradePct = Number.NaN;
     }
@@ -368,7 +396,11 @@ export class BleDeviceManager {
     this.trainerStatus.state = 'connected';
     this.trainerStatus.error = null;
     this.lastSentGradePct = Number.NaN;
+    this.lastSentErgW = Number.NaN;
     this.lastSentSurface = 'asphalt';
+    if (this.ergEnabled) {
+      this.queueErgTargetPower(this.computeEffectiveErgWatts(), true);
+    }
     this.emit();
   }
 
@@ -431,10 +463,116 @@ export class BleDeviceManager {
     void this.flushSimulationQueue();
   }
 
-  /** Optional ERG mode target wattage override */
+  /**
+   * Computes active ERG target taking into account ERG spiral-of-death recovery protection:
+   * if cadence drops < 40 rpm for > 3 s on a high-power block, momentarily releases load
+   * until the rider spins back >= 55 rpm, then ramps smoothly back over 4 seconds.
+   */
+  private computeEffectiveErgWatts(): number {
+    if (!this.ergEnabled) return this.ergTargetW;
+    if (this.ergPausedForLowCadence) {
+      return Math.max(45, Math.min(110, Math.round(this.ergTargetW * 0.45)));
+    }
+    const now = Date.now();
+    if (now < this.ergRecoveryRampUntilMs) {
+      const progress = 1 - (this.ergRecoveryRampUntilMs - now) / 4000;
+      const floorW = Math.max(45, Math.min(110, Math.round(this.ergTargetW * 0.45)));
+      return Math.round(floorW + (this.ergTargetW - floorW) * Math.max(0, Math.min(1, progress)));
+    }
+    return this.ergTargetW;
+  }
+
+  private evaluateErgSpiralGuard(cadenceRpm: number): void {
+    if (!this.ergEnabled || this.ergTargetW < 140) {
+      if (this.ergPausedForLowCadence) {
+        this.ergPausedForLowCadence = false;
+        this.lowCadenceSinceMs = null;
+        this.trainerStatus.ergPausedForLowCadence = false;
+      }
+      return;
+    }
+    const now = Date.now();
+    if (!this.ergPausedForLowCadence) {
+      if (cadenceRpm < 40) {
+        if (this.lowCadenceSinceMs === null) {
+          this.lowCadenceSinceMs = now;
+        } else if (now - this.lowCadenceSinceMs >= 3000) {
+          this.ergPausedForLowCadence = true;
+          this.trainerStatus.ergPausedForLowCadence = true;
+          const eff = this.computeEffectiveErgWatts();
+          this.trainerStatus.ergEffectiveTargetW = eff;
+          this.queueErgTargetPower(eff, true);
+        }
+      } else {
+        this.lowCadenceSinceMs = null;
+      }
+    } else if (cadenceRpm >= 55) {
+      this.ergPausedForLowCadence = false;
+      this.lowCadenceSinceMs = null;
+      this.ergRecoveryRampUntilMs = now + 4000;
+      this.trainerStatus.ergPausedForLowCadence = false;
+      const eff = this.computeEffectiveErgWatts();
+      this.trainerStatus.ergEffectiveTargetW = eff;
+      this.queueErgTargetPower(eff, true);
+    }
+
+    if (now < this.ergRecoveryRampUntilMs) {
+      const eff = this.computeEffectiveErgWatts();
+      this.trainerStatus.ergEffectiveTargetW = eff;
+      this.queueErgTargetPower(eff, false);
+    }
+  }
+
+  private queueErgTargetPower(watts: number, immediate = false): void {
+    if (this.trainerStatus.state !== 'connected') return;
+    const now = performance.now();
+    if (
+      !immediate &&
+      Number.isFinite(this.lastSentErgW) &&
+      Math.abs(watts - this.lastSentErgW) < 2 &&
+      now - this.lastErgSentMs < 2000
+    ) {
+      return;
+    }
+    if (!immediate && now - this.lastErgSentMs < 650) {
+      this.pendingErgTargetW = watts;
+      return;
+    }
+    this.pendingErgTargetW = watts;
+    void this.flushErgQueue();
+  }
+
+  /** Serialized ERG mode target wattage command (FTMS OpCode 0x05 + Tacx FE-C Page 49 fallback) */
   public async sendErgTargetPower(watts: number): Promise<void> {
-    if (!this.ftmsControlChar || this.trainerStatus.state !== 'connected') return;
-    await this.writeCharSafe(this.ftmsControlChar, encodeFtmsTargetPower(watts));
+    this.queueErgTargetPower(watts, true);
+  }
+
+  private async flushErgQueue(): Promise<void> {
+    if (this.trainerWriteInFlight || this.pendingErgTargetW === null) return;
+    if (this.trainerStatus.state !== 'connected') return;
+    const watts = this.pendingErgTargetW;
+    this.pendingErgTargetW = null;
+    this.trainerWriteInFlight = true;
+
+    try {
+      if (this.ftmsControlChar) {
+        await this.writeCharSafe(this.ftmsControlChar, encodeFtmsTargetPower(watts));
+      } else if (this.tacxFecWriteChar) {
+        await this.writeCharSafe(this.tacxFecWriteChar, encodeFecTargetPower(watts));
+      }
+      this.lastErgSentMs = performance.now();
+      this.lastSentErgW = watts;
+      this.trainerStatus.ergEffectiveTargetW = watts;
+    } catch {
+      // Transient GATT error; next tick / watchdog recovers
+    } finally {
+      this.trainerWriteInFlight = false;
+      if (this.pendingErgTargetW !== null && this.ergEnabled) {
+        void this.flushErgQueue();
+      } else if (this.pendingSimCommand && !this.ergEnabled) {
+        void this.flushSimulationQueue();
+      }
+    }
   }
 
   private async flushSimulationQueue(): Promise<void> {
@@ -604,6 +742,7 @@ export class BleDeviceManager {
       this.hrmStatus.lastPacketMs = Date.now();
     }
     this.trainerStatus.lastPacketMs = Date.now();
+    this.evaluateErgSpiralGuard(this.trainerStatus.cadenceRpm);
     this.emit();
   };
 
@@ -616,6 +755,7 @@ export class BleDeviceManager {
     if (parsed.cadenceRpm !== undefined) this.trainerStatus.cadenceRpm = parsed.cadenceRpm;
     if (parsed.speedKmh !== undefined) this.trainerStatus.trainerSpeedKmh = parsed.speedKmh;
     this.trainerStatus.lastPacketMs = Date.now();
+    this.evaluateErgSpiralGuard(this.trainerStatus.cadenceRpm);
     this.emit();
   };
 

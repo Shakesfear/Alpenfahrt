@@ -58,6 +58,13 @@ struct FAlpenRideRiderPose
     UPROPERTY(BlueprintReadOnly) bool bShowCockpit = false;
     UPROPERTY(BlueprintReadOnly) FString Surface = TEXT("asphalt");
     UPROPERTY(BlueprintReadOnly) FString Structure = TEXT("normal");
+    // Structured workout telemetry & 3D road arch projection
+    UPROPERTY(BlueprintReadOnly) bool bWorkoutActive = false;
+    UPROPERTY(BlueprintReadOnly) float WorkoutTargetW = 0.0f;
+    UPROPERTY(BlueprintReadOnly) int32 WorkoutBlockRemainingSec = 0;
+    UPROPERTY(BlueprintReadOnly) int32 WorkoutTotalRemainingSec = 0;
+    UPROPERTY(BlueprintReadOnly) int32 WorkoutNextZone = 0;
+    UPROPERTY(BlueprintReadOnly) double WorkoutArchDistM = -1.0;
 };
 
 USTRUCT(BlueprintType)

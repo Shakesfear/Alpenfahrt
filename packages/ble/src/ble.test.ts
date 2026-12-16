@@ -9,6 +9,7 @@ import {
 } from './ftmsCodec.js';
 import { parseHeartRateMeasurement } from './hrmCodec.js';
 import {
+  encodeFecTargetPower,
   encodeFecTrackResistance,
   encodeTacxRoadFeel,
   parseFecFrame,
@@ -137,6 +138,13 @@ describe('Tacx FE-C over BLE & NEO Road Feel Codecs', () => {
     const asphaltOff = encodeTacxRoadFeel('asphalt', 80);
     expect(asphaltOff[6]).toBe(0);
     expect(asphaltOff[7]).toBe(0);
+
+    const fecErg = encodeFecTargetPower(275.5);
+    expect(fecErg.length).toBe(13);
+    expect(fecErg[0]).toBe(0xa4);
+    expect(fecErg[4]).toBe(0x31); // Page 49 Target Power
+    const rawQuarterW = fecErg[10]! | (fecErg[11]! << 8);
+    expect(rawQuarterW).toBe(1102); // 275.5 * 4
   });
 
   it('parses incoming Tacx FE-C Page 25 (Power & Cadence) and rejects corrupt checksums', () => {

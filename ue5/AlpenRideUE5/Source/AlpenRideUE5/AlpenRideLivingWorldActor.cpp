@@ -63,6 +63,38 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     // 3D Biomechanical IK Pacing / Ghost Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
     PacerCyclistComp->CreateSubobjects(this, Root, TEXT("PacerCyclist"));
+
+    // Glowing 3D Overhead Workout Section Arch (projects on the road ahead during final 15s of an interval)
+    WorkoutArchRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WorkoutArchRoot"));
+    WorkoutArchRoot->SetupAttachment(Root);
+    WorkoutArchRoot->SetVisibility(false, true);
+
+    auto MakeArchPart = [&](const TCHAR* Name) -> UStaticMeshComponent*
+    {
+        UStaticMeshComponent* M = CreateDefaultSubobject<UStaticMeshComponent>(Name);
+        M->SetupAttachment(WorkoutArchRoot);
+        M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        M->SetCastShadow(false);
+        M->bAffectDistanceFieldLighting = false;
+        return M;
+    };
+    WorkoutArchLeftPillar = MakeArchPart(TEXT("WorkoutArchLeftPillar"));
+    WorkoutArchRightPillar = MakeArchPart(TEXT("WorkoutArchRightPillar"));
+    WorkoutArchTopBeam = MakeArchPart(TEXT("WorkoutArchTopBeam"));
+}
+
+FLinearColor AAlpenRideLivingWorldActor::GetZoneLinearColor(int32 Zone)
+{
+    switch (Zone)
+    {
+    case 1: return FLinearColor(0.55f, 0.62f, 0.72f); // Z1 Recovery (Cool Slate)
+    case 2: return FLinearColor(0.12f, 0.68f, 0.98f); // Z2 Endurance (Alpine Sky Blue)
+    case 3: return FLinearColor(0.18f, 0.85f, 0.45f); // Z3 Tempo (Emerald)
+    case 4: return FLinearColor(0.98f, 0.78f, 0.08f); // Z4 Threshold (Swiss Gold)
+    case 5: return FLinearColor(0.98f, 0.44f, 0.08f); // Z5 VO2max (Burnt Orange)
+    case 6: return FLinearColor(0.96f, 0.16f, 0.28f); // Z6 Anaerobic (Crimson)
+    default: return FLinearColor(0.70f, 0.28f, 0.98f); // Z7 Neuromuscular (Violet)
+    }
 }
 
 UMaterialInstanceDynamic* AAlpenRideLivingWorldActor::MakeColorMat(const FLinearColor& Color)
@@ -157,6 +189,39 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
             false);
         PacerCyclistComp->SetCyclistVisible(false);
     }
+
+    // Build 3D Overhead Workout Section Arch geometry
+    if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+    {
+        UMaterialInterface* PillarMat = MakeColorMat(FLinearColor(0.08f, 0.11f, 0.16f));
+        WorkoutArchBeamMat = MakeColorMat(GetZoneLinearColor(2));
+
+        if (WorkoutArchLeftPillar)
+        {
+            WorkoutArchLeftPillar->SetStaticMesh(Cube);
+            if (PillarMat) WorkoutArchLeftPillar->SetMaterial(0, PillarMat);
+            WorkoutArchLeftPillar->SetRelativeLocation(FVector(0.0f, -340.0f, 230.0f));
+            WorkoutArchLeftPillar->SetRelativeScale3D(FVector(0.28f, 0.28f, 4.6f));
+        }
+        if (WorkoutArchRightPillar)
+        {
+            WorkoutArchRightPillar->SetStaticMesh(Cube);
+            if (PillarMat) WorkoutArchRightPillar->SetMaterial(0, PillarMat);
+            WorkoutArchRightPillar->SetRelativeLocation(FVector(0.0f, 340.0f, 230.0f));
+            WorkoutArchRightPillar->SetRelativeScale3D(FVector(0.28f, 0.28f, 4.6f));
+        }
+        if (WorkoutArchTopBeam)
+        {
+            WorkoutArchTopBeam->SetStaticMesh(Cube);
+            if (WorkoutArchBeamMat) WorkoutArchTopBeam->SetMaterial(0, WorkoutArchBeamMat);
+            WorkoutArchTopBeam->SetRelativeLocation(FVector(0.0f, 0.0f, 455.0f));
+            WorkoutArchTopBeam->SetRelativeScale3D(FVector(0.40f, 7.2f, 0.52f));
+        }
+        if (WorkoutArchRoot)
+        {
+            WorkoutArchRoot->SetVisibility(false, true);
+        }
+    }
 }
 
 void AAlpenRideLivingWorldActor::BeginPlay()
@@ -215,6 +280,16 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
     const bool bJump = FMath::Abs(Pose.DistanceM - RiderDistanceM) > 120.0;
     RiderDistanceM = Pose.DistanceM;
     RiderSpeedMs = Pose.SpeedMs;
+    bWorkoutArchActive = Pose.bWorkoutActive && Pose.WorkoutArchDistM >= 0.0;
+    WorkoutArchDistM = Pose.WorkoutArchDistM;
+    if (Pose.WorkoutNextZone >= 1 && Pose.WorkoutNextZone <= 7)
+    {
+        if (WorkoutArchZone != Pose.WorkoutNextZone && WorkoutArchBeamMat)
+        {
+            WorkoutArchBeamMat->SetVectorParameterValue(TEXT("Color"), GetZoneLinearColor(Pose.WorkoutNextZone));
+        }
+        WorkoutArchZone = Pose.WorkoutNextZone;
+    }
     if (bJump && bHasRoute)
     {
         SeedTrafficAroundRider(RiderDistanceM);
@@ -248,6 +323,7 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     const float SafeDt = FMath::Clamp(DeltaTime, 0.0f, 0.1f);
     UpdateTraffic(SafeDt);
     UpdatePacerCyclist(SafeDt);
+    UpdateWorkoutArch();
 }
 
 void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
@@ -483,4 +559,37 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
         PacerGrade,
         0.0f,
         PacerPosture);
+}
+
+void AAlpenRideLivingWorldActor::UpdateWorkoutArch()
+{
+    if (!WorkoutArchRoot) return;
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!bWorkoutArchActive || !RB || WorkoutArchDistM < 0.0 || WorkoutArchDistM > RouteTotalDistanceM)
+    {
+        if (WorkoutArchRoot->IsVisible())
+        {
+            WorkoutArchRoot->SetVisibility(false, true);
+        }
+        return;
+    }
+
+    FVector Pos, Fwd, Right;
+    float HalfWCm = 300.0f;
+    FString RoadClass, Surface, Structure;
+    double EleM = 500.0;
+    if (!RB->SampleRouteFrame(WorkoutArchDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
+    {
+        WorkoutArchRoot->SetVisibility(false, true);
+        return;
+    }
+
+    const FRotator ArchRot(0.0f, Fwd.Rotation().Yaw, 0.0f);
+    const float WidthScale = FMath::Clamp((HalfWCm * 2.0f + 120.0f) / 720.0f, 0.72f, 1.55f);
+    WorkoutArchRoot->SetWorldLocationAndRotation(Pos, ArchRot);
+    WorkoutArchRoot->SetWorldScale3D(FVector(1.0f, WidthScale, 1.0f));
+    if (!WorkoutArchRoot->IsVisible())
+    {
+        WorkoutArchRoot->SetVisibility(true, true);
+    }
 }

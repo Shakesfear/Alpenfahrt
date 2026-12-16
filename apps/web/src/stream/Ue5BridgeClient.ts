@@ -20,6 +20,13 @@ export interface Ue5RiderPoseMessage {
   showCockpit: boolean;
   surface: string;
   structure: string;
+  /** Structured workout HUD/3D arch telemetry mirrored onto UE5 Road Arch & Aero Cockpit */
+  workoutActive?: boolean;
+  workoutTargetW?: number;
+  workoutBlockRemainingSec?: number;
+  workoutTotalRemainingSec?: number;
+  workoutNextZone?: number;
+  workoutArchDistM?: number;
 }
 
 export type Ue5ResolutionPreset = 'auto' | '5120x1440' | '2560x1440' | '1920x1080';

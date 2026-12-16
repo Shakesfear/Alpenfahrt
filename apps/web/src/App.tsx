@@ -13,10 +13,17 @@ import {
 } from './components/ExerciseSummaryModal.js';
 import { MiniMapOverlay } from './components/MiniMapOverlay.js';
 import { RiderProfileModal } from './components/RiderProfileModal.js';
+import {
+  TrainingPlanModal,
+  type StravaStatusDto,
+} from './components/TrainingPlanModal.js';
 import { Ue5StreamViewport } from './components/Ue5StreamViewport.js';
+import { WorkoutHudOverlay } from './components/WorkoutHudOverlay.js';
+import { WorkoutLibraryModal } from './components/WorkoutLibraryModal.js';
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
+import type { RiderProfile } from './store/riderProfile.js';
 import {
   Ue5BridgeClient,
   type Ue5ResolutionPreset,
@@ -28,6 +35,11 @@ import {
   type RenderEngineMode,
   type RouteSummaryItem,
 } from './store/rideStore.js';
+import {
+  WorkoutEngine,
+  type WorkoutStateSnapshot,
+} from './workout/workoutEngine.js';
+import type { ParsedWorkout } from './workout/zwoCodec.js';
 
 const PRESET_LABELS: Array<{ key: Exclude<WeatherPreset, 'live'>; label: string }> = [
   { key: 'alpine_morning', label: 'Alpine Morning' },
@@ -129,8 +141,39 @@ export const App: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [showProfiler, setShowProfiler] = useState(false);
   const [showRiderModal, setShowRiderModal] = useState(false);
+  const [showWorkoutLibrary, setShowWorkoutLibrary] = useState(false);
+  const [showTrainingPlan, setShowTrainingPlan] = useState(false);
+  const [trainingPlanTab, setTrainingPlanTab] = useState<'analytics' | 'builder' | 'schedule' | 'strava'>('analytics');
+  const [stravaStatus, setStravaStatus] = useState<StravaStatusDto | null>(null);
+  const [suggestedEftpW, setSuggestedEftpW] = useState<number | null>(null);
   const [finishedSummary, setFinishedSummary] = useState<FinishedRideSummary | null>(null);
   const [audioEnabled, setAudioEnabled] = useState(false);
+
+  // Structured Zwift .zwo Workout Playback Engine
+  const workoutEngineRef = useRef<WorkoutEngine | null>(null);
+  if (!workoutEngineRef.current) {
+    workoutEngineRef.current = new WorkoutEngine({
+      onCountdownPip: (secondsLeft) => {
+        sceneRef.current?.playWorkoutCountdownPip(secondsLeft);
+      },
+      onSectionStart: (banner, step) => {
+        const isRec = step.type === 'cooldown' || step.type === 'interval_off' || banner.zone <= 1;
+        sceneRef.current?.playWorkoutSectionStart(banner.zone, isRec, false);
+      },
+      onComplete: () => {
+        sceneRef.current?.playWorkoutSectionStart(2, false, true);
+      },
+    });
+  }
+  const [workoutSnapshot, setWorkoutSnapshot] = useState<WorkoutStateSnapshot>(() =>
+    workoutEngineRef.current!.getSnapshot(),
+  );
+  const workoutSnapshotRef = useRef<WorkoutStateSnapshot>(workoutSnapshot);
+  workoutSnapshotRef.current = workoutSnapshot;
+  const activeWorkoutMetaRef = useRef<{ workoutName: string | null; planSessionId: string | null }>({
+    workoutName: null,
+    planSessionId: null,
+  });
   const [ue5ResPreset, setUe5ResPreset] = useState<Ue5ResolutionPreset>(() => {
     try {
       const saved = localStorage.getItem('alpenride_ue5_res_preset');
@@ -273,10 +316,13 @@ export const App: React.FC = () => {
     async function bootstrap() {
       setLoadingRoute(true);
       try {
-        const [routesRes, presetsRes, ridesRes] = await Promise.all([
+        const [routesRes, presetsRes, ridesRes, profileRes, stravaRes, analyticsRes] = await Promise.all([
           fetch('/api/routes'),
           fetch('/api/weather/presets'),
           fetch('/api/rides').catch(() => null),
+          fetch('/api/profile').catch(() => null),
+          fetch('/api/strava/status').catch(() => null),
+          fetch('/api/training/analytics?days=180').catch(() => null),
         ]);
         if (!routesRes.ok) throw new Error(`API /api/routes HTTP ${routesRes.status}`);
         const routesData = (await routesRes.json()) as { routes: RouteSummaryItem[] };
@@ -293,6 +339,45 @@ export const App: React.FC = () => {
         if (ridesRes && ridesRes.ok) {
           const ridesData = (await ridesRes.json()) as { rides: SavedRideSummary[] };
           if (!cancelled) setSavedRides(ridesData.rides ?? []);
+        }
+
+        if (profileRes && profileRes.ok) {
+          const pData = (await profileRes.json()) as { profile?: Partial<RiderProfile> & { updatedAtUnixMs?: number } };
+          if (!cancelled && pData.profile && (pData.profile.updatedAtUnixMs ?? 0) > 0) {
+            const cur = useRideStore.getState().riderProfile;
+            setRiderProfile({
+              ...cur,
+              weightKg: pData.profile.weightKg ?? cur.weightKg,
+              heightCm: pData.profile.heightCm ?? cur.heightCm,
+              bikeWeightKg: pData.profile.bikeWeightKg ?? cur.bikeWeightKg,
+              ftpW: pData.profile.ftpW ?? cur.ftpW,
+              age: pData.profile.age ?? cur.age,
+              sex: (pData.profile.sex as RiderProfile['sex']) ?? cur.sex,
+              restingHrBpm: pData.profile.restingHrBpm ?? cur.restingHrBpm,
+              maxHrBpm: pData.profile.maxHrBpm ?? cur.maxHrBpm,
+              lthrBpm: pData.profile.lthrBpm ?? cur.lthrBpm,
+            });
+          } else if (!cancelled) {
+            // Seed server SQLite athlete_profile from existing localStorage riderProfile on first boot
+            const localProf = useRideStore.getState().riderProfile;
+            void fetch('/api/profile', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(localProf),
+            }).catch(() => {});
+          }
+        }
+
+        if (stravaRes && stravaRes.ok) {
+          const sData = (await stravaRes.json()) as { status?: StravaStatusDto };
+          if (!cancelled && sData.status) setStravaStatus(sData.status);
+        }
+
+        if (analyticsRes && analyticsRes.ok) {
+          const aData = (await analyticsRes.json()) as { report?: { estimatedFtpW?: number | null } };
+          if (!cancelled && aData.report?.estimatedFtpW) {
+            setSuggestedEftpW(Math.round(aData.report.estimatedFtpW));
+          }
         }
 
         try {
@@ -340,10 +425,13 @@ export const App: React.FC = () => {
   }, []);
 
   // 3. Sync reactive controls into SceneManager & BLE Manager
+  const effectiveErgActive =
+    ergMode && !(workoutSnapshot.status !== 'idle' && workoutSnapshot.isFreeRide);
+
   useEffect(() => {
-    const activeVirtualW = ergMode ? ergTargetW : powerW;
+    const activeVirtualW = effectiveErgActive ? ergTargetW : powerW;
     sceneRef.current?.setPowerW(activeVirtualW);
-  }, [powerW, ergMode, ergTargetW]);
+  }, [powerW, effectiveErgActive, ergTargetW]);
 
   useEffect(() => {
     sceneRef.current?.setTrainerDifficulty(trainerDifficulty);
@@ -351,6 +439,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     sceneRef.current?.setRiderProfile(riderProfile);
+    workoutEngineRef.current?.setFtpW(riderProfile.ftpW);
   }, [riderProfile]);
 
   useEffect(() => {
@@ -361,6 +450,51 @@ export const App: React.FC = () => {
     const gear = VIRTUAL_GEAR_RATIOS[virtualGearIdx] ?? VIRTUAL_GEAR_RATIOS[7]!;
     sceneRef.current?.setVirtualGearLabel(gear.label);
   }, [virtualGearIdx]);
+
+  // 3a-workout: 10 Hz Structured Workout Tick + Auto-ERG + 3D Overhead Arch Projection
+  useEffect(() => {
+    if (workoutSnapshot.status !== 'running') {
+      if (workoutSnapshot.status === 'idle' || workoutSnapshot.status === 'completed') {
+        sceneRef.current?.setWorkoutArchState(false, -1, '#38bdf8');
+      }
+      return;
+    }
+
+    let lastTickMs = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dtSec = Math.min(0.5, Math.max(0.02, (now - lastTickMs) / 1000));
+      lastTickMs = now;
+
+      const st = useRideStore.getState();
+      if (st.paused) return;
+
+      const engine = workoutEngineRef.current;
+      if (!engine) return;
+      const liveW = st.telemetry?.powerW ?? (bleManager.isTrainerConnected() ? bleManager.getLivePowerW() : st.ergMode ? st.ergTargetW : st.powerW);
+      const nextSnap = engine.tick(dtSec, liveW);
+      workoutSnapshotRef.current = nextSnap;
+      setWorkoutSnapshot(nextSnap);
+
+      // Continuously drive ERG target power (smoothly ramps during Warmup/Cooldown/Ramp blocks!)
+      if (!nextSnap.isFreeRide && nextSnap.targetPowerW > 0 && Math.abs(st.ergTargetW - nextSnap.targetPowerW) >= 1) {
+        setErgTargetW(nextSnap.targetPowerW);
+      }
+
+      // Project 3D glowing Overhead Section Arch ahead on the road in final 15 seconds before a transition
+      const riderDistM = st.telemetry?.distanceM ?? 0;
+      const speedMs = Math.max(4.5, st.telemetry?.speedMs ?? 8.5);
+      if (nextSnap.status === 'running' && nextSnap.stepRemainingSec <= 15 && nextSnap.stepRemainingSec > 0.15) {
+        const archColor = nextSnap.nextStep?.zoneColor ?? nextSnap.activeZoneColor;
+        const archDistM = riderDistM + Math.max(5, speedMs * nextSnap.stepRemainingSec);
+        sceneRef.current?.setWorkoutArchState(true, archDistM, archColor);
+      } else {
+        sceneRef.current?.setWorkoutArchState(false, -1, '#38bdf8');
+      }
+    }, 100);
+
+    return () => window.clearInterval(timer);
+  }, [workoutSnapshot.status, bleManager, setErgTargetW]);
 
   // Load most recent saved ride on the active route as a live translucent Ghost Pacer!
   useEffect(() => {
@@ -387,9 +521,9 @@ export const App: React.FC = () => {
   }, [activeRoute, savedRides]);
 
   useEffect(() => {
-    bleManager.setErgMode(ergMode, ergTargetW);
-    sceneRef.current?.setErgActive(ergMode);
-  }, [bleManager, ergMode, ergTargetW]);
+    bleManager.setErgMode(effectiveErgActive, ergTargetW);
+    sceneRef.current?.setErgActive(effectiveErgActive);
+  }, [bleManager, effectiveErgActive, ergTargetW]);
 
   useEffect(() => {
     sceneRef.current?.setWeather(weather);
@@ -457,12 +591,24 @@ export const App: React.FC = () => {
 
     sceneRef.current?.setPoseListener((pose, nowMs, force) => {
       const cur = useRideStore.getState();
+      const wk = workoutSnapshotRef.current;
+      const wkActive = wk.status === 'running' || wk.status === 'paused';
+      const showArch = wk.status === 'running' && wk.stepRemainingSec <= 15 && wk.stepRemainingSec > 0.15;
+      const archDistM = showArch
+        ? pose.distanceM + Math.max(5, Math.max(4.5, pose.speedMs) * wk.stepRemainingSec)
+        : -1;
       client.sendRiderPose(
         {
           type: 'rider_pose',
           ...pose,
           cameraMode: cur.cameraMode,
           showCockpit: cur.showCockpit,
+          workoutActive: wkActive,
+          workoutTargetW: wkActive ? wk.targetPowerW : 0,
+          workoutBlockRemainingSec: wkActive ? Math.round(wk.stepRemainingSec) : 0,
+          workoutTotalRemainingSec: wkActive ? Math.round(wk.totalRemainingSec) : 0,
+          workoutNextZone: wkActive ? (wk.nextStep?.zone ?? wk.activeZone) : 0,
+          workoutArchDistM: archDistM,
         },
         nowMs,
         force,
@@ -604,6 +750,42 @@ export const App: React.FC = () => {
     }
   }
 
+  async function persistRiderProfile(nextProfile: RiderProfile) {
+    setRiderProfile(nextProfile);
+    try {
+      await fetch('/api/profile', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextProfile),
+      });
+    } catch {
+      // LocalStorage already saved synchronously inside setRiderProfile
+    }
+  }
+
+  function handleStartWorkout(workout: ParsedWorkout, enableErg: boolean, recommendedRouteId?: string) {
+    const engine = workoutEngineRef.current;
+    if (!engine) return;
+    if (recommendedRouteId && activeRoute?.id !== recommendedRouteId && routes.some((r) => r.id === recommendedRouteId)) {
+      void fetchAndActivateRoute(recommendedRouteId);
+    }
+    const snap = engine.start(workout, riderProfile.ftpW);
+    workoutSnapshotRef.current = snap;
+    setWorkoutSnapshot(snap);
+    activeWorkoutMetaRef.current = {
+      workoutName: workout.name,
+      planSessionId: workout.planSessionId ?? null,
+    };
+    setErgMode(enableErg);
+    if (!snap.isFreeRide && snap.targetPowerW > 0) {
+      setErgTargetW(snap.targetPowerW);
+    }
+    if (paused) setPaused(false);
+    if (!isRecording && activeRoute) {
+      handleStartRecording();
+    }
+  }
+
   function handleStartRecording() {
     if (!activeRoute) return;
     setFinishedSummary(null);
@@ -627,6 +809,8 @@ export const App: React.FC = () => {
       routeName: string;
       startedAtUnixMs: number;
       samples: RecordedRideSample[];
+      workoutName?: string | null;
+      planSessionId?: string | null;
     },
     autoExportFit = false,
   ) {
@@ -643,7 +827,13 @@ export const App: React.FC = () => {
         throw new Error(err.error ?? `HTTP ${res.status}`);
       }
       const data = (await res.json()) as {
-        ride?: SavedRideSummary & { maxPowerW?: number };
+        ride?: SavedRideSummary & {
+          maxPowerW?: number;
+          normalizedPowerW?: number | null;
+          tss?: number | null;
+          workoutName?: string | null;
+        };
+        autoUploadQueued?: boolean;
       };
       localStorage.removeItem(RIDE_CHECKPOINT_KEY);
       setRecoverableRide(null);
@@ -658,14 +848,20 @@ export const App: React.FC = () => {
         setFinishedSummary({
           id: savedRide.id,
           routeName: savedRide.routeName,
+          workoutName: savedRide.workoutName ?? payload.workoutName ?? null,
           durationSec: savedRide.durationSec,
           totalDistanceM: savedRide.totalDistanceM,
           totalAscentM: savedRide.totalAscentM,
           avgPowerW: savedRide.avgPowerW,
+          normalizedPowerW: savedRide.normalizedPowerW ?? null,
+          tss: savedRide.tss ?? null,
           maxPowerW: savedRide.maxPowerW,
           avgSpeedKmh: savedRide.avgSpeedKmh,
           avgHeartRateBpm: savedRide.avgHeartRateBpm,
           fitExportTriggered: triggered,
+          derivedTestFtpW: workoutSnapshotRef.current.derivedTestFtpW,
+          stravaConnected: stravaStatus?.connected ?? false,
+          autoUploadQueued: data.autoUploadQueued ?? false,
         });
         setRideStatusMsg(`Exercise finished (${formatDuration(dur)}) — .FIT exported!`);
       } else {
@@ -691,9 +887,12 @@ export const App: React.FC = () => {
         routeName: meta.name,
         startedAtUnixMs: recordingStartMsRef.current,
         samples,
+        workoutName: activeWorkoutMetaRef.current.workoutName,
+        planSessionId: activeWorkoutMetaRef.current.planSessionId,
       },
       true,
     );
+    activeWorkoutMetaRef.current = { workoutName: null, planSessionId: null };
   }
 
   async function handleDeleteSavedRide(id: string) {
@@ -1253,7 +1452,42 @@ export const App: React.FC = () => {
               style={{ width: '100%', fontSize: 11 }}
               onClick={() => setShowRiderModal(true)}
             >
-              Rider Config: {riderProfile.weightKg} kg · {riderProfile.heightCm} cm · FTP {riderProfile.ftpW} W
+              Rider Config: {riderProfile.weightKg} kg · {riderProfile.heightCm} cm · FTP {riderProfile.ftpW} W · {riderProfile.age}y
+            </button>
+
+            <div className="section-title">Structured Workouts &amp; Scientific Plan</div>
+            <div className="exercise-bar">
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ fontSize: 11, padding: '7px 8px' }}
+                onClick={() => setShowWorkoutLibrary(true)}
+              >
+                Workouts (.zwo)
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: 11, padding: '7px 8px' }}
+                onClick={() => {
+                  setTrainingPlanTab('analytics');
+                  setShowTrainingPlan(true);
+                }}
+              >
+                Training Plan
+              </button>
+            </div>
+            <button
+              type="button"
+              className={stravaStatus?.connected ? 'btn-strava-connected' : 'btn-strava-outline'}
+              onClick={() => {
+                setTrainingPlanTab('strava');
+                setShowTrainingPlan(true);
+              }}
+            >
+              {stravaStatus?.connected
+                ? `Strava Connected · ${stravaStatus.athleteName || 'Synced'} (${stravaStatus.syncedRideCount} rides)`
+                : 'Connect Strava (6-Mo Sync & .FIT Upload)'}
             </button>
             {isRecording && (
               <div className="hint-text">
@@ -1556,20 +1790,103 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Persistent Rider Weight & Size Config Modal */}
+      {/* Top Center: Zwift-Style Structured Workout HUD, Dual Countdowns & Section Banners */}
+      <WorkoutHudOverlay
+        snapshot={workoutSnapshot}
+        livePowerW={displayedPowerW}
+        liveCadenceRpm={displayedCadence}
+        ergModeEnabled={ergMode}
+        ergPausedForLowCadence={bleStatus.trainer.ergPausedForLowCadence}
+        trainerConnected={trainerConnected}
+        onTogglePause={() => {
+          const eng = workoutEngineRef.current;
+          if (!eng) return;
+          if (workoutSnapshot.status === 'paused') {
+            eng.resume();
+          } else {
+            eng.pause();
+          }
+          setWorkoutSnapshot(eng.getSnapshot());
+        }}
+        onPrevStep={() => {
+          const eng = workoutEngineRef.current;
+          if (!eng) return;
+          const next = eng.prevStep();
+          setWorkoutSnapshot(next);
+          if (!next.isFreeRide && next.targetPowerW > 0) setErgTargetW(next.targetPowerW);
+        }}
+        onSkipStep={() => {
+          const eng = workoutEngineRef.current;
+          if (!eng) return;
+          const next = eng.skipStep();
+          setWorkoutSnapshot(next);
+          if (!next.isFreeRide && next.targetPowerW > 0) setErgTargetW(next.targetPowerW);
+        }}
+        onAdjustBias={(delta) => {
+          const eng = workoutEngineRef.current;
+          if (!eng) return;
+          eng.adjustBias(delta);
+          const next = eng.getSnapshot();
+          setWorkoutSnapshot(next);
+          if (!next.isFreeRide && next.targetPowerW > 0) setErgTargetW(next.targetPowerW);
+        }}
+        onResetBias={() => {
+          const eng = workoutEngineRef.current;
+          if (!eng) return;
+          eng.setBias(100);
+          const next = eng.getSnapshot();
+          setWorkoutSnapshot(next);
+          if (!next.isFreeRide && next.targetPowerW > 0) setErgTargetW(next.targetPowerW);
+        }}
+        onToggleErg={() => setErgMode(!ergMode)}
+        onStopWorkout={() => {
+          const eng = workoutEngineRef.current;
+          if (!eng) return;
+          eng.stop();
+          setWorkoutSnapshot(eng.getSnapshot());
+          setErgMode(false);
+          sceneRef.current?.setWorkoutArchState(false, -1, '#38bdf8');
+        }}
+      />
+
+      {/* Persistent Rider Weight, Size, FTP, Age, Sex & HR Config Modal */}
       {showRiderModal && (
         <RiderProfileModal
           profile={riderProfile}
-          onSave={(profile) => setRiderProfile(profile)}
+          suggestedEftpW={suggestedEftpW}
+          onSave={(profile) => void persistRiderProfile(profile)}
           onClose={() => setShowRiderModal(false)}
         />
       )}
 
-      {/* Post-Exercise Summary & .FIT / .GPX Export Modal */}
+      {/* Zwift .zwo Structured Workout Library Modal */}
+      {showWorkoutLibrary && (
+        <WorkoutLibraryModal
+          ftpW={riderProfile.ftpW}
+          onStartWorkout={(workout, enableErg) => handleStartWorkout(workout, enableErg)}
+          onClose={() => setShowWorkoutLibrary(false)}
+        />
+      )}
+
+      {/* Scientific 6-Month PMC/PDC Analytics, Training Plan Generator & Strava Modal */}
+      {showTrainingPlan && (
+        <TrainingPlanModal
+          profile={riderProfile}
+          initialTab={trainingPlanTab}
+          onUpdateProfile={(patch) => void persistRiderProfile({ ...riderProfile, ...patch })}
+          onStartPlanWorkout={(workout, recRouteId) => handleStartWorkout(workout, true, recRouteId)}
+          onStravaStatusChanged={(st) => setStravaStatus(st)}
+          onClose={() => setShowTrainingPlan(false)}
+        />
+      )}
+
+      {/* Post-Exercise Summary & .FIT / .GPX / Strava Upload Modal */}
       {finishedSummary && (
         <ExerciseSummaryModal
           summary={finishedSummary}
           riderWeightKg={riderProfile.weightKg}
+          currentFtpW={riderProfile.ftpW}
+          onApplyEstimatedFtp={(newFtp) => void persistRiderProfile({ ...riderProfile, ftpW: newFtp })}
           onClose={() => setFinishedSummary(null)}
           onStartNew={() => {
             setFinishedSummary(null);

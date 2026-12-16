@@ -396,8 +396,20 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
             {
                 const float Kmh = TargetPose.SpeedMs * 3.6f;
                 const float GradePct = TargetPose.Grade * 100.0f;
-                const FString HudStr = FString::Printf(TEXT("%.0f W\n%.1f km/h\n%+.1f%%"),
-                    TargetPose.PowerW, Kmh, GradePct);
+                FString HudStr;
+                if (TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f)
+                {
+                    const int32 RemSec = FMath::Max(0, TargetPose.WorkoutBlockRemainingSec);
+                    const int32 Mins = RemSec / 60;
+                    const int32 Secs = RemSec % 60;
+                    HudStr = FString::Printf(TEXT("%.0fW / TGT %.0fW\n%02d:%02d | %.1f km/h\n%+.1f%%"),
+                        TargetPose.PowerW, TargetPose.WorkoutTargetW, Mins, Secs, Kmh, GradePct);
+                }
+                else
+                {
+                    HudStr = FString::Printf(TEXT("%.0f W\n%.1f km/h\n%+.1f%%"),
+                        TargetPose.PowerW, Kmh, GradePct);
+                }
                 GpsHudText->SetText(FText::FromString(HudStr));
             }
         }

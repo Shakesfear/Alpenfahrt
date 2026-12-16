@@ -79,6 +79,19 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
 
+    // Glowing 3D Overhead Workout Section Transition Arch (visible in final 15s before each interval)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
+    TObjectPtr<USceneComponent> WorkoutArchRoot;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
+    TObjectPtr<UStaticMeshComponent> WorkoutArchLeftPillar;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
+    TObjectPtr<UStaticMeshComponent> WorkoutArchRightPillar;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
+    TObjectPtr<UStaticMeshComponent> WorkoutArchTopBeam;
+
 protected:
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaTime) override;
@@ -86,6 +99,7 @@ protected:
 private:
     void BuildAssetsAndPacerMesh();
     UMaterialInstanceDynamic* MakeColorMat(const FLinearColor& Color);
+    static FLinearColor GetZoneLinearColor(int32 Zone);
 
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
@@ -93,6 +107,7 @@ private:
     void SeedTrafficAroundRider(double CenterDistM);
     void UpdateTraffic(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
+    void UpdateWorkoutArch();
 
     TWeakObjectPtr<AAlpenRideRoadBuilderActor> CachedRoadBuilder;
     TArray<FSwissTrafficVehicle> Vehicles;
@@ -106,4 +121,11 @@ private:
     bool bUsingSculptedVehicles = false;
 
     double PacerDistanceM = 35.0;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> WorkoutArchBeamMat;
+
+    bool bWorkoutArchActive = false;
+    double WorkoutArchDistM = -1.0;
+    int32 WorkoutArchZone = 2;
 };

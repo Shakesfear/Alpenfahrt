@@ -35,6 +35,73 @@ export class AudioEngine {
 
   private enabled = false;
   private nextCowbellTime = 0;
+  private cueCtx: AudioContext | null = null;
+
+  private ensureCueContext(): AudioContext | null {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      return this.ctx;
+    }
+    if (!this.cueCtx && typeof window !== 'undefined') {
+      const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        this.cueCtx = new AudioCtx();
+      }
+    }
+    if (this.cueCtx?.state === 'suspended') void this.cueCtx.resume();
+    return this.cueCtx;
+  }
+
+  /** Crisp 3-2-1 countdown pip before a workout section transition (plays even when ambient soundscape is muted). */
+  public playWorkoutCountdownPip(secondsLeft: number): void {
+    const ctx = this.ensureCueContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    const freq = secondsLeft <= 1 ? 880 : secondsLeft === 2 ? 740 : 620;
+    osc.frequency.setValueAtTime(freq, now);
+
+    gain.gain.setValueAtTime(0.0005, now);
+    gain.gain.linearRampToValueAtTime(secondsLeft <= 1 ? 0.16 : 0.11, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.13);
+
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  /** Distinct harmonic chime when a new workout section begins (rising triad for work, gentle resolution for recovery, fanfare on finish). */
+  public playWorkoutSectionStart(zone: number, isRecovery: boolean, isComplete = false): void {
+    const ctx = this.ensureCueContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const notes = isComplete
+      ? [523.25, 659.25, 783.99, 1046.5] // C5-E5-G5-C6 fanfare
+      : isRecovery
+        ? [587.33, 440.0] // D5 -> A4 soft resolve
+        : zone >= 5
+          ? [659.25, 880.0, 1174.66] // E5-A5-D6 energetic surge
+          : [523.25, 659.25, 783.99]; // C5-E5-G5 bright start
+
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * 0.085;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = isRecovery ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+
+      gain.gain.setValueAtTime(0.0005, t0);
+      gain.gain.linearRampToValueAtTime(isComplete ? 0.16 : 0.13, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0005, t0 + (isComplete ? 0.42 : 0.28));
+
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + (isComplete ? 0.46 : 0.31));
+    });
+  }
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -286,6 +353,10 @@ export class AudioEngine {
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
+    }
+    if (this.cueCtx) {
+      void this.cueCtx.close();
+      this.cueCtx = null;
     }
   }
 }
