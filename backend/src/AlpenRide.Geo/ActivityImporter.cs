@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
@@ -9,27 +10,210 @@ namespace AlpenRide.Geo;
 
 /// <summary>
 /// Imports historical cycling activities from Garmin/Wahoo/Zwift binary `.FIT`, `.GPX`
-/// (with Garmin TrackPointExtension power/HR/cadence), and `.TCX` files into normalized
-/// `RideSession` objects for 6-month PMC (CTL/ATL/TSB) and Power Duration Curve analysis.
+/// (with Garmin TrackPointExtension power/HR/cadence), `.TCX`, and compressed archives
+/// (`.fit.gz`, `.gpx.gz`, `.tcx.gz`, `.gz`, `.zip`, including Strava &amp; Garmin bulk ZIPs)
+/// into normalized `RideSession` objects for 6-month PMC (CTL/ATL/TSB) and PDC analysis.
 /// </summary>
 public static class ActivityImporter
 {
     private const long FitEpochUnixSec = 631_065_600L;
+    private const int MaxDecompressedBytes = 64 * 1024 * 1024;
+    private const int MaxZipEntries = 2000;
 
+    /// <summary>
+    /// Parses a single activity file (`.fit`, `.gpx`, `.tcx`), transparently decompressing
+    /// `.fit.gz` / `.gpx.gz` / `.tcx.gz` (GZip or ZLib) or a single-activity `.zip`.
+    /// </summary>
     public static RideSession ParseActivityFile(string fileName, byte[] bytes)
     {
+        var (rides, errors) = ParseActivityFileOrArchive(fileName, bytes);
+        if (rides.Count > 0) return rides[0];
+        throw new InvalidOperationException(errors.Count > 0 ? errors[0] : $"No supported activity found in '{fileName}'.");
+    }
+
+    /// <summary>
+    /// Parses either a single activity file (raw or GZip/ZLib-compressed) OR a `.zip` archive
+    /// containing one or many `.fit`, `.fit.gz`, `.gpx`, `.gpx.gz`, `.tcx`, `.tcx.gz` entries
+    /// (such as Garmin Connect `_ACTIVITY.zip` or Strava bulk `export_*.zip`).
+    /// </summary>
+    public static (List<RideSession> Rides, List<string> Errors) ParseActivityFileOrArchive(
+        string fileName,
+        byte[] bytes,
+        int depth = 0)
+    {
+        var rides = new List<RideSession>();
+        var errors = new List<string>();
+
+        if (bytes.Length == 0)
+        {
+            errors.Add($"{fileName}: File is empty.");
+            return (rides, errors);
+        }
+        if (depth > 2)
+        {
+            errors.Add($"{fileName}: Nested archive depth limit exceeded.");
+            return (rides, errors);
+        }
+
+        // 1. ZIP archive (Garmin Connect single .fit.zip OR Strava/Garmin multi-file bulk .zip)
+        if (LooksLikeZip(bytes) || fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var archive = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
+                int processedEntries = 0;
+                foreach (var entry in archive.Entries)
+                {
+                    if (processedEntries >= MaxZipEntries)
+                    {
+                        errors.Add($"{fileName}: Reached archive entry limit ({MaxZipEntries}).");
+                        break;
+                    }
+                    // Skip directories, macOS metadata, and non-activity companion files (e.g. activities.csv)
+                    if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/')) continue;
+                    if (entry.FullName.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase) ||
+                        entry.Name.StartsWith("._", StringComparison.Ordinal))
+                        continue;
+                    if (!IsSupportedArchiveEntryName(entry.Name))
+                        continue;
+
+                    processedEntries++;
+                    try
+                    {
+                        using var es = entry.Open();
+                        var entryBytes = ReadBoundedBytes(es, MaxDecompressedBytes, entry.FullName);
+                        var (subRides, subErrors) = ParseActivityFileOrArchive(entry.Name, entryBytes, depth + 1);
+                        rides.AddRange(subRides);
+                        errors.AddRange(subErrors);
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"{entry.FullName}: {ex.Message}");
+                    }
+                }
+                if (rides.Count == 0 && errors.Count == 0)
+                {
+                    errors.Add($"{fileName}: ZIP archive contained no .fit, .gpx, or .tcx activity files.");
+                }
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{fileName}: Invalid ZIP archive ({ex.Message}).");
+            }
+            return (rides, errors);
+        }
+
+        // 2. GZip-compressed activity (e.g. Strava `.fit.gz`, `.gpx.gz`, `.tcx.gz`)
+        if (LooksLikeGzip(bytes) || fileName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var gz = new GZipStream(ms, CompressionMode.Decompress, leaveOpen: false);
+                var raw = ReadBoundedBytes(gz, MaxDecompressedBytes, fileName);
+                var innerName = fileName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+                    ? fileName[..^3]
+                    : fileName;
+                return ParseActivityFileOrArchive(innerName, raw, depth + 1);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{fileName}: Failed to decompress GZip file ({ex.Message}).");
+                return (rides, errors);
+            }
+        }
+
+        // 3. ZLib-compressed activity stream (RFC 1950 header, e.g. 0x78 0x9C / 0x78 0xDA)
+        if (LooksLikeZlib(bytes))
+        {
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var zl = new ZLibStream(ms, CompressionMode.Decompress, leaveOpen: false);
+                var raw = ReadBoundedBytes(zl, MaxDecompressedBytes, fileName);
+                if (LooksLikeFit(raw) || LooksLikeXmlActivity(raw))
+                {
+                    return ParseActivityFileOrArchive(fileName, raw, depth + 1);
+                }
+            }
+            catch
+            {
+                // Not a valid ZLib stream; fall through to standard parser
+            }
+        }
+
+        // 4. Uncompressed raw .FIT / .TCX / .GPX
+        try
+        {
+            rides.Add(ParseRawActivityBytes(fileName, bytes));
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"{fileName}: {ex.Message}");
+        }
+        return (rides, errors);
+    }
+
+    private static RideSession ParseRawActivityBytes(string fileName, byte[] bytes)
+    {
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (LooksLikeFit(bytes)) return ParseFit(fileName, bytes);
+
         return ext switch
         {
             ".fit" => ParseFit(fileName, bytes),
             ".tcx" => ParseTcx(fileName, Encoding.UTF8.GetString(bytes)),
             ".gpx" => ParseGpx(fileName, Encoding.UTF8.GetString(bytes)),
-            _ => LooksLikeFit(bytes)
-                ? ParseFit(fileName, bytes)
-                : Encoding.UTF8.GetString(bytes).Contains("<TrainingCenterDatabase", StringComparison.OrdinalIgnoreCase)
-                    ? ParseTcx(fileName, Encoding.UTF8.GetString(bytes))
-                    : ParseGpx(fileName, Encoding.UTF8.GetString(bytes)),
+            _ => Encoding.UTF8.GetString(bytes).Contains("<TrainingCenterDatabase", StringComparison.OrdinalIgnoreCase)
+                ? ParseTcx(fileName, Encoding.UTF8.GetString(bytes))
+                : ParseGpx(fileName, Encoding.UTF8.GetString(bytes)),
         };
+    }
+
+    private static bool IsSupportedArchiveEntryName(string name)
+    {
+        var lower = name.ToLowerInvariant();
+        return lower.EndsWith(".fit", StringComparison.Ordinal) ||
+               lower.EndsWith(".fit.gz", StringComparison.Ordinal) ||
+               lower.EndsWith(".gpx", StringComparison.Ordinal) ||
+               lower.EndsWith(".gpx.gz", StringComparison.Ordinal) ||
+               lower.EndsWith(".tcx", StringComparison.Ordinal) ||
+               lower.EndsWith(".tcx.gz", StringComparison.Ordinal) ||
+               lower.EndsWith(".zip", StringComparison.Ordinal);
+    }
+
+    private static bool LooksLikeZip(byte[] bytes) =>
+        bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B &&
+        (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07);
+
+    private static bool LooksLikeGzip(byte[] bytes) =>
+        bytes.Length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
+
+    private static bool LooksLikeZlib(byte[] bytes) =>
+        bytes.Length >= 2 && bytes[0] == 0x78 && (bytes[1] == 0x01 || bytes[1] == 0x5E || bytes[1] == 0x9C || bytes[1] == 0xDA);
+
+    private static bool LooksLikeXmlActivity(byte[] bytes)
+    {
+        var prefix = Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, 512));
+        return prefix.Contains("<gpx", StringComparison.OrdinalIgnoreCase) ||
+               prefix.Contains("<TrainingCenterDatabase", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static byte[] ReadBoundedBytes(Stream stream, int maxBytes, string label)
+    {
+        using var outMs = new MemoryStream();
+        var buf = new byte[65536];
+        int total = 0;
+        int read;
+        while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidOperationException($"Decompressed entry '{label}' exceeds {maxBytes / (1024 * 1024)} MB safety limit.");
+            outMs.Write(buf, 0, read);
+        }
+        return outMs.ToArray();
     }
 
     private static bool LooksLikeFit(byte[] bytes) =>

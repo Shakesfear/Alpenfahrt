@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -125,6 +126,167 @@ public sealed class TrainingAndStravaTests
         Assert.InRange(parsedTcx.AvgPowerW, 248, 252);
         Assert.NotNull(parsedTcx.AvgHeartRateBpm);
         Assert.InRange(parsedTcx.AvgHeartRateBpm!.Value, 144, 147);
+    }
+
+    [Fact]
+    public void ActivityImporter_Decompresses_FitGz_Zlib_SingleZip_And_BulkStravaZip()
+    {
+        var ride1 = MakeRide("r1", new DateTimeOffset(2026, 6, 1, 8, 0, 0, TimeSpan.Zero), 120, _ => 230, _ => 148, "Susten");
+        var ride2 = MakeRide("r2", new DateTimeOffset(2026, 6, 3, 9, 0, 0, TimeSpan.Zero), 150, _ => 255, _ => 156, "Furka");
+        var ride3 = MakeRide("r3", new DateTimeOffset(2026, 6, 5, 7, 30, 0, TimeSpan.Zero), 90, _ => 210, _ => 138, "Albula");
+
+        var fit1 = ActivityExporter.ExportFit(ride1);
+        var fit2 = ActivityExporter.ExportFit(ride2);
+        var gpx3 = Encoding.UTF8.GetBytes(ActivityExporter.ExportGpx(ride3));
+
+        static byte[] GzipBytes(byte[] raw)
+        {
+            using var ms = new MemoryStream();
+            using (var gz = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+                gz.Write(raw, 0, raw.Length);
+            return ms.ToArray();
+        }
+
+        static byte[] ZlibBytes(byte[] raw)
+        {
+            using var ms = new MemoryStream();
+            using (var zl = new ZLibStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+                zl.Write(raw, 0, raw.Length);
+            return ms.ToArray();
+        }
+
+        // 1. Standalone .fit.gz (Strava export format)
+        var fit1Gz = GzipBytes(fit1);
+        var parsedGz = ActivityImporter.ParseActivityFile("12345678.fit.gz", fit1Gz);
+        Assert.InRange(parsedGz.Samples.Count, 115, 125);
+        Assert.InRange(parsedGz.AvgPowerW, 228, 232);
+
+        // 2. ZLib-compressed .fit stream
+        var fit1Zlib = ZlibBytes(fit1);
+        var parsedZlib = ActivityImporter.ParseActivityFile("ride_zlib.fit", fit1Zlib);
+        Assert.InRange(parsedZlib.Samples.Count, 115, 125);
+        Assert.InRange(parsedZlib.AvgPowerW, 228, 232);
+
+        // 3. Single Garmin Connect _ACTIVITY.zip containing one .fit
+        byte[] garminSingleZip;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var e = zip.CreateEntry("198273645_ACTIVITY.fit");
+                using var es = e.Open();
+                es.Write(fit2, 0, fit2.Length);
+            }
+            garminSingleZip = ms.ToArray();
+        }
+        var parsedSingleZip = ActivityImporter.ParseActivityFile("198273645.zip", garminSingleZip);
+        Assert.InRange(parsedSingleZip.Samples.Count, 145, 155);
+        Assert.InRange(parsedSingleZip.AvgPowerW, 253, 257);
+
+        // 4. Bulk Strava/Garmin .zip containing nested .fit.gz, raw .fit, .gpx.gz, plus companion CSV & __MACOSX noise
+        byte[] bulkZip;
+        using (var ms = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                void AddEntry(string path, byte[] data)
+                {
+                    var e = zip.CreateEntry(path);
+                    using var es = e.Open();
+                    es.Write(data, 0, data.Length);
+                }
+
+                AddEntry("activities.csv", Encoding.UTF8.GetBytes("Activity ID,Activity Name\n1,Susten\n"));
+                AddEntry("__MACOSX/activities/._1001.fit.gz", new byte[] { 0x00, 0x05, 0x16, 0x07 });
+                AddEntry("activities/1001.fit.gz", fit1Gz);
+                AddEntry("activities/1002.fit", fit2);
+                AddEntry("activities/1003.gpx.gz", GzipBytes(gpx3));
+            }
+            bulkZip = ms.ToArray();
+        }
+
+        var (bulkRides, bulkErrors) = ActivityImporter.ParseActivityFileOrArchive("strava_export.zip", bulkZip);
+        Assert.Empty(bulkErrors);
+        Assert.Equal(3, bulkRides.Count);
+        Assert.Contains(bulkRides, r => Math.Abs(r.AvgPowerW - 230) < 3);
+        Assert.Contains(bulkRides, r => Math.Abs(r.AvgPowerW - 255) < 3);
+        Assert.Contains(bulkRides, r => Math.Abs(r.AvgPowerW - 210) < 3);
+    }
+
+    [Fact]
+    public void Deduplication_DetectsOverlaps_UpgradesRicherTelemetry_AndCleansExistingDuplicates()
+    {
+        var db = CreateTempDb(out var dbPath);
+        try
+        {
+            var baseStart = new DateTimeOffset(2026, 7, 10, 8, 0, 0, TimeSpan.Zero);
+
+            // 1. Existing summary-only Strava ride (no 1 Hz streams, no power)
+            var stravaSummary = new RideSession
+            {
+                Id = "strava-777001",
+                RouteId = "strava",
+                RouteName = "Morning Susten Loop",
+                StartedAtUnixMs = baseStart.ToUnixTimeMilliseconds(),
+                DurationSec = 1800,
+                TotalDistanceM = 16000,
+                AvgPowerW = 0,
+                AvgHeartRateBpm = 148,
+                ExternalSource = "strava",
+                ExternalId = "777001",
+                HasStreams = false,
+                Samples = new List<RideSample>(),
+            };
+            db.SaveRide(stravaSummary);
+
+            // 2. Incoming .fit.gz recorded 2.5 minutes earlier (dual-recorded Garmin + Strava) WITH 1 Hz power & HR streams
+            var richerFit = MakeRide("import-garmin-1", baseStart.AddSeconds(-150), 1860, _ => 245, _ => 150, "Garmin_Edge");
+            var overlapId = db.FindOverlappingRideId(richerFit.StartedAtUnixMs, richerFit.DurationSec, richerFit.TotalDistanceM);
+            Assert.Equal("strava-777001", overlapId);
+
+            // Should upgrade existing row in-place, preserving Strava ID and route title!
+            bool upgraded = db.MergeDuplicateRideIfRicher(overlapId!, richerFit);
+            Assert.True(upgraded);
+            Assert.Single(db.ListRides());
+
+            var merged = db.GetRide("strava-777001");
+            Assert.NotNull(merged);
+            Assert.Equal("strava", merged!.ExternalSource);
+            Assert.Equal("777001", merged.ExternalId);
+            Assert.Equal("Morning Susten Loop", merged.RouteName);
+            Assert.True(merged.HasStreams);
+            Assert.InRange(merged.AvgPowerW, 240, 250);
+
+            // 3. Re-importing an equivalent/less-detailed copy is skipped (returns false)
+            var weakerCopy = MakeRide("import-gpx-copy", baseStart.AddSeconds(45), 1810, _ => 0, _ => 148, "Copy");
+            var dupId = db.FindOverlappingRideId(weakerCopy.StartedAtUnixMs, weakerCopy.DurationSec, weakerCopy.TotalDistanceM);
+            Assert.Equal("strava-777001", dupId);
+            Assert.False(db.MergeDuplicateRideIfRicher(dupId!, weakerCopy));
+            Assert.Single(db.ListRides());
+
+            // 4. Batch DeduplicateAllRides() cleans up pre-existing duplicate rows while preserving distinct rides
+            var distinctRide = MakeRide("distinct-day2", baseStart.AddDays(1), 1200, _ => 220, _ => 142, "Day 2");
+            var preExistingDup = MakeRide("dup-day2-watch", baseStart.AddDays(1).AddSeconds(180), 1180, _ => 0, _ => 141, "Watch Copy");
+            preExistingDup.ExternalSource = "strava";
+            preExistingDup.ExternalId = "888002";
+            db.SaveRide(distinctRide);
+            db.SaveRide(preExistingDup);
+            Assert.Equal(3, db.ListRides().Count);
+
+            var (removed, remaining) = db.DeduplicateAllRides();
+            Assert.Equal(1, removed);
+            Assert.Equal(2, remaining);
+
+            // Verify richest ride ("distinct-day2") survived AND inherited the Strava ExternalId!
+            var keptDay2 = db.GetRide("distinct-day2");
+            Assert.NotNull(keptDay2);
+            Assert.Equal("888002", keptDay2!.ExternalId);
+            Assert.Null(db.GetRide("dup-day2-watch"));
+        }
+        finally
+        {
+            CleanupDb(db, dbPath);
+        }
     }
 
     [Fact]

@@ -310,8 +310,8 @@ public sealed class StravaService
                         continue;
                     }
 
-                    // Check overlap against locally recorded ride so we link rather than duplicate!
-                    var overlapId = _db.FindOverlappingRideId(parsedRide.StartedAtUnixMs, parsedRide.DurationSec);
+                    // Check overlap against locally recorded/imported ride so we link rather than duplicate!
+                    var overlapId = _db.FindOverlappingRideId(parsedRide.StartedAtUnixMs, parsedRide.DurationSec, parsedRide.TotalDistanceM);
                     if (overlapId != null)
                     {
                         _db.UpdateRideExternalLink(overlapId, "strava", stravaId);

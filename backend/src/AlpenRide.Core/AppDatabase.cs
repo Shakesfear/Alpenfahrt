@@ -443,29 +443,211 @@ public sealed class AppDatabase : IDisposable
         }
     }
 
-    public string? FindOverlappingRideId(long startedAtUnixMs, double durationSec)
+    public static bool AreRidesDuplicate(
+        long startAMs,
+        double durASec,
+        double distAM,
+        long startBMs,
+        double durBSec,
+        double distBM)
     {
+        double startDiffSec = Math.Abs(startAMs - startBMs) / 1000.0;
+        double safeDurA = Math.Max(1.0, durASec);
+        double safeDurB = Math.Max(1.0, durBSec);
+        double minDur = Math.Min(safeDurA, safeDurB);
+        double maxDur = Math.Max(safeDurA, safeDurB);
+
+        // 1. Direct start-time + duration proximity (covers GPX/TCX/FIT/Strava clock drift & auto-pause differences)
+        if (startDiffSec <= 300.0)
+        {
+            bool durClose = minDur <= 15.0 || Math.Abs(safeDurA - safeDurB) <= Math.Max(90.0, maxDur * 0.25);
+            bool distCompatible = distAM < 1000 || distBM < 1000 ||
+                                  Math.Abs(distAM - distBM) <= Math.Max(1500.0, Math.Max(distAM, distBM) * 0.35);
+            if (durClose && distCompatible)
+            {
+                return true;
+            }
+        }
+
+        // 2. High wall-clock interval overlap (>= 70% of shorter ride overlaps simultaneously -> dual-recorded ride!)
+        if (minDur >= 60.0)
+        {
+            double endAMs = startAMs + safeDurA * 1000.0;
+            double endBMs = startBMs + safeDurB * 1000.0;
+            double overlapMs = Math.Min(endAMs, endBMs) - Math.Max(startAMs, startBMs);
+            if (overlapMs > 0 && (overlapMs / 1000.0) / minDur >= 0.70)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static int ComputeTelemetryRichnessScore(RideSession ride)
+    {
+        int score = 0;
+        bool hasPower = ride.AvgPowerW > 10 || ride.NormalizedPowerW is > 10 || ride.Samples.Any(s => s.PowerW > 10);
+        bool hasHr = ride.AvgHeartRateBpm is > 25 || ride.Samples.Any(s => s.HeartRateBpm is > 25);
+        bool hasCad = ride.AvgCadenceRpm > 10 || ride.Samples.Any(s => s.CadenceRpm > 10);
+        if (hasPower) score += 40;
+        if (ride.HasStreams && ride.Samples.Count >= 10) score += 30;
+        if (hasHr) score += 20;
+        if (hasCad) score += 5;
+        score += Math.Min(15, ride.Samples.Count / 600);
+        if (ride.ExternalSource == "local") score += 2;
+        return score;
+    }
+
+    public string? FindOverlappingRideId(long startedAtUnixMs, double durationSec, double totalDistanceM = 0)
+    {
+        long endMs = startedAtUnixMs + (long)(Math.Max(60.0, durationSec) * 1000.0);
+        long windowStart = startedAtUnixMs - 360_000L; // -6 min buffer
+        long windowEnd = endMs + 360_000L;             // +6 min buffer
+
         lock (_sync)
         {
             using var cmd = _conn.CreateCommand();
-            // Match rides starting within ±90s and within ±15% duration to prevent duplicate Strava/file imports
             cmd.CommandText = """
-                SELECT id, duration_sec FROM rides
-                WHERE ABS(started_at - $start) <= 90000
-                LIMIT 5
+                SELECT id, started_at, duration_sec, total_distance_m FROM rides
+                WHERE started_at <= $winEnd
+                  AND (started_at + CAST(duration_sec * 1000 AS INTEGER)) >= $winStart
+                ORDER BY ABS(started_at - $start) ASC
+                LIMIT 25
                 """;
             cmd.Parameters.AddWithValue("$start", startedAtUnixMs);
+            cmd.Parameters.AddWithValue("$winStart", windowStart);
+            cmd.Parameters.AddWithValue("$winEnd", windowEnd);
             using var r = cmd.ExecuteReader();
             while (r.Read())
             {
-                var dur = r.GetDouble(1);
-                if (durationSec <= 10 || dur <= 10 || Math.Abs(dur - durationSec) <= Math.Max(45.0, durationSec * 0.18))
+                var id = r.GetString(0);
+                var existingStart = r.GetInt64(1);
+                var existingDur = r.GetDouble(2);
+                var existingDist = r.GetDouble(3);
+                if (AreRidesDuplicate(existingStart, existingDur, existingDist, startedAtUnixMs, durationSec, totalDistanceM))
                 {
-                    return r.GetString(0);
+                    return id;
                 }
             }
             return null;
         }
+    }
+
+    /// <summary>
+    /// When an incoming duplicate ride contains richer telemetry than the existing DB row
+    /// (e.g. a `.fit.gz` with 1 Hz power &amp; HR streams replacing a summary-only Strava sync),
+    /// upgrades the existing row in-place while preserving its Id and external links.
+    /// Returns true if upgraded, false if skipped as an equivalent/less-detailed duplicate.
+    /// </summary>
+    public bool MergeDuplicateRideIfRicher(string existingId, RideSession incoming)
+    {
+        var existing = GetRide(existingId);
+        if (existing == null) return false;
+
+        int existingScore = ComputeTelemetryRichnessScore(existing);
+        int incomingScore = ComputeTelemetryRichnessScore(incoming);
+
+        if (incomingScore <= existingScore)
+        {
+            // Even when skipping, preserve an external Strava link if the existing row lacked one
+            if (string.IsNullOrEmpty(existing.ExternalId) && !string.IsNullOrEmpty(incoming.ExternalId))
+            {
+                existing.ExternalSource = incoming.ExternalSource;
+                existing.ExternalId = incoming.ExternalId;
+                SaveRide(existing);
+            }
+            return false;
+        }
+
+        // Preserve canonical identity, title, workout/plan links, and external Strava IDs
+        incoming.Id = existing.Id;
+        if (!string.IsNullOrWhiteSpace(existing.RouteName) && existing.RouteName != "Imported Ride")
+            incoming.RouteName = existing.RouteName;
+        if (string.IsNullOrWhiteSpace(incoming.WorkoutName))
+            incoming.WorkoutName = existing.WorkoutName;
+        if (string.IsNullOrWhiteSpace(incoming.PlanSessionId))
+            incoming.PlanSessionId = existing.PlanSessionId;
+        if (!string.IsNullOrWhiteSpace(existing.ExternalId))
+        {
+            incoming.ExternalSource = existing.ExternalSource;
+            incoming.ExternalId = existing.ExternalId;
+        }
+        SaveRide(incoming);
+        return true;
+    }
+
+    /// <summary>
+    /// Scans all rides in SQLite, detects duplicate/dual-recorded rides via temporal &amp; distance matching,
+    /// keeps the richest telemetry record (preserving Strava/workout links), and deletes redundant copies.
+    /// </summary>
+    public (int RemovedCount, int RemainingCount) DeduplicateAllRides()
+    {
+        var all = ListRideSessionsSince(0);
+        if (all.Count <= 1) return (0, all.Count);
+
+        var kept = new List<RideSession>(all.Count);
+        var toDelete = new List<string>();
+        var toUpdate = new List<RideSession>();
+
+        foreach (var candidate in all)
+        {
+            RideSession? match = null;
+            for (int i = kept.Count - 1; i >= 0; i--)
+            {
+                var k = kept[i];
+                // Sorted chronologically: stop scanning once > 12h earlier
+                if (candidate.StartedAtUnixMs - k.StartedAtUnixMs > 12 * 3600 * 1000L &&
+                    candidate.StartedAtUnixMs > k.StartedAtUnixMs + (long)(k.DurationSec * 1000.0) + 600_000L)
+                {
+                    break;
+                }
+                if (AreRidesDuplicate(k.StartedAtUnixMs, k.DurationSec, k.TotalDistanceM,
+                                      candidate.StartedAtUnixMs, candidate.DurationSec, candidate.TotalDistanceM))
+                {
+                    match = k;
+                    break;
+                }
+            }
+
+            if (match == null)
+            {
+                kept.Add(candidate);
+                continue;
+            }
+
+            int matchScore = ComputeTelemetryRichnessScore(match);
+            int candScore = ComputeTelemetryRichnessScore(candidate);
+            if (candScore > matchScore)
+            {
+                // Keep candidate's richer telemetry, preserve match's links/title if missing
+                if (string.IsNullOrWhiteSpace(candidate.ExternalId) && !string.IsNullOrWhiteSpace(match.ExternalId))
+                {
+                    candidate.ExternalSource = match.ExternalSource;
+                    candidate.ExternalId = match.ExternalId;
+                }
+                if (string.IsNullOrWhiteSpace(candidate.WorkoutName)) candidate.WorkoutName = match.WorkoutName;
+                if (string.IsNullOrWhiteSpace(candidate.PlanSessionId)) candidate.PlanSessionId = match.PlanSessionId;
+                toDelete.Add(match.Id);
+                toUpdate.Add(candidate);
+                kept.Remove(match);
+                kept.Add(candidate);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(match.ExternalId) && !string.IsNullOrWhiteSpace(candidate.ExternalId))
+                {
+                    match.ExternalSource = candidate.ExternalSource;
+                    match.ExternalId = candidate.ExternalId;
+                    toUpdate.Add(match);
+                }
+                toDelete.Add(candidate.Id);
+            }
+        }
+
+        foreach (var u in toUpdate) SaveRide(u);
+        foreach (var id in toDelete) DeleteRide(id);
+        return (toDelete.Count, kept.Count);
     }
 
     public void UpdateRideExternalLink(string rideId, string externalSource, string externalId)

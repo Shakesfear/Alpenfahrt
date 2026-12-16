@@ -14,8 +14,12 @@ using Microsoft.Extensions.FileProviders;
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.ConfigureKestrel(kestrel =>
 {
-    // Allow large 1 Hz multi-hour GPX uploads (140-300 km routes with HR/power extensions can exceed default 30 MB)
-    kestrel.Limits.MaxRequestBodySize = 100 * 1024 * 1024;
+    // Allow large 1 Hz multi-hour GPX uploads & bulk Strava/Garmin .zip activity archives (up to 250 MB)
+    kestrel.Limits.MaxRequestBodySize = 250 * 1024 * 1024;
+});
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o =>
+{
+    o.MultipartBodyLengthLimit = 250 * 1024 * 1024;
 });
 
 var dbPath = Environment.GetEnvironmentVariable("CYCLING_DB_PATH")
@@ -819,15 +823,15 @@ app.MapDelete("/api/workouts/{id}", (string id, AppDatabase database) =>
         : Results.NotFound(new { error = "Workout not found" });
 });
 
-// === Bulk Activity Import (.FIT / .GPX / .TCX) for 6-Month Analytics ===
+// === Bulk Activity Import (.FIT / .FIT.GZ / .ZIP / .GPX / .TCX) with Smart Deduplication ===
 app.MapPost("/api/activities/import", async (HttpRequest req, AppDatabase database, CancellationToken ct) =>
 {
     if (!req.HasFormContentType)
-        return Results.BadRequest(new { error = "Upload .fit, .gpx, or .tcx files using multipart/form-data." });
+        return Results.BadRequest(new { error = "Upload .fit, .fit.gz, .zip, .gpx, or .tcx files using multipart/form-data." });
 
     var form = await req.ReadFormAsync(ct);
     var profile = database.GetAthleteProfile();
-    int imported = 0, skippedDuplicates = 0;
+    int imported = 0, skippedDuplicates = 0, upgradedDuplicates = 0;
     var errors = new List<string>();
     var importedIds = new List<string>();
 
@@ -838,24 +842,40 @@ app.MapPost("/api/activities/import", async (HttpRequest req, AppDatabase databa
         {
             using var ms = new MemoryStream();
             await file.CopyToAsync(ms, ct);
-            var ride = ActivityImporter.ParseActivityFile(file.FileName, ms.ToArray());
+            var (parsedRides, parseErrors) = ActivityImporter.ParseActivityFileOrArchive(file.FileName, ms.ToArray());
+            errors.AddRange(parseErrors);
 
-            var overlapId = database.FindOverlappingRideId(ride.StartedAtUnixMs, ride.DurationSec);
-            if (overlapId != null)
+            foreach (var ride in parsedRides)
             {
-                skippedDuplicates++;
-                continue;
+                var (npW, ifVal, tss, src) = TrainingAnalyticsService.ComputeRideMetrics(ride, profile);
+                ride.NormalizedPowerW = npW;
+                ride.IntensityFactor = ifVal;
+                ride.Tss = tss;
+                ride.TssSource = src;
+
+                // Exact-ID or temporal/dual-recording overlap check
+                var existingById = database.GetRide(ride.Id);
+                var overlapId = existingById != null
+                    ? existingById.Id
+                    : database.FindOverlappingRideId(ride.StartedAtUnixMs, ride.DurationSec, ride.TotalDistanceM);
+
+                if (overlapId != null)
+                {
+                    if (database.MergeDuplicateRideIfRicher(overlapId, ride))
+                    {
+                        upgradedDuplicates++;
+                    }
+                    else
+                    {
+                        skippedDuplicates++;
+                    }
+                    continue;
+                }
+
+                database.SaveRide(ride);
+                imported++;
+                importedIds.Add(ride.Id);
             }
-
-            var (npW, ifVal, tss, src) = TrainingAnalyticsService.ComputeRideMetrics(ride, profile);
-            ride.NormalizedPowerW = npW;
-            ride.IntensityFactor = ifVal;
-            ride.Tss = tss;
-            ride.TssSource = src;
-
-            database.SaveRide(ride);
-            imported++;
-            importedIds.Add(ride.Id);
         }
         catch (Exception ex)
         {
@@ -863,7 +883,13 @@ app.MapPost("/api/activities/import", async (HttpRequest req, AppDatabase databa
         }
     }
 
-    return Results.Json(new { imported, skippedDuplicates, importedIds, errors }, AlpenJson.Options);
+    return Results.Json(new { imported, upgradedDuplicates, skippedDuplicates, importedIds, errors }, AlpenJson.Options);
+});
+
+app.MapPost("/api/activities/deduplicate", (AppDatabase database) =>
+{
+    var (removed, remaining) = database.DeduplicateAllRides();
+    return Results.Json(new { removedDuplicates = removed, remainingRides = remaining }, AlpenJson.Options);
 });
 
 // === Scientific 6-Month Training Analytics & Periodized Training Plan Endpoints ===

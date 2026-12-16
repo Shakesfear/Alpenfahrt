@@ -479,10 +479,16 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
       const form = new FormData();
       for (const f of Array.from(files)) form.append('files', f, f.name);
       const resp = await fetch('/api/activities/import', { method: 'POST', body: form });
-      const d = (await resp.json()) as { imported?: number; skippedDuplicates?: number; errors?: string[] };
+      const d = (await resp.json()) as {
+        imported?: number;
+        upgradedDuplicates?: number;
+        skippedDuplicates?: number;
+        errors?: string[];
+      };
       await refreshAll();
       setBannerMsg(
-        `Imported ${d.imported ?? 0} activity file(s)` +
+        `Imported ${d.imported ?? 0} new ride(s)` +
+          (d.upgradedDuplicates ? `, upgraded ${d.upgradedDuplicates} with richer telemetry` : '') +
           (d.skippedDuplicates ? `, skipped ${d.skippedDuplicates} duplicate(s)` : '') +
           (d.errors && d.errors.length > 0 ? `. Errors: ${d.errors.slice(0, 2).join('; ')}` : '.'),
       );
@@ -490,6 +496,22 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
       setBannerMsg(err instanceof Error ? err.message : 'Activity import failed.');
     } finally {
       setImportingFiles(false);
+    }
+  };
+
+  const handleDeduplicateHistory = async () => {
+    setBannerMsg(null);
+    try {
+      const resp = await fetch('/api/activities/deduplicate', { method: 'POST' });
+      const d = (await resp.json()) as { removedDuplicates?: number; remainingRides?: number };
+      await refreshAll();
+      setBannerMsg(
+        d.removedDuplicates
+          ? `Removed ${d.removedDuplicates} duplicate ride(s) — ${d.remainingRides ?? 0} unique rides remaining.`
+          : `No duplicate rides found (${d.remainingRides ?? 0} unique rides verified).`,
+      );
+    } catch (err) {
+      setBannerMsg(err instanceof Error ? err.message : 'Deduplication failed.');
     }
   };
 
@@ -694,7 +716,7 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
                   <input
                     ref={importInputRef}
                     type="file"
-                    accept=".fit,.gpx,.tcx"
+                    accept=".fit,.fit.gz,.gz,.zip,.gpx,.gpx.gz,.tcx,.tcx.gz"
                     multiple
                     style={{ display: 'none' }}
                     onChange={(e) => {
@@ -708,7 +730,15 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
                     disabled={importingFiles}
                     onClick={() => importInputRef.current?.click()}
                   >
-                    {importingFiles ? 'Importing…' : '+ Import .FIT / .GPX / .TCX (Multi-File)'}
+                    {importingFiles ? 'Importing…' : '+ Import .FIT / .FIT.GZ / .ZIP / .GPX / .TCX'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void handleDeduplicateHistory()}
+                    title="Scan history and merge/remove overlapping or dual-recorded duplicate rides"
+                  >
+                    Deduplicate
                   </button>
                   {stravaStatus?.connected ? (
                     <button
