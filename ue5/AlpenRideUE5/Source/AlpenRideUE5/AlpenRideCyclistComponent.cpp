@@ -573,20 +573,38 @@ void UAlpenRideCyclistComponent::EnsureMaterials()
 {
     if (MatCarbon) return;
 
-    MatCarbon = MakeMat(FLinearColor(0.032f, 0.035f, 0.042f));
-    MatFrameAccent = MakeMat(ThemeFrameColor);
-    MatMetal = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissGuardrail.M_SwissGuardrail"));
-    if (!MatMetal) MatMetal = MakeMat(FLinearColor(0.72f, 0.75f, 0.78f));
-    MatTire = MakeMat(FLinearColor(0.018f, 0.019f, 0.022f));
-    MatTape = MakeMat(FLinearColor(0.055f, 0.058f, 0.065f));
-    MatJersey = MakeMat(ThemeJerseyColor);
-    MatBib = MakeMat(FLinearColor(0.038f, 0.042f, 0.052f));
-    MatWhite = MakeMat(FLinearColor(0.94f, 0.95f, 0.97f));
-    MatSkin = MakeMat(FLinearColor(0.76f, 0.54f, 0.42f));
-    MatVisor = MakeMat(FLinearColor(0.02f, 0.04f, 0.08f));
-    MatBottle = MakeMat(FLinearColor(0.86f, 0.88f, 0.92f));
+    auto MakeParamPbr = [&](const TCHAR* MasterPath, const FLinearColor& Color) -> UMaterialInterface*
+    {
+        if (UMaterialInterface* Master = LoadObject<UMaterialInterface>(nullptr, MasterPath))
+        {
+            if (UMaterialInstanceDynamic* Dyn = UMaterialInstanceDynamic::Create(Master, this))
+            {
+                Dyn->SetVectorParameterValue(TEXT("Color"), Color);
+                return Dyn;
+            }
+        }
+        return MakeMat(Color);
+    };
+
+    MatCarbon = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_BikeCarbonFrame.M_BikeCarbonFrame"), FLinearColor(0.038f, 0.042f, 0.050f));
+    MatFrameAccent = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_BikeCarbonFrame.M_BikeCarbonFrame"), ThemeFrameColor);
+    MatMetal = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_BikeChromeMetal.M_BikeChromeMetal"));
+    if (!MatMetal) MatMetal = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissGuardrail.M_SwissGuardrail"));
+    if (!MatMetal) MatMetal = MakeMat(FLinearColor(0.76f, 0.78f, 0.82f));
+    MatTire = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehTireRubber.M_VehTireRubber"));
+    if (!MatTire) MatTire = MakeMat(FLinearColor(0.022f, 0.023f, 0.026f));
+    MatTape = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_CockpitBarTape.M_CockpitBarTape"));
+    if (!MatTape) MatTape = MakeMat(FLinearColor(0.050f, 0.053f, 0.060f));
+    MatJersey = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistJersey.M_CyclistJersey"), ThemeJerseyColor);
+    MatBib = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistBibs.M_CyclistBibs"), FLinearColor(0.045f, 0.048f, 0.058f));
+    MatWhite = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_HelmetGloss.M_HelmetGloss"), FLinearColor(0.94f, 0.95f, 0.96f));
+    MatSkin = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistSkin.M_CyclistSkin"), FLinearColor(0.78f, 0.56f, 0.44f));
+    MatVisor = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehGlass.M_VehGlass"));
+    if (!MatVisor) MatVisor = MakeMat(FLinearColor(0.02f, 0.04f, 0.08f));
+    MatBottle = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_HelmetGloss.M_HelmetGloss"), FLinearColor(0.86f, 0.89f, 0.93f));
     MatScreen = MakeMat(FLinearColor(0.04f, 0.34f, 0.52f));
-    MatTaillight = MakeMat(FLinearColor(1.0f, 0.04f, 0.03f));
+    MatTaillight = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehTaillight.M_VehTaillight"));
+    if (!MatTaillight) MatTaillight = MakeMat(FLinearColor(1.0f, 0.04f, 0.03f));
 }
 
 void UAlpenRideCyclistComponent::InitializeVisuals(

@@ -8,6 +8,7 @@
 class UInstancedStaticMeshComponent;
 class USceneComponent;
 class UStaticMeshComponent;
+class USpotLightComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class AAlpenRideRoadBuilderActor;
@@ -35,7 +36,7 @@ class ALPENRIDEUE5_API AAlpenRideLivingWorldActor : public AActor
 public:
     AAlpenRideLivingWorldActor();
 
-    // Instanced Swiss Vehicle Meshes (zero per-car actor overhead!)
+    // Sculpted Multi-Material Swiss Vehicle ISMs (zero per-car actor overhead, real automotive PBR!)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> CarBodySilverISM;
 
@@ -43,11 +44,22 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> CarBodyDarkISM;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
+    TObjectPtr<UInstancedStaticMeshComponent> CarBodyBlueISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> CarBodyWhiteISM;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> PostBusYellowISM;
 
+    // Dynamic vehicle headlight beams for the 2 closest oncoming/nearby vehicles at night & inside tunnels!
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
+    TObjectPtr<USpotLightComponent> TrafficHeadlightA;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
+    TObjectPtr<USpotLightComponent> TrafficHeadlightB;
+
+    // Legacy cube fallback ISMs (unused when sculpted SM_Swiss* StaticMeshes are present)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> PostBusStripeRedISM;
 
@@ -91,6 +103,7 @@ private:
     float CurrentTimeOfDayHours = 9.0f;
     bool bHasRoute = false;
     bool bAssetsBuilt = false;
+    bool bUsingSculptedVehicles = false;
 
     double PacerDistanceM = 35.0;
 };

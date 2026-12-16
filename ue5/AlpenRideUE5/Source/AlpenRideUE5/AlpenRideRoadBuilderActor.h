@@ -86,6 +86,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Landmarks")
     TObjectPtr<UInstancedStaticMeshComponent> KilometerStones;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Landmarks")
+    TObjectPtr<UInstancedStaticMeshComponent> Streetlights;
+
     // Materials
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> AsphaltMaterial;
@@ -122,6 +125,12 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> GrassVergeMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> UrbanCurbMaterial;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> AlpineShoulderMaterial;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> WaterMaterial;

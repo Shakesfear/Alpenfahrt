@@ -35,10 +35,14 @@ void UAlpenRideFoliageComponent::CreateSubobjects(AActor* Owner, USceneComponent
     PineTreesB = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("PineTreesB"), true, 400000);
     BroadleafTreesA = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("BroadleafTreesA"), true, 400000);
     BroadleafTreesB = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("BroadleafTreesB"), true, 400000);
+    BeechCanopyTrees = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("BeechCanopyTrees"), true, 400000);
+    PineSaplingTrees = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("PineSaplingTrees"), true, 400000);
     OrchardTrees = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("OrchardTrees"), true, 240000);
 
     RoadsideShrubs = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("RoadsideShrubs"), false, 32000);
     HedgeShrubs = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("HedgeShrubs"), false, 36000);
+    ForestShrubA = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("ForestShrubA"), false, 34000);
+    ForestShrubB = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("ForestShrubB"), false, 34000);
     ForestFerns = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("ForestFerns"), false, 20000);
     GrassClumps = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("GrassClumps"), false, 16500);
     DenseGrassB = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("DenseGrassB"), false, 16500);
@@ -55,6 +59,7 @@ void UAlpenRideFoliageComponent::CreateSubobjects(AActor* Owner, USceneComponent
         }
     }
     AlpineRocks = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("AlpineRocks"), true, 32000);
+    AlpineBoulders = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("AlpineBoulders"), true, 42000);
 }
 
 void UAlpenRideFoliageComponent::EnsureAssetsLoaded()
@@ -77,10 +82,14 @@ void UAlpenRideFoliageComponent::EnsureAssetsLoaded()
     AssignMesh(PineTreesB, TEXT("/Game/AlpenRide/Foliage/pine_tree_01/pine_tree_01_1k/StaticMeshes/pine_tree_01_b_LOD0.pine_tree_01_b_LOD0"));
     AssignMesh(BroadleafTreesA, TEXT("/Game/AlpenRide/Foliage/island_tree_01/island_tree_01_1k/StaticMeshes/island_tree_01_1k.island_tree_01_1k"));
     AssignMesh(BroadleafTreesB, TEXT("/Game/AlpenRide/Foliage/island_tree_02/island_tree_02_1k/StaticMeshes/island_tree_02_1k.island_tree_02_1k"));
+    AssignMesh(BeechCanopyTrees, TEXT("/Game/AlpenRide/Foliage/tree_small_02/tree_small_02_1k/StaticMeshes/tree_small_02_1k.tree_small_02_1k"));
+    AssignMesh(PineSaplingTrees, TEXT("/Game/AlpenRide/Foliage/pine_sapling_medium/pine_sapling_medium_1k/StaticMeshes/pine_sapling_medium_a_LOD0.pine_sapling_medium_a_LOD0"));
     AssignMesh(OrchardTrees, TEXT("/Game/AlpenRide/Foliage/tree_small_02/tree_small_02_1k/StaticMeshes/tree_small_02_1k.tree_small_02_1k"));
 
     AssignMesh(RoadsideShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_02/shrub_02/StaticMeshes/shrub_02_a.shrub_02_a"));
     AssignMesh(HedgeShrubs, TEXT("/Game/AlpenRide/Foliage/shrub_03/shrub_03_1k/StaticMeshes/shrub_03_a.shrub_03_a"));
+    AssignMesh(ForestShrubA, TEXT("/Game/AlpenRide/Foliage/shrub_01/shrub_01_1k/StaticMeshes/shrub_01_1k.shrub_01_1k"));
+    AssignMesh(ForestShrubB, TEXT("/Game/AlpenRide/Foliage/shrub_04/shrub_04_1k/StaticMeshes/shrub_04_1k.shrub_04_1k"));
     AssignMesh(ForestFerns, TEXT("/Game/AlpenRide/Foliage/fern_02/fern_02/StaticMeshes/fern_02_a.fern_02_a"));
     AssignMesh(GrassClumps, TEXT("/Game/AlpenRide/Foliage/grass_medium_01/grass_medium_01_1k/StaticMeshes/grass_medium_01_large_a_LOD0.grass_medium_01_large_a_LOD0"));
     AssignMesh(DenseGrassB, TEXT("/Game/AlpenRide/Foliage/grass_medium_02/grass_medium_02_1k/StaticMeshes/grass_medium_02_e.grass_medium_02_e"));
@@ -134,7 +143,25 @@ void UAlpenRideFoliageComponent::EnsureAssetsLoaded()
             }
         }
     }
+    if (BeechCanopyTrees)
+    {
+        if (UMaterialInterface* BeechLeaves = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_BeechCanopyLeaves.MI_BeechCanopyLeaves")))
+        {
+            if (UStaticMesh* BM = BeechCanopyTrees->GetStaticMesh())
+            {
+                const TArray<FStaticMaterial>& Mats = BM->GetStaticMaterials();
+                for (int32 SlotIdx = 0; SlotIdx < Mats.Num(); ++SlotIdx)
+                {
+                    if (Mats[SlotIdx].MaterialSlotName.ToString().Contains(TEXT("leave"), ESearchCase::IgnoreCase))
+                    {
+                        BeechCanopyTrees->SetMaterial(SlotIdx, BeechLeaves);
+                    }
+                }
+            }
+        }
+    }
     AssignMesh(AlpineRocks, TEXT("/Game/AlpenRide/Foliage/rock_07/rock_07/StaticMeshes/rock_07.rock_07"));
+    AssignMesh(AlpineBoulders, TEXT("/Game/AlpenRide/Foliage/boulder_01/boulder_01_1k/StaticMeshes/boulder_01_1k.boulder_01_1k"));
 }
 
 FVector UAlpenRideFoliageComponent::GetComponentPivotOffsetLocal(const UInstancedStaticMeshComponent* Comp) const
@@ -144,6 +171,8 @@ FVector UAlpenRideFoliageComponent::GetComponentPivotOffsetLocal(const UInstance
     if (Comp == PineTreesA.Get())     return FVector(-600.0, 0.0, 0.0);
     if (Comp == PineTreesB.Get())     return FVector(100.0, 0.0, 0.0);
     if (Comp == RoadsideShrubs.Get()) return FVector(-155.0, -2.0, 0.0);
+    if (Comp == ForestShrubA.Get())   return FVector(-56.0, 0.0, 0.0);
+    if (Comp == ForestShrubB.Get())   return FVector(26.0, 0.0, 0.0);
     if (Comp == ForestFerns.Get())    return FVector(0.0, 100.0, 0.0);
     if (Comp == GrassClumps.Get())    return FVector(-239.4, 0.6, 0.0);
     if (Comp == DenseGrassB.Get())    return FVector(107.7, 4.1, 0.0);
@@ -161,6 +190,8 @@ void UAlpenRideFoliageComponent::ClearAllTreeInstances()
     if (PineTreesB) PineTreesB->ClearInstances();
     if (BroadleafTreesA) BroadleafTreesA->ClearInstances();
     if (BroadleafTreesB) BroadleafTreesB->ClearInstances();
+    if (BeechCanopyTrees) BeechCanopyTrees->ClearInstances();
+    if (PineSaplingTrees) PineSaplingTrees->ClearInstances();
     if (OrchardTrees) OrchardTrees->ClearInstances();
     SeenTreeCells.Reset();
     PlacedTrees.Reset();
@@ -181,8 +212,11 @@ void UAlpenRideFoliageComponent::ClearAllGrassAndNearFoliage()
     if (WildflowersB) WildflowersB->ClearInstances();
     if (RoadsideShrubs) RoadsideShrubs->ClearInstances();
     if (HedgeShrubs) HedgeShrubs->ClearInstances();
+    if (ForestShrubA) ForestShrubA->ClearInstances();
+    if (ForestShrubB) ForestShrubB->ClearInstances();
     if (ForestFerns) ForestFerns->ClearInstances();
     if (AlpineRocks) AlpineRocks->ClearInstances();
+    if (AlpineBoulders) AlpineBoulders->ClearInstances();
     for (int32 v = 0; v < 6; ++v)
     {
         GrassSlots[v].Reset();
@@ -205,7 +239,7 @@ void UAlpenRideFoliageComponent::ResetForRoute(int32 StationCount, const FString
     ClearAllTreeInstances();
     ClearAllGrassAndNearFoliage();
     StationGrassSeeded.Init(0, StationCount);
-    GrassSettleTimerSec = 0.9f;
+    GrassSettleTimerSec = 1.5f;
 }
 
 void UAlpenRideFoliageComponent::HandleBigJump(
@@ -220,7 +254,7 @@ void UAlpenRideFoliageComponent::HandleBigJump(
     {
         if (!Item.bIsTree) Item.bPlaced = false;
     }
-    GrassSettleTimerSec = 0.9f;
+    GrassSettleTimerSec = 1.5f;
 
     if (FMath::Abs(NewRiderDistM - LastForestFetchDistM) > 900.0)
     {
@@ -256,7 +290,7 @@ void UAlpenRideFoliageComponent::HandleOriginRebase(
     ClearAllTreeInstances();
     ClearAllGrassAndNearFoliage();
     StationGrassSeeded.Init(0, StationCount);
-    GrassSettleTimerSec = 0.9f;
+    GrassSettleTimerSec = 1.5f;
 
     PendingItems.RemoveAll([](const FPendingFoliageItem& It) { return It.bIsTree; });
     for (FPendingFoliageItem& Item : PendingItems)
@@ -619,9 +653,15 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
         bool bCompletedAll = true;
         for (const float Side : { -1.0f, 1.0f })
         {
-            static const float BandOffsets[12] = { 28.0f, 56.0f, 92.0f, 138.0f, 198.0f, 275.0f, 380.0f, 520.0f, 700.0f, 940.0f, 1260.0f, 1680.0f };
+            // GIS Landcover Guard (#4): NEVER grow wild meadow grass in urban yards/sidewalks (0x04), lakes (0x02), or bare alpine scree (0x08)!
+            const uint8 SideLc = (Side < 0.0f) ? Route.Stations[i].LandcoverLeft : Route.Stations[i].LandcoverRight;
+            if ((SideLc & (0x02 | 0x04 | 0x08)) != 0) continue;
+
+            const bool bHighAlpine = (Route.Stations[i].ElevationM > 1400.0);
+            static const float BandOffsets[12] = { 26.0f, 52.0f, 84.0f, 126.0f, 182.0f, 255.0f, 350.0f, 480.0f, 650.0f, 880.0f, 1180.0f, 1580.0f };
             for (int32 g = 0; g < 12; ++g)
             {
+                if (bHighAlpine && (g % 2 == 1)) continue;
                 if (TracesUsed >= MaxTraces)
                 {
                     bCompletedAll = false;
@@ -629,7 +669,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                 }
                 uint32 h = static_cast<uint32>(i * 2654435761u ^ (g + 11) * 2246822519u ^ (Side > 0 ? 0x9e3779b9u : 0x517cc1b7u));
                 h ^= h >> 16;
-                const float LatCm = HalfW + BandOffsets[g] + static_cast<float>(h & 0x7F) * (g < 3 ? 0.14f : (g < 6 ? 0.35f : 0.75f));
+                const float LatCm = HalfW + BandOffsets[g] + static_cast<float>(h & 0x7F) * (g < 3 ? 0.14f : (g < 6 ? 0.35f : 0.70f));
                 const float AlongCm = (static_cast<float>((h >> 7) & 0xFF) / 255.0f - 0.5f) * 140.0f;
                 const FVector SampleXY = C + R * (Side * LatCm) + Fwd * AlongCm;
 
@@ -641,25 +681,26 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                 const FVector End(SampleXY.X, SampleXY.Y, C.Z - 6000.0);
                 if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams)) continue;
                 if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
-                if (FMath::Abs(Hit.Location.Z - C.Z) > 360.0) continue;
+                if (FMath::Abs(Hit.Location.Z - C.Z) > 220.0) continue;
 
                 bAnyHit = true;
-                if (Hit.ImpactNormal.Z < 0.72f) continue;
+                if (Hit.ImpactNormal.Z < 0.74f) continue;
 
+                // Tight tangent projection (<=95cm along, <=48cm lateral) eliminates mid-air floating grass walls on sloping banks!
                 const FVector Nrm = Hit.ImpactNormal.GetSafeNormal();
                 const FVector FwdPlane = (Fwd - Nrm * FVector::DotProduct(Fwd, Nrm)).GetSafeNormal();
                 const FVector LatPlane = (R - Nrm * FVector::DotProduct(R, Nrm)).GetSafeNormal();
-                const bool bRollingMeadow = (Nrm.Z > 0.78f);
-                static const float BandLatHalfSpans[12] = { 14.0f, 18.0f, 22.0f, 28.0f, 36.0f, 46.0f, 62.0f, 82.0f, 108.0f, 145.0f, 185.0f, 235.0f };
-                const float AlongHalfSpan = bRollingMeadow ? 480.0f : 120.0f;
-                const float LatHalfSpan = bRollingMeadow ? BandLatHalfSpans[g] : 22.0f;
-                const int32 TuftsInPatch = bRollingMeadow ? ((g < 5) ? 18 : ((g < 9) ? 16 : 12)) : 3;
+                const bool bRollingMeadow = (Nrm.Z > 0.80f);
+                static const float BandLatHalfSpans[12] = { 14.0f, 16.0f, 20.0f, 24.0f, 28.0f, 34.0f, 40.0f, 46.0f, 48.0f, 48.0f, 48.0f, 48.0f };
+                const float AlongHalfSpan = bRollingMeadow ? 95.0f : 55.0f;
+                const float LatHalfSpan = bRollingMeadow ? BandLatHalfSpans[g] : 18.0f;
+                const int32 TuftsInPatch = bHighAlpine ? 5 : (bRollingMeadow ? ((g < 5) ? 16 : ((g < 9) ? 12 : 9)) : 3);
 
-                // Subtle Swiss agricultural parcel modulation (tall summer wheat/hay fields vs freshly mowed pastures!)
                 const int32 ParcelX = FMath::FloorToInt(Hit.Location.X / 8500.0);
                 const int32 ParcelY = FMath::FloorToInt(Hit.Location.Y / 8500.0);
                 const uint32 ParcelHash = static_cast<uint32>(ParcelX * 73856093 ^ ParcelY * 19349663);
                 const float ParcelHeightMul = ((ParcelHash & 3u) == 0u) ? 0.76f : (((ParcelHash & 3u) == 3u) ? 1.18f : 1.0f);
+                const float AlpineScaleMul = bHighAlpine ? 0.44f : 1.0f;
                 const float FlowerCluster = 0.5f + 0.5f * FMath::Sin(static_cast<float>(Hit.Location.X) * 0.0011f) * FMath::Cos(static_cast<float>(Hit.Location.Y) * 0.0013f);
 
                 for (int32 t = 0; t < TuftsInPatch; ++t)
@@ -678,7 +719,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                     uint8 VarIdx = static_cast<uint8>((th >> 16) & 3u);
                     float Scale = 1.0f;
                     float TuftRadiusCm = 28.0f;
-                    if (g >= 2 && g <= 8 && FlowerCluster > 0.56f && FlowerRoll < 0.09f && Route.Stations[i].ElevationM < 1850.0)
+                    if (!bHighAlpine && g >= 2 && g <= 8 && FlowerCluster > 0.54f && FlowerRoll < 0.10f && Route.Stations[i].ElevationM < 1650.0)
                     {
                         VarIdx = ((th >> 15) & 1u) ? 4 : 5;
                         Scale = 1.25f + R01 * 0.65f;
@@ -686,12 +727,12 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                     }
                     else if (g < 2)
                     {
-                        Scale = (VarIdx == 0 || VarIdx == 2) ? (1.55f + R01 * 0.65f) : (1.15f + R01 * 0.48f);
+                        Scale = ((VarIdx == 0 || VarIdx == 2) ? (1.65f + R01 * 0.65f) : (1.25f + R01 * 0.48f)) * AlpineScaleMul;
                         TuftRadiusCm = (VarIdx == 0 || VarIdx == 2) ? (22.0f * Scale) : (28.0f * Scale);
                     }
                     else
                     {
-                        Scale = ((VarIdx == 0 || VarIdx == 2) ? (2.55f + R01 * 1.15f) : (1.90f + R01 * 0.95f)) * ParcelHeightMul;
+                        Scale = ((VarIdx == 0 || VarIdx == 2) ? (2.65f + R01 * 1.15f) : (2.05f + R01 * 0.95f)) * ParcelHeightMul * AlpineScaleMul;
                         TuftRadiusCm = (VarIdx == 0 || VarIdx == 2) ? (24.0f * Scale) : (32.0f * Scale);
                     }
 
@@ -898,7 +939,7 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
 
     constexpr double MaxTreeRadiusSq = 330000.0 * 330000.0;
     constexpr double MaxFoliageRadiusSq = 8500.0 * 8500.0;
-    constexpr double NearPriorityRadSq = 26000.0 * 26000.0;
+    constexpr double NearPriorityRadSq = 46000.0 * 46000.0; // Raycast every tree within 460m so steep Gotthard cliffs NEVER float!
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, GetOwner());
     QueryParams.bReturnPhysicalMaterial = false;
@@ -933,12 +974,34 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
         }
         switch (Item.Kind)
         {
-            case 0: return ((PlacedTreeCount % 3) == 1 && YoungFirs && YoungFirs->GetStaticMesh()) ? YoungFirs : FirTreesA;
-            case 1: return ((PlacedTreeCount % 2) == 0 && YoungFirs && YoungFirs->GetStaticMesh()) ? YoungFirs : FirTreesB;
-            case 2: return PineTreesA;
-            case 3: return PineTreesB;
-            case 4: bOutBroadleaf = true; return BroadleafTreesA;
-            default: bOutBroadleaf = true; return BroadleafTreesB;
+            case 0:
+                if ((PlacedTreeCount % 3) == 1 && YoungFirs && YoungFirs->GetStaticMesh()) return YoungFirs;
+                if ((PlacedTreeCount % 3) == 2 && PineSaplingTrees && PineSaplingTrees->GetStaticMesh()) { OutScale = Item.Scale * 1.15f; return PineSaplingTrees; }
+                return FirTreesA;
+            case 1:
+                if ((PlacedTreeCount % 2) == 0 && PineSaplingTrees && PineSaplingTrees->GetStaticMesh()) { OutScale = Item.Scale * 1.10f; return PineSaplingTrees; }
+                return FirTreesB;
+            case 2:
+                return ((PlacedTreeCount % 2) == 0 && PineSaplingTrees && PineSaplingTrees->GetStaticMesh()) ? PineSaplingTrees : PineTreesA;
+            case 3:
+                return PineTreesB;
+            case 4:
+                bOutBroadleaf = true;
+                if ((PlacedTreeCount % 2) == 0 && BeechCanopyTrees && BeechCanopyTrees->GetStaticMesh())
+                {
+                    // Full-crowned mature Swiss Beech (tree_small_02 scaled into 9-12m lush summer woodland canopy!)
+                    OutScale = Item.Scale * 1.45f;
+                    return BeechCanopyTrees;
+                }
+                return BroadleafTreesA;
+            default:
+                bOutBroadleaf = true;
+                if ((PlacedTreeCount % 3) == 0 && BeechCanopyTrees && BeechCanopyTrees->GetStaticMesh())
+                {
+                    OutScale = Item.Scale * 1.38f;
+                    return BeechCanopyTrees;
+                }
+                return BroadleafTreesB;
         }
     };
 
@@ -971,8 +1034,9 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
             {
                 const float MeshMinZ = Target->GetStaticMesh()->GetBoundingBox().Min.Z;
                 const FVector PivotOff = GetComponentPivotOffsetLocal(Target);
-                // Slightly extra root sink (-45cm) on un-raycasted hillside trees so distant trunks never float on coarse tiles!
-                const FVector GroundLoc = ApproxPos - FVector(0.0, 0.0, 45.0);
+                // Extra root sink on un-raycasted distant hillside trees (-115cm; -185cm above 1100m alpine passes) so ZERO trunks hover!
+                const double FastSinkCm = (Item.Ele > 1100.0) ? 185.0 : 115.0;
+                const FVector GroundLoc = ApproxPos - FVector(0.0, 0.0, FastSinkCm);
                 const FTransform Xform = AlpenRideMath::ComputeGroundedTreeTransform(
                     GroundLoc, FVector(0.0f, 0.0f, 0.90f), Item.YawDeg, TreeScale, MeshMinZ, bIsBroadleaf, PivotOff);
 
@@ -1043,10 +1107,10 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
             }
             switch (Item.Kind)
             {
-                case 0: Target = RoadsideShrubs; SinkCm = 18.0f; NormalBlend = 0.25f; break;
+                case 0: Target = ((PlacedFoliageCount % 2) == 0 && ForestShrubA && ForestShrubA->GetStaticMesh()) ? ForestShrubA : RoadsideShrubs; SinkCm = 14.0f; NormalBlend = 0.25f; break;
                 case 1: Target = ForestFerns;    SinkCm = 8.0f;  NormalBlend = 0.55f; break;
-                case 2: Target = AlpineRocks;    SinkCm = 24.0f; NormalBlend = 0.30f; break;
-                default: Target = HedgeShrubs;   SinkCm = 18.0f; NormalBlend = 0.25f; break;
+                case 2: Target = ((PlacedFoliageCount % 2) == 0 && AlpineBoulders && AlpineBoulders->GetStaticMesh()) ? AlpineBoulders : AlpineRocks; SinkCm = 24.0f; NormalBlend = 0.30f; break;
+                default: Target = ((PlacedFoliageCount % 2) == 0 && ForestShrubB && ForestShrubB->GetStaticMesh()) ? ForestShrubB : HedgeShrubs; SinkCm = 14.0f; NormalBlend = 0.25f; break;
             }
         }
 

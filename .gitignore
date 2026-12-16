@@ -29,6 +29,8 @@ apps/api/data/certs/
 .env.local
 .DS_Store
 Thumbs.db
+__pycache__/
+*.pyc
 
 # Unreal Engine 5 build & local editor caches
 ue5/**/Binaries/

@@ -60,6 +60,9 @@ bool ParseCompactRouteJson(const TSharedPtr<FJsonObject>& Root, FAlpenRideRouteD
                     St.RoadClass == TEXT("tertiary");
                 St.Lanes = (bMajor && St.RoadWidthM >= 5.2f) ? 2 : 1;
             }
+            double LcVal = 0.0;
+            if (SObj->TryGetNumberField(TEXT("lcL"), LcVal)) St.LandcoverLeft = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(LcVal), 0, 255));
+            if (SObj->TryGetNumberField(TEXT("lcR"), LcVal)) St.LandcoverRight = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(LcVal), 0, 255));
             OutRoute.Stations.Add(St);
         }
     }

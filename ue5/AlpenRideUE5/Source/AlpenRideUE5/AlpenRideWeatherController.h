@@ -50,6 +50,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NightSky")
     TObjectPtr<UStaticMeshComponent> MoonMesh;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NightSky")
+    TObjectPtr<UStaticMeshComponent> NightSkyDome;
+
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
     TObjectPtr<UInstancedStaticMeshComponent> PrecipISM;
 
@@ -71,6 +74,15 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMaterialInstanceDynamic> PrecipMatDyn;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> SnowflakeMat;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> RainStreakMat;
+
+    bool bHasSkyDome = false;
+    int32 PendingSkyRecaptureFrames = 0;
 
     FAlpenRideWeatherState CachedWeather;
     double RouteOriginElevationM = 1175.0;

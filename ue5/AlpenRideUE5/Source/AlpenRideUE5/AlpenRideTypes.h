@@ -18,6 +18,9 @@ struct FAlpenRideStation
     UPROPERTY(BlueprintReadOnly) FString Structure = TEXT("normal");
     UPROPERTY(BlueprintReadOnly) FString RoadClass = TEXT("secondary");
     UPROPERTY(BlueprintReadOnly) int32 Lanes = 2;
+    // swisstopo GIS landcover bitmask left/right of road (Forest=1, Water=2, Building/Urban=4, RockScree=8)
+    UPROPERTY(BlueprintReadOnly) uint8 LandcoverLeft = 0;
+    UPROPERTY(BlueprintReadOnly) uint8 LandcoverRight = 0;
 };
 
 USTRUCT(BlueprintType)

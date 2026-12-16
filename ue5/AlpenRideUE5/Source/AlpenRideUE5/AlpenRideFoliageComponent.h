@@ -83,6 +83,12 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> BroadleafTreesB;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> BeechCanopyTrees;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> PineSaplingTrees;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> OrchardTrees;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
@@ -90,6 +96,12 @@ public:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> HedgeShrubs;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> ForestShrubA;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> ForestShrubB;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> ForestFerns;
@@ -114,6 +126,9 @@ public:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
     TObjectPtr<UInstancedStaticMeshComponent> AlpineRocks;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
+    TObjectPtr<UInstancedStaticMeshComponent> AlpineBoulders;
 
 private:
     FVector GetComponentPivotOffsetLocal(const UInstancedStaticMeshComponent* Comp) const;

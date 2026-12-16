@@ -75,6 +75,7 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     VelolandPosts = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("VelolandSignPosts"), true, 32000);
     VelolandPlates = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("VelolandSignPlates"), true, 32000);
     KilometerStones = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissKilometerStones"), true, 28000);
+    Streetlights = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissUrbanStreetlights"), true, 36000);
 }
 
 FVector AAlpenRideRoadBuilderActor::Wgs84ToUnrealCm(
@@ -147,6 +148,14 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
         GrassVergeMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissGrass.M_SwissGrass"));
     if (!GrassVergeMaterial) GrassVergeMaterial = MakeTintedMaterial(FLinearColor(0.18f, 0.30f, 0.11f));
 
+    if (!UrbanCurbMaterial)
+        UrbanCurbMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissUrbanCurb.M_SwissUrbanCurb"));
+    if (!UrbanCurbMaterial) UrbanCurbMaterial = TunnelConcreteMaterial;
+
+    if (!AlpineShoulderMaterial)
+        AlpineShoulderMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissAlpineShoulder.M_SwissAlpineShoulder"));
+    if (!AlpineShoulderMaterial) AlpineShoulderMaterial = RetainingWallMaterial;
+
     if (!WaterMaterial)
         WaterMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissAlpineWater.M_SwissAlpineWater"));
     if (!WaterMaterial) WaterMaterial = MakeTintedMaterial(FLinearColor(0.03f, 0.14f, 0.19f));
@@ -155,6 +164,24 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     {
         FoliageComp->EnsureAssetsLoaded();
     }
+
+    // Bind sculpted multi-material Swiss road furniture StaticMeshes (fallback to Cube only if missing!)
+    auto BindSculpted = [](UInstancedStaticMeshComponent* Comp, const TCHAR* MeshPath) -> bool
+    {
+        if (!Comp || Comp->GetStaticMesh()) return Comp && Comp->GetStaticMesh();
+        if (UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, MeshPath))
+        {
+            Comp->SetStaticMesh(Mesh);
+            return true;
+        }
+        return false;
+    };
+    BindSculpted(RoadsideBollards, TEXT("/Game/AlpenRide/Meshes/SM_SwissLeitpfosten.SM_SwissLeitpfosten"));
+    BindSculpted(GuardrailPosts,   TEXT("/Game/AlpenRide/Meshes/SM_SwissGuardrailPost.SM_SwissGuardrailPost"));
+    BindSculpted(GuardrailBeams,   TEXT("/Game/AlpenRide/Meshes/SM_SwissGuardrailBeam.SM_SwissGuardrailBeam"));
+    BindSculpted(PassStoneWalls,   TEXT("/Game/AlpenRide/Meshes/SM_SwissStoneParapet.SM_SwissStoneParapet"));
+    BindSculpted(KilometerStones,  TEXT("/Game/AlpenRide/Meshes/SM_SwissKmStone.SM_SwissKmStone"));
+    BindSculpted(Streetlights,     TEXT("/Game/AlpenRide/Meshes/SM_SwissStreetlight.SM_SwissStreetlight"));
 
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
     {
@@ -393,6 +420,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     if (VelolandPosts) VelolandPosts->ClearInstances();
     if (VelolandPlates) VelolandPlates->ClearInstances();
     if (KilometerStones) KilometerStones->ClearInstances();
+    if (Streetlights) Streetlights->ClearInstances();
 
     const int32 N = Route.Stations.Num();
     if (SideRoadComp) SideRoadComp->ResetForRoute();
@@ -454,6 +482,7 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
     if (VelolandPosts) VelolandPosts->ClearInstances();
     if (VelolandPlates) VelolandPlates->ClearInstances();
     if (KilometerStones) KilometerStones->ClearInstances();
+    if (Streetlights) Streetlights->ClearInstances();
 
     RebuildStationWorldCoords(Georef);
 
@@ -657,6 +686,9 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
     TArray<FString> SubStructure;
     TArray<FString> SubRoadClass;
     TArray<int32> SubLanes;
+    TArray<uint8> SubLandcoverL;
+    TArray<uint8> SubLandcoverR;
+    TArray<double> SubEleM;
     SubCenters.Reserve(SubN);
     SubHalfW.Reserve(SubN);
     SubCamber.Reserve(SubN);
@@ -666,6 +698,9 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
     SubStructure.Reserve(SubN);
     SubRoadClass.Reserve(SubN);
     SubLanes.Reserve(SubN);
+    SubLandcoverL.Reserve(SubN);
+    SubLandcoverR.Reserve(SubN);
+    SubEleM.Reserve(SubN);
 
     for (int32 i = StartIdx; i <= EndIdx; ++i)
     {
@@ -696,6 +731,9 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
             SubStructure.Add(CurrentRoute.Stations[i].Structure);
             SubRoadClass.Add(CurrentRoute.Stations[i].RoadClass);
             SubLanes.Add(CurrentRoute.Stations[i].Lanes);
+            SubLandcoverL.Add(CurrentRoute.Stations[i].LandcoverLeft);
+            SubLandcoverR.Add(CurrentRoute.Stations[i].LandcoverRight);
+            SubEleM.Add(CurrentRoute.Stations[i].ElevationM);
         }
     }
 
@@ -780,12 +818,16 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
     BuildSurfaceSection(1, TEXT("cobblestone"), CobblestoneMaterial);
     BuildSurfaceSection(2, TEXT("gravel"), GravelMaterial);
 
-    // 1b. Section 3: Smooth Curved Grassy Road Shoulder Verge (skipped on Bridges & Tunnels!)
+    // 1b. Biome-Aware Road Shoulders (Section 3 = Rural Verge, Section 7 = Urban Granite Curb/Sidewalk, Section 8 = Alpine Granite Gravel!)
     {
-        TArray<FVector> VergeVerts;
-        TArray<int32> VergeTris;
-        TArray<FVector> VergeNormals;
-        TArray<FVector2D> VergeUVs;
+        struct FShoulderBuf
+        {
+            TArray<FVector> Verts;
+            TArray<int32> Tris;
+            TArray<FVector> Normals;
+            TArray<FVector2D> UVs;
+        };
+        FShoulderBuf RuralBuf, UrbanBuf, AlpineBuf;
 
         constexpr double SkirtUVScale = 0.0025;
         for (int32 k = 0; k < SN - 1; ++k)
@@ -806,36 +848,48 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
             const float V0 = static_cast<float>(FMath::Fmod(V0Full, 1.0));
             const float V1 = V0 + static_cast<float>(SegDeltaV);
 
+            const bool bAlpineHere = (SubEleM[k] > 1350.0) || (SubSurface[k] == TEXT("cobblestone"));
             for (const float Side : { -1.0f, 1.0f })
             {
-                const float VergeW0 = (HalfW0 < 200.0f) ? 135.0f : 185.0f;
-                const float VergeW1 = (HalfW1 < 200.0f) ? 135.0f : 185.0f;
-                const float VergeDrop = (HalfW0 < 200.0f) ? 52.0f : 70.0f;
-                const int32 SB = VergeVerts.Num();
-                VergeVerts.Add(OffsetRoadPt(C0, R0, Side * HalfW0, Cam0));
-                VergeVerts.Add(OffsetRoadPt(C0, R0, Side * (HalfW0 + VergeW0), Cam0) - FVector(0, 0, VergeDrop));
-                VergeVerts.Add(OffsetRoadPt(C1, R1, Side * HalfW1, Cam1));
-                VergeVerts.Add(OffsetRoadPt(C1, R1, Side * (HalfW1 + VergeW1), Cam1) - FVector(0, 0, VergeDrop));
+                const uint8 SideLc = (Side < 0.0f) ? SubLandcoverL[k] : SubLandcoverR[k];
+                const bool bUrbanSide = ((SideLc & 0x04) != 0) && !bAlpineHere;
+                const bool bAlpineSide = bAlpineHere || ((SideLc & 0x08) != 0);
 
-                VergeUVs.Add(FVector2D(0.0f, V0));
-                VergeUVs.Add(FVector2D(1.0f, V0));
-                VergeUVs.Add(FVector2D(0.0f, V1));
-                VergeUVs.Add(FVector2D(1.0f, V1));
-                AlpenRideMath::AddQuadUpward(VergeTris, VergeVerts, SB + 0, SB + 2, SB + 1, SB + 3);
+                FShoulderBuf& Dst = bUrbanSide ? UrbanBuf : (bAlpineSide ? AlpineBuf : RuralBuf);
+                const float VergeW0 = bUrbanSide ? 145.0f : ((HalfW0 < 200.0f) ? 125.0f : 165.0f);
+                const float VergeW1 = bUrbanSide ? 145.0f : ((HalfW1 < 200.0f) ? 125.0f : 165.0f);
+                const float VergeDrop = bUrbanSide ? 32.0f : ((HalfW0 < 200.0f) ? 46.0f : 62.0f);
+                const float CurbLift = bUrbanSide ? 9.0f : 0.0f;
+
+                const int32 SB = Dst.Verts.Num();
+                Dst.Verts.Add(OffsetRoadPt(C0, R0, Side * HalfW0, Cam0) + FVector(0, 0, CurbLift));
+                Dst.Verts.Add(OffsetRoadPt(C0, R0, Side * (HalfW0 + VergeW0), Cam0) - FVector(0, 0, VergeDrop));
+                Dst.Verts.Add(OffsetRoadPt(C1, R1, Side * HalfW1, Cam1) + FVector(0, 0, CurbLift));
+                Dst.Verts.Add(OffsetRoadPt(C1, R1, Side * (HalfW1 + VergeW1), Cam1) - FVector(0, 0, VergeDrop));
+
+                Dst.UVs.Add(FVector2D(0.0f, V0));
+                Dst.UVs.Add(FVector2D(1.0f, V0));
+                Dst.UVs.Add(FVector2D(0.0f, V1));
+                Dst.UVs.Add(FVector2D(1.0f, V1));
+                AlpenRideMath::AddQuadUpward(Dst.Tris, Dst.Verts, SB + 0, SB + 2, SB + 1, SB + 3);
             }
         }
-        if (VergeVerts.Num() > 0)
+
+        auto EmitShoulder = [&](int32 SecIdx, FShoulderBuf& Buf, UMaterialInterface* Mat)
         {
-            AlpenRideMath::ComputeSmoothNormals(VergeVerts, VergeTris, VergeNormals);
-            for (FVector& Nrm : VergeNormals)
+            if (Buf.Verts.Num() == 0) return;
+            AlpenRideMath::ComputeSmoothNormals(Buf.Verts, Buf.Tris, Buf.Normals);
+            for (FVector& Nrm : Buf.Normals)
             {
                 Nrm = FMath::Lerp(Nrm, FVector::UpVector, 0.78f).GetSafeNormal();
             }
             Slot.RoadMesh->CreateMeshSection_LinearColor(
-                3, VergeVerts, VergeTris, VergeNormals, VergeUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
-            UMaterialInterface* VergeMat = GrassVergeMaterial ? GrassVergeMaterial.Get() : RetainingWallMaterial.Get();
-            if (VergeMat) Slot.RoadMesh->SetMaterial(3, VergeMat);
-        }
+                SecIdx, Buf.Verts, Buf.Tris, Buf.Normals, Buf.UVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+            if (Mat) Slot.RoadMesh->SetMaterial(SecIdx, Mat);
+        };
+        EmitShoulder(3, RuralBuf,  GrassVergeMaterial ? GrassVergeMaterial.Get() : RetainingWallMaterial.Get());
+        EmitShoulder(7, UrbanBuf,  UrbanCurbMaterial ? UrbanCurbMaterial.Get() : TunnelConcreteMaterial.Get());
+        EmitShoulder(8, AlpineBuf, AlpineShoulderMaterial ? AlpineShoulderMaterial.Get() : RetainingWallMaterial.Get());
     }
 
     // 1c. Section 4: Real 3D Swiss Concrete/Stone Bridges (deck girders, curbs, parapets & support piers!)
@@ -1154,10 +1208,15 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     TArray<FTransform> VeloPostXforms;
     TArray<FTransform> VeloPlateXforms;
     TArray<FTransform> KmStoneXforms;
+    TArray<FTransform> StreetlightXforms;
 
     double LastBollardDistM = -1000.0;
+    double LastStreetlightDistM = -1000.0;
     int32 LastVelolandBlock = -1;
     int32 LastKmStoneBlock = -1;
+
+    const bool bSculptedFurniture = RoadsideBollards && RoadsideBollards->GetStaticMesh()
+        && RoadsideBollards->GetStaticMesh()->GetName().Contains(TEXT("Leitpfosten"));
 
     UWorld* World = GetWorld();
     FCollisionQueryParams FenceQP(SCENE_QUERY_STAT(AlpenRideFenceGround), true, this);
@@ -1174,17 +1233,41 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
         const double StDistM = St.DistanceM;
         const bool bIsBridgeOrTunnel = (St.Structure == TEXT("tunnel") || St.Structure == TEXT("bridge"));
 
-        // 1. Swiss Retro-Reflective Bollards (~38m on marked 2-lane roads, skipped in bridges/tunnels)
+        // 1. Sculpted Swiss Retro-Reflective Leitpfosten (~38m on marked 2-lane roads, skipped in bridges/tunnels)
         if (!bIsBridgeOrTunnel && AlpenRideMath::HasSwissBollards(St.RoadClass, St.Lanes, HalfW, St.Surface) && StDistM - LastBollardDistM >= 38.0)
         {
             LastBollardDistM = StDistM;
+            const FVector Fwd2D = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
+            const FRotator PostRot = Fwd2D.Rotation();
             for (const float Side : { -1.0f, 1.0f })
             {
-                const FVector BPos = C + R * ((HalfW + 46.0f) * Side) + FVector(0, 0, 42.0f);
-                if (!IsNearAnySideRoad(BPos, 240.0f))
+                const FVector BasePos = C + R * ((HalfW + 46.0f) * Side);
+                if (!IsNearAnySideRoad(BasePos, 240.0f))
                 {
-                    BollardXforms.Add(FTransform(FRotator::ZeroRotator, BPos, FVector(0.10f, 0.10f, 0.86f)));
+                    if (bSculptedFurniture)
+                    {
+                        BollardXforms.Add(FTransform(PostRot, BasePos - FVector(0, 0, 8.0f), FVector(1.0f)));
+                    }
+                    else
+                    {
+                        BollardXforms.Add(FTransform(FRotator::ZeroRotator, BasePos + FVector(0, 0, 42.0f), FVector(0.10f, 0.10f, 0.86f)));
+                    }
                 }
+            }
+        }
+
+        // 1b. Urban Swiss Streetlights (~38m along towns/villages with auto dusk/night 3000K luminaire glow!)
+        if (!bIsBridgeOrTunnel && St.ElevationM < 1550.0 && ((St.LandcoverLeft & 0x04) != 0 || (St.LandcoverRight & 0x04) != 0) && StDistM - LastStreetlightDistM >= 38.0)
+        {
+            LastStreetlightDistM = StDistM;
+            const FVector Fwd2D = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
+            const float LampSide = ((St.LandcoverRight & 0x04) != 0) ? 1.0f : -1.0f;
+            const FVector LampBase = C + R * ((HalfW + 130.0f) * LampSide);
+            if (!IsNearAnySideRoad(LampBase, 260.0f))
+            {
+                // Mesh arm extends +Y: on right side (+1), face -Fwd so +Y points inward across roadway; on left side (-1), face +Fwd!
+                const FRotator LampRot = (LampSide > 0.0f) ? (-Fwd2D).Rotation() : Fwd2D.Rotation();
+                StreetlightXforms.Add(FTransform(LampRot, LampBase - FVector(0, 0, 12.0f), FVector(1.0f)));
             }
         }
 
@@ -1213,11 +1296,18 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
             if (KmBlock != LastKmStoneBlock && FMath::Fmod(StDistM, 1000.0) < 25.0)
             {
                 LastKmStoneBlock = KmBlock;
-                const FVector StonePos = C + R * (HalfW + 64.0f) + FVector(0, 0, 26.0f);
-                if (!IsNearAnySideRoad(StonePos, 240.0f))
+                const FVector StoneBase = C + R * (HalfW + 64.0f);
+                if (!IsNearAnySideRoad(StoneBase, 240.0f))
                 {
                     const FVector Fwd = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
-                    KmStoneXforms.Add(FTransform(Fwd.Rotation(), StonePos, FVector(0.22f, 0.32f, 0.62f)));
+                    if (bSculptedFurniture)
+                    {
+                        KmStoneXforms.Add(FTransform(Fwd.Rotation(), StoneBase - FVector(0, 0, 6.0f), FVector(1.0f)));
+                    }
+                    else
+                    {
+                        KmStoneXforms.Add(FTransform(Fwd.Rotation(), StoneBase + FVector(0, 0, 26.0f), FVector(0.22f, 0.32f, 0.62f)));
+                    }
                 }
             }
         }
@@ -1242,20 +1332,36 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
                     const FVector P1 = C1 + CachedRoadRights[i + 1] * (HalfW + 38.0f);
                     if (!IsNearAnySideRoad(P0, 260.0f) && !IsNearAnySideRoad(P1, 260.0f))
                     {
-                        const FVector Mid = 0.5 * (P0 + P1) + FVector(0, 0, 32.0f);
-                        StoneWallXforms.Add(FTransform(SegRot, Mid, FVector(SegLen * 0.0102f, 0.42f, 0.82f)));
+                        if (bSculptedFurniture)
+                        {
+                            const FVector Mid = 0.5 * (P0 + P1) - FVector(0, 0, 10.0f);
+                            StoneWallXforms.Add(FTransform(SegRot, Mid, FVector(SegLen * 0.0102f, 1.0f, 1.0f)));
+                        }
+                        else
+                        {
+                            const FVector Mid = 0.5 * (P0 + P1) + FVector(0, 0, 32.0f);
+                            StoneWallXforms.Add(FTransform(SegRot, Mid, FVector(SegLen * 0.0102f, 0.42f, 0.82f)));
+                        }
                     }
                 }
                 else if (St.ElevationM > 1350.0)
                 {
-                    // Metallic W-beam guardrail on modern alpine pass stretches
+                    // Corrugated W-beam galvanized guardrail on modern alpine pass stretches
                     const FVector P0 = C + R * (HalfW + 34.0f);
                     const FVector P1 = C1 + CachedRoadRights[i + 1] * (HalfW + 34.0f);
                     if (!IsNearAnySideRoad(P0, 260.0f) && !IsNearAnySideRoad(P1, 260.0f))
                     {
                         const FVector Mid = 0.5 * (P0 + P1) + FVector(0, 0, 56.0f);
-                        RailBeamXforms.Add(FTransform(SegRot, Mid, FVector(SegLen * 0.01f, 0.08f, 0.24f)));
-                        RailPostXforms.Add(FTransform(FRotator::ZeroRotator, P0 + FVector(0, 0, 34.0f), FVector(0.08f, 0.08f, 0.72f)));
+                        if (bSculptedFurniture)
+                        {
+                            RailBeamXforms.Add(FTransform(SegRot, Mid, FVector(SegLen * 0.01f, 1.0f, 1.0f)));
+                            RailPostXforms.Add(FTransform(SegRot, P0 - FVector(0, 0, 6.0f), FVector(1.0f)));
+                        }
+                        else
+                        {
+                            RailBeamXforms.Add(FTransform(SegRot, Mid, FVector(SegLen * 0.01f, 0.08f, 0.24f)));
+                            RailPostXforms.Add(FTransform(FRotator::ZeroRotator, P0 + FVector(0, 0, 34.0f), FVector(0.08f, 0.08f, 0.72f)));
+                        }
                     }
                 }
             }
@@ -1330,6 +1436,7 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     ApplyISM(VelolandPosts, VeloPostXforms);
     ApplyISM(VelolandPlates, VeloPlateXforms);
     ApplyISM(KilometerStones, KmStoneXforms);
+    ApplyISM(Streetlights, StreetlightXforms);
 }
 
 void AAlpenRideRoadBuilderActor::GroundRoadNearRider()

@@ -522,7 +522,7 @@ app.MapGet("/api/routes/{id}/ue5-forest", async (
 });
 
 // Compact UE5 route endpoint served over localhost HTTP (eliminates WebSocket frame size limits for 140-500km routes!)
-app.MapGet("/api/routes/{id}/ue5-route", (string id, AppDatabase database) =>
+app.MapGet("/api/routes/{id}/ue5-route", async (string id, AppDatabase database, SwissVectorService vectorSvc, CancellationToken ct) =>
 {
     var route = database.GetRoute(id);
     if (route == null || route.Stations.Count == 0)
@@ -532,6 +532,8 @@ app.MapGet("/api/routes/{id}/ue5-route", (string id, AppDatabase database) =>
     double originLat = route.Stations[0].Lat;
     double originLon = route.Stations[0].Lon;
     double originEle = Math.Round(route.Stations[0].ElevationM, 2);
+
+    var landcover = await vectorSvc.ComputeStationRoadsideLandcoverAsync(route, ct);
 
     return Results.Json(new
     {
@@ -545,7 +547,7 @@ app.MapGet("/api/routes/{id}/ue5-route", (string id, AppDatabase database) =>
         originLat,
         originLon,
         originElevationM = originEle,
-        stations = route.Stations.Select(s => new
+        stations = route.Stations.Select((s, idx) => new
         {
             d = Math.Round(s.DistanceM, 1),
             lat = Math.Round(s.Lat, 7),
@@ -557,6 +559,8 @@ app.MapGet("/api/routes/{id}/ue5-route", (string id, AppDatabase database) =>
             str = s.Structure,
             cls = string.IsNullOrEmpty(s.RoadClass) ? (s.RoadWidthM >= 5.3 ? "secondary" : "minor") : s.RoadClass,
             lanes = s.Lanes ?? (s.RoadWidthM >= 5.3 ? 2 : 1),
+            lcL = idx < landcover.Length ? landcover[idx].LeftMask : (byte)0,
+            lcR = idx < landcover.Length ? landcover[idx].RightMask : (byte)0,
         }),
     }, AlpenJson.Options);
 });

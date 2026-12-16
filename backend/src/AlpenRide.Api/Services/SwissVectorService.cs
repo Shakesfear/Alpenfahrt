@@ -734,9 +734,9 @@ public sealed class SwissVectorService
                     else
                         sp = 2;
 
-                    double baseScale = maxRoadDistM > 1050.0 ? 2.65 : (maxRoadDistM > 450.0 ? 1.65 : (maxRoadDistM > 180.0 ? 1.24 : 0.98));
-                    if (sp == 2) baseScale *= 1.22; // Fuller rounded deciduous beech/oak crowns
-                    double scale = baseScale + (((h >> 20) & 0x3F) / 63.0) * (maxRoadDistM > 1050.0 ? 1.35 : 0.74);
+                    double baseScale = maxRoadDistM > 1050.0 ? 2.95 : (maxRoadDistM > 450.0 ? 1.88 : (maxRoadDistM > 180.0 ? 1.35 : 1.04));
+                    if (sp == 2) baseScale *= 1.24; // Fuller rounded deciduous beech/oak crowns
+                    double scale = baseScale + (((h >> 20) & 0x3F) / 63.0) * (maxRoadDistM > 1050.0 ? 1.45 : 0.78);
                     double yaw = ((h >> 26) & 0x3F) * (360.0 / 64.0);
                     ushort flags = (ushort)((exactDem ? 1 : 0) | (villageOrchard ? 2 : 0) | (minRoadDistM >= 240.0 ? 4 : 0));
                     trees.Add(new Ue5TreePlacement(
@@ -747,16 +747,69 @@ public sealed class SwissVectorService
             }
         }
 
-        // Tier 1 (NEAREST FIRST!): Lush dense Swiss forest right beside the road (3m .. 165m, 9.5m organic spacing!)
-        SampleGridTier(cellSizeM: 9.5,  minRoadDistM: 3.0,    maxRoadDistM: 165.0,  padM: 3.2, allowSparseOpenRoadside: true,  allowVillageOrchard: false, tierMaxTrees: 3600);
-        // Tier 2: Mid-distance forested slopes & village orchards (165m .. 480m, 19m spacing)
-        SampleGridTier(cellSizeM: 19.0, minRoadDistM: 165.0,  maxRoadDistM: 480.0,  padM: 3.5, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 3200);
-        // Tier 3: Valley-edge ridges & village backdrops (480m .. 1080m, 29m spacing)
-        SampleGridTier(cellSizeM: 29.0, minRoadDistM: 480.0,  maxRoadDistM: 1080.0, padM: 4.0, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 3400);
-        // Tier 4: Distant mountain forest ridges like Lägern across the valley (1080m .. 3150m, 42m dense interlocking canopy!)
-        SampleGridTier(cellSizeM: 42.0, minRoadDistM: 1080.0, maxRoadDistM: 3150.0, padM: 5.0, allowSparseOpenRoadside: false, allowVillageOrchard: false, tierMaxTrees: 5800);
+        // Tier 1 (NEAREST FIRST!): Lush dense Swiss forest walls right beside the road (3m .. 165m, 7.8m organic spacing!)
+        SampleGridTier(cellSizeM: 7.8,  minRoadDistM: 3.0,    maxRoadDistM: 165.0,  padM: 3.0, allowSparseOpenRoadside: true,  allowVillageOrchard: false, tierMaxTrees: 5200);
+        // Tier 2: Mid-distance forested slopes & village orchards (165m .. 480m, 14.5m dense spacing)
+        SampleGridTier(cellSizeM: 14.5, minRoadDistM: 165.0,  maxRoadDistM: 480.0,  padM: 3.4, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 5200);
+        // Tier 3: Valley-edge ridges & village backdrops (480m .. 1080m, 22m solid interlocking woodland)
+        SampleGridTier(cellSizeM: 22.0, minRoadDistM: 480.0,  maxRoadDistM: 1080.0, padM: 3.8, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 5600);
+        // Tier 4: Distant mountain forest ridges like Lägern & Obersee hills (1080m .. 3150m, 31m continuous canopy blanket!)
+        SampleGridTier(cellSizeM: 31.0, minRoadDistM: 1080.0, maxRoadDistM: 3150.0, padM: 4.5, allowSparseOpenRoadside: false, allowVillageOrchard: false, tierMaxTrees: 9200);
 
         return new Ue5ForestChunkPayload(routeId, centerDistM, trees);
+    }
+
+    /// <summary>
+    /// Fast per-station Left/Right GIS landcover bitmask (Forest=1, Water=2, Building/Urban=4, RockScree=8)
+    /// sampled at +-7m, +-16m, +-26m perpendicular to road heading from cached z=14 swisstopo MVT tiles.
+    /// Drives biome-aware road curbs/shoulders, urban grass exclusion, and Swiss village streetlights!
+    /// </summary>
+    public async Task<(byte LeftMask, byte RightMask)[]> ComputeStationRoadsideLandcoverAsync(RoutePackage route, CancellationToken ct)
+    {
+        int n = route.Stations.Count;
+        var result = new (byte LeftMask, byte RightMask)[n];
+        if (!route.IsSwiss || n == 0) return result;
+
+        var directTiles = await LoadOrderedTilesForRouteAsync(route, ct, includeNeighbors: false);
+        var tileLookup = new Dictionary<(int X, int Y), ProcessedVectorTile>(directTiles.Count);
+        foreach (var t in directTiles) tileLookup[(t.TileX, t.TileY)] = t;
+
+        byte SampleMask(double lat, double lon)
+        {
+            var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(lon, lat, SwissVectorTileProcessor.MvtZoom);
+            int tx = (int)Math.Floor(txF);
+            int ty = (int)Math.Floor(tyF);
+            if (!tileLookup.TryGetValue((tx, ty), out var tile)) return 0;
+            int px = Math.Clamp((int)((txF - tx) * SwissVectorTileProcessor.MaskSize), 0, SwissVectorTileProcessor.MaskSize - 1);
+            int py = Math.Clamp((int)((tyF - ty) * SwissVectorTileProcessor.MaskSize), 0, SwissVectorTileProcessor.MaskSize - 1);
+            return tile.Mask256[py * SwissVectorTileProcessor.MaskSize + px];
+        }
+
+        ReadOnlySpan<double> probeOffsets = [7.0, 15.0, 26.0];
+        for (int i = 0; i < n; i++)
+        {
+            var s = route.Stations[i];
+            // HeadingRad: 0=North (+N), +PI/2=East (+E) => Right vector = (+cos(hdg) East, -sin(hdg) North)
+            double rightE = Math.Cos(s.HeadingRad);
+            double rightN = -Math.Sin(s.HeadingRad);
+            double cosLat = Math.Max(0.2, Math.Cos(s.Lat * Math.PI / 180.0));
+            double degPerME = 1.0 / (111320.0 * cosLat);
+            double degPerMN = 1.0 / 111320.0;
+
+            byte lMask = 0, rMask = 0;
+            foreach (double dist in probeOffsets)
+            {
+                double dLat = rightN * dist * degPerMN;
+                double dLon = rightE * dist * degPerME;
+                byte mr = SampleMask(s.Lat + dLat, s.Lon + dLon);
+                byte ml = SampleMask(s.Lat - dLat, s.Lon - dLon);
+                // Only keep Forest|Water|Building|RockScree bits (0x0F); ignore Road bit so road itself never marks Urban!
+                rMask |= (byte)(mr & 0x0F);
+                lMask |= (byte)(ml & 0x0F);
+            }
+            result[i] = (lMask, rMask);
+        }
+        return result;
     }
 
     public async Task<Ue5ScenePayload?> GetUe5SceneAsync(string routeId, CancellationToken ct)

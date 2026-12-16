@@ -7,6 +7,7 @@
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -33,19 +34,31 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
     BikeHeadlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("BikeHeadlight"));
     BikeHeadlight->SetupAttachment(Camera);
     BikeHeadlight->SetRelativeLocation(FVector(50.0f, 0.0f, -48.0f));
-    BikeHeadlight->SetRelativeRotation(FRotator(-6.0f, 0.0f, 0.0f));
-    BikeHeadlight->SetLightColor(FLinearColor(1.0f, 0.95f, 0.85f));
-    BikeHeadlight->SetAttenuationRadius(11000.0f);
-    BikeHeadlight->SetOuterConeAngle(38.0f);
-    BikeHeadlight->SetInnerConeAngle(16.0f);
+    BikeHeadlight->SetRelativeRotation(FRotator(-5.0f, 0.0f, 0.0f));
+    BikeHeadlight->SetLightColor(FLinearColor(1.0f, 0.96f, 0.88f));
+    BikeHeadlight->SetAttenuationRadius(14500.0f);
+    BikeHeadlight->SetOuterConeAngle(44.0f);
+    BikeHeadlight->SetInnerConeAngle(15.0f);
     BikeHeadlight->bUseInverseSquaredFalloff = false;
+    BikeHeadlight->SetVolumetricScatteringIntensity(0.45f);
     BikeHeadlight->SetIntensity(0.0f);
 
-    // 1st-Person Handlebar Cockpit root attached to Camera
+    // 1st-Person Sculpted Carbon Aero Handlebar & Live 3D GPS Bike Computer
     CockpitRoot = CreateDefaultSubobject<USceneComponent>(TEXT("CockpitRoot"));
     CockpitRoot->SetupAttachment(Camera);
-    CockpitRoot->SetRelativeLocation(FVector(46.0f, 0.0f, -24.0f));
+    CockpitRoot->SetRelativeLocation(FVector(42.0f, 0.0f, -18.5f));
     CockpitRoot->SetVisibility(false, true);
+
+    GpsHudText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("GpsHudText"));
+    GpsHudText->SetupAttachment(CockpitRoot);
+    GpsHudText->SetRelativeLocation(FVector(9.3f, 0.0f, 3.25f));
+    GpsHudText->SetRelativeRotation(FRotator(68.0f, 180.0f, 0.0f));
+    GpsHudText->SetWorldSize(1.25f);
+    GpsHudText->SetHorizontalAlignment(EHTA_Center);
+    GpsHudText->SetVerticalAlignment(EVRTA_TextCenter);
+    GpsHudText->SetTextRenderColor(FColor(115, 240, 255, 255));
+    GpsHudText->SetText(FText::FromString(TEXT("240 W\n0.0 km/h\n0.0%")));
+    GpsHudText->SetVisibility(false);
 
     // 3rd-Person Anthropometric Road Bike + Biomechanical 2-Bone IK Swiss Cyclist Component
     CyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PlayerCyclistComp"));
@@ -100,25 +113,38 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
     UMaterialInstanceDynamic* MatSilver = MakeColorMat(FLinearColor(0.68f, 0.71f, 0.75f));
     UMaterialInstanceDynamic* MatScreen = MakeColorMat(FLinearColor(0.03f, 0.24f, 0.36f));
 
-    // === 1. 1ST-PERSON CARBON AERO HANDLEBAR & GPS COMPUTER COCKPIT ===
-    // Stem + out-front mount
-    AddPart(CockpitRoot, TEXT("Ck_Stem"), Cube, FVector(-6.0f, 0.0f, -2.0f), FRotator(8.0f, 0.0f, 0.0f), FVector(0.14f, 0.034f, 0.032f), MatCarbon);
-    AddPart(CockpitRoot, TEXT("Ck_BarCenter"), Cyl, FVector(0.0f, 0.0f, 0.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.032f, 0.032f, 0.44f), MatTape);
-    // Out-front GPS Head-Unit (Garmin Edge / Wahoo style)
-    AddPart(CockpitRoot, TEXT("Ck_GpsBody"), Cube, FVector(8.5f, 0.0f, 1.8f), FRotator(-24.0f, 0.0f, 0.0f), FVector(0.095f, 0.062f, 0.014f), MatCarbon);
-    AddPart(CockpitRoot, TEXT("Ck_GpsScreen"), Cube, FVector(8.6f, 0.0f, 2.55f), FRotator(-24.0f, 0.0f, 0.0f), FVector(0.078f, 0.050f, 0.004f), MatScreen);
-    // Left & Right forward aero horns + ergonomic brake hoods + levers
-    for (const float Side : { -1.0f, 1.0f })
+    // === 1. 1ST-PERSON SCULPTED CARBON AERO HANDLEBAR & LIVE GPS COMPUTER COCKPIT ===
+    if (UStaticMesh* SculptedCockpit = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AeroCockpit.SM_AeroCockpit")))
     {
-        const FString Suffix = (Side < 0.0f) ? TEXT("L") : TEXT("R");
-        AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Reach_%s"), *Suffix), Cyl,
-            FVector(5.5f, Side * 21.5f, 0.4f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.028f, 0.028f, 0.12f), MatTape);
-        AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Hood_%s"), *Suffix), Cube,
-            FVector(11.5f, Side * 21.5f, 3.2f), FRotator(22.0f, 0.0f, 0.0f), FVector(0.072f, 0.036f, 0.088f), MatCarbon);
-        AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Lever_%s"), *Suffix), Cube,
-            FVector(14.5f, Side * 21.2f, -3.5f), FRotator(-14.0f, 0.0f, 0.0f), FVector(0.016f, 0.012f, 0.11f), MatSilver);
-        AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Drop_%s"), *Suffix), Cyl,
-            FVector(7.0f, Side * 21.5f, -7.5f), FRotator(10.0f, 0.0f, 0.0f), FVector(0.024f, 0.024f, 0.13f), MatTape);
+        UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this, TEXT("Ck_SculptedAeroBar"));
+        Comp->SetStaticMesh(SculptedCockpit);
+        Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Comp->SetCastShadow(false);
+        Comp->SetupAttachment(CockpitRoot);
+        Comp->SetRelativeLocation(FVector::ZeroVector);
+        Comp->SetRelativeRotation(FRotator::ZeroRotator);
+        Comp->SetRelativeScale3D(FVector(1.0f));
+        Comp->RegisterComponent();
+        AddPart(CockpitRoot, TEXT("Ck_GpsScreen"), Cube, FVector(9.6f, 0.0f, 3.05f), FRotator(-22.0f, 0.0f, 0.0f), FVector(0.078f, 0.052f, 0.003f), MatScreen);
+    }
+    else
+    {
+        AddPart(CockpitRoot, TEXT("Ck_Stem"), Cube, FVector(-6.0f, 0.0f, -2.0f), FRotator(8.0f, 0.0f, 0.0f), FVector(0.14f, 0.034f, 0.032f), MatCarbon);
+        AddPart(CockpitRoot, TEXT("Ck_BarCenter"), Cyl, FVector(0.0f, 0.0f, 0.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.032f, 0.032f, 0.44f), MatTape);
+        AddPart(CockpitRoot, TEXT("Ck_GpsBody"), Cube, FVector(8.5f, 0.0f, 1.8f), FRotator(-24.0f, 0.0f, 0.0f), FVector(0.095f, 0.062f, 0.014f), MatCarbon);
+        AddPart(CockpitRoot, TEXT("Ck_GpsScreen"), Cube, FVector(8.6f, 0.0f, 2.55f), FRotator(-24.0f, 0.0f, 0.0f), FVector(0.078f, 0.050f, 0.004f), MatScreen);
+        for (const float Side : { -1.0f, 1.0f })
+        {
+            const FString Suffix = (Side < 0.0f) ? TEXT("L") : TEXT("R");
+            AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Reach_%s"), *Suffix), Cyl,
+                FVector(5.5f, Side * 21.5f, 0.4f), FRotator(90.0f, 0.0f, 0.0f), FVector(0.028f, 0.028f, 0.12f), MatTape);
+            AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Hood_%s"), *Suffix), Cube,
+                FVector(11.5f, Side * 21.5f, 3.2f), FRotator(22.0f, 0.0f, 0.0f), FVector(0.072f, 0.036f, 0.088f), MatCarbon);
+            AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Lever_%s"), *Suffix), Cube,
+                FVector(14.5f, Side * 21.2f, -3.5f), FRotator(-14.0f, 0.0f, 0.0f), FVector(0.016f, 0.012f, 0.11f), MatSilver);
+            AddPart(CockpitRoot, *FString::Printf(TEXT("Ck_Drop_%s"), *Suffix), Cyl,
+                FVector(7.0f, Side * 21.5f, -7.5f), FRotator(10.0f, 0.0f, 0.0f), FVector(0.024f, 0.024f, 0.13f), MatTape);
+        }
     }
 
     // === 2. 3RD-PERSON ANTHROPOMETRIC ROAD BIKE + BIOMECHANICAL IK CYCLIST ===
@@ -366,6 +392,14 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         {
             const float LeanRoll = FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.45f);
             CockpitRoot->SetRelativeRotation(FRotator(0.0f, 0.0f, LeanRoll));
+            if (GpsHudText)
+            {
+                const float Kmh = TargetPose.SpeedMs * 3.6f;
+                const float GradePct = TargetPose.Grade * 100.0f;
+                const FString HudStr = FString::Printf(TEXT("%.0f W\n%.1f km/h\n%+.1f%%"),
+                    TargetPose.PowerW, Kmh, GradePct);
+                GpsHudText->SetText(FText::FromString(HudStr));
+            }
         }
     }
 
@@ -407,9 +441,9 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     }
     else
     {
-        // Rock-steady 1st-person cyclist eye level scaled to rider HeightCm (+ standing/drops posture delta)
+        // Rock-steady 1st-person cyclist eye level scaled to rider HeightCm — level Alpine horizon framing!
         DesiredPos = BikeWorld + FVector(0, 0, RiderEyeH);
-        DesiredRot = FRotator(RoadRot.Pitch - 2.4f, RoadRot.Yaw, FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.20f));
+        DesiredRot = FRotator(RoadRot.Pitch - 0.5f, RoadRot.Yaw, FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.20f));
     }
 
     if (!bInitialized || FVector::DistSquared(SmoothPos, DesiredPos) > 5000.0 * 5000.0)
@@ -432,7 +466,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
 
     SetActorLocationAndRotation(SmoothPos, SmoothRot);
 
-    // Maintain natural photographic vertical FOV across BOTH 16:9 (2560x1440 -> ~66° HFOV) and 32:9 super-ultrawide (5120x1440 -> ~105° panoramic HFOV)!
+    // Generous Alpine vertical FOV across BOTH 16:9 and 32:9 super-ultrawide (5120x1440 -> ~49 deg VFOV, ~124 deg panoramic HFOV!)
     float ViewportAspect = 16.0f / 9.0f;
     if (GEngine && GEngine->GameViewport)
     {
@@ -444,16 +478,16 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         }
     }
     const float TargetVFov = (!bIsChase && !bIsDrone)
-        ? 40.5f + FMath::Min(4.5f, TargetPose.SpeedMs * 0.16f)
-        : 36.5f;
+        ? 48.5f + FMath::Min(5.0f, TargetPose.SpeedMs * 0.18f)
+        : 44.5f;
     const float HalfVFovRad = FMath::DegreesToRadians(TargetVFov * 0.5f);
     const float TargetFov = FMath::Clamp(
         FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(HalfVFovRad) * ViewportAspect)),
-        55.0f,
-        118.0f);
+        60.0f,
+        128.0f);
     Camera->FieldOfView = FMath::FInterpTo(Camera->FieldOfView, TargetFov, DeltaTime, 4.0f);
 
     const bool bInTunnel = (TargetPose.Structure == TEXT("tunnel"));
     const bool bIsNight = (CurrentTimeOfDayHours < 6.4f || CurrentTimeOfDayHours > 19.75f);
-    BikeHeadlight->SetIntensity((bInTunnel || bIsNight) ? 28.0f : 0.0f);
+    BikeHeadlight->SetIntensity((bInTunnel || bIsNight) ? 36.0f : 0.0f);
 }

@@ -9,6 +9,7 @@ class UCameraComponent;
 class USpotLightComponent;
 class USceneComponent;
 class UStaticMeshComponent;
+class UTextRenderComponent;
 class UMaterialInstanceDynamic;
 class ACesiumGeoreference;
 class AAlpenRideRoadBuilderActor;
@@ -33,9 +34,12 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Lighting")
     TObjectPtr<USpotLightComponent> BikeHeadlight;
 
-    // 1st-Person Carbon Aero Handlebar & GPS Head-Unit Cockpit (toggled by Handlebar Cockpit button)
+    // 1st-Person Carbon Aero Handlebar & Live 3D GPS Bike Computer Cockpit
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
     TObjectPtr<USceneComponent> CockpitRoot;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
+    TObjectPtr<UTextRenderComponent> GpsHudText;
 
     // 3rd-Person Anthropometric Road Bike + Biomechanical IK Cyclist Avatar (visible in Chase & Drone modes)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")

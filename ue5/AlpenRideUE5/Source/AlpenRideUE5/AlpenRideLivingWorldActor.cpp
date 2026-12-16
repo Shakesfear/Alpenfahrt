@@ -5,6 +5,7 @@
 #include "AlpenRideMathHelpers.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -33,6 +34,7 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
 
     CarBodySilverISM = MakeTrafficISM(TEXT("TrafficSilverCars"), true);
     CarBodyDarkISM = MakeTrafficISM(TEXT("TrafficDarkCars"), true);
+    CarBodyBlueISM = MakeTrafficISM(TEXT("TrafficBlueCars"), true);
     CarBodyWhiteISM = MakeTrafficISM(TEXT("TrafficWhiteVans"), true);
     PostBusYellowISM = MakeTrafficISM(TEXT("TrafficSwissPostBus"), true);
     PostBusStripeRedISM = MakeTrafficISM(TEXT("TrafficPostBusRedStripe"), false);
@@ -40,6 +42,23 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     VehicleWheelISM = MakeTrafficISM(TEXT("TrafficWheels"), false);
     VehicleHeadlightISM = MakeTrafficISM(TEXT("TrafficHeadlights"), false);
     VehicleTaillightISM = MakeTrafficISM(TEXT("TrafficTaillights"), false);
+
+    auto MakeTrafficBeam = [&](const TCHAR* Name) -> USpotLightComponent*
+    {
+        USpotLightComponent* L = CreateDefaultSubobject<USpotLightComponent>(Name);
+        L->SetupAttachment(Root);
+        L->SetLightColor(FLinearColor(1.0f, 0.96f, 0.86f));
+        L->SetAttenuationRadius(12000.0f);
+        L->SetOuterConeAngle(42.0f);
+        L->SetInnerConeAngle(16.0f);
+        L->bUseInverseSquaredFalloff = false;
+        L->SetVolumetricScatteringIntensity(0.45f);
+        L->SetCastShadows(false);
+        L->SetIntensity(0.0f);
+        return L;
+    };
+    TrafficHeadlightA = MakeTrafficBeam(TEXT("TrafficHeadlightBeamA"));
+    TrafficHeadlightB = MakeTrafficBeam(TEXT("TrafficHeadlightBeamB"));
 
     // 3D Biomechanical IK Pacing / Ghost Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -64,44 +83,65 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
     if (bAssetsBuilt) return;
     bAssetsBuilt = true;
 
-    const TCHAR* CubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
-    const TCHAR* CylPath = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
+    // Load sculpted multi-material European vehicles (clearcoat paint, tinted reflective glass, alloy wheels, LED lights!)
+    UStaticMesh* SedanMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSedan.SM_SwissSedan"));
+    UStaticMesh* VanMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissVan.SM_SwissVan"));
+    UStaticMesh* PostBusMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissPostBus.SM_SwissPostBus"));
 
-    UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, CubePath);
-    UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, CylPath);
-
-    // Authentic Swiss vehicle palette (metallic Alpine silver, anthracite, crisp white van, iconic PostAuto yellow!)
-    UMaterialInterface* MatSilver = MakeColorMat(FLinearColor(0.56f, 0.59f, 0.62f));
-    UMaterialInterface* MatDark = MakeColorMat(FLinearColor(0.08f, 0.10f, 0.14f));
-    UMaterialInterface* MatWhite = MakeColorMat(FLinearColor(0.84f, 0.85f, 0.86f));
-    UMaterialInterface* MatPostYellow = MakeColorMat(FLinearColor(0.96f, 0.72f, 0.02f));
-    UMaterialInterface* MatPostRed = MakeColorMat(FLinearColor(0.82f, 0.06f, 0.08f));
-    UMaterialInterface* MatGlass = MakeColorMat(FLinearColor(0.04f, 0.06f, 0.09f));
-    UMaterialInterface* MatTire = MakeColorMat(FLinearColor(0.025f, 0.025f, 0.028f));
-
-    UMaterialInterface* MatHeadlight = LoadObject<UMaterialInterface>(
-        nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissTunnelLight.M_SwissTunnelLight"));
-    if (!MatHeadlight) MatHeadlight = MakeColorMat(FLinearColor(1.0f, 0.96f, 0.85f));
-    UMaterialInterface* MatTaillight = MakeColorMat(FLinearColor(0.92f, 0.04f, 0.03f));
-
-    auto SetupISM = [](UInstancedStaticMeshComponent* Comp, UStaticMesh* Mesh, UMaterialInterface* Mat)
+    if (SedanMesh && VanMesh && PostBusMesh)
     {
-        if (Comp && Mesh)
+        bUsingSculptedVehicles = true;
+        UMaterialInterface* PaintDark = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehPaintAnthracite.M_VehPaintAnthracite"));
+        UMaterialInterface* PaintBlue = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehPaintAlpineBlue.M_VehPaintAlpineBlue"));
+        CarBodySilverISM->SetStaticMesh(SedanMesh);
+        CarBodyDarkISM->SetStaticMesh(SedanMesh);
+        if (PaintDark) CarBodyDarkISM->SetMaterial(0, PaintDark);
+        if (CarBodyBlueISM)
         {
-            Comp->SetStaticMesh(Mesh);
-            if (Mat) Comp->SetMaterial(0, Mat);
+            CarBodyBlueISM->SetStaticMesh(SedanMesh);
+            if (PaintBlue) CarBodyBlueISM->SetMaterial(0, PaintBlue);
         }
-    };
+        CarBodyWhiteISM->SetStaticMesh(VanMesh);
+        PostBusYellowISM->SetStaticMesh(PostBusMesh);
+    }
+    else
+    {
+        const TCHAR* CubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
+        const TCHAR* CylPath = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
+        UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, CubePath);
+        UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, CylPath);
 
-    SetupISM(CarBodySilverISM, Cube, MatSilver);
-    SetupISM(CarBodyDarkISM, Cube, MatDark);
-    SetupISM(CarBodyWhiteISM, Cube, MatWhite);
-    SetupISM(PostBusYellowISM, Cube, MatPostYellow);
-    SetupISM(PostBusStripeRedISM, Cube, MatPostRed);
-    SetupISM(VehicleCabinGlassISM, Cube, MatGlass);
-    SetupISM(VehicleWheelISM, Cyl, MatTire);
-    SetupISM(VehicleHeadlightISM, Cube, MatHeadlight);
-    SetupISM(VehicleTaillightISM, Cube, MatTaillight);
+        UMaterialInterface* MatSilver = MakeColorMat(FLinearColor(0.56f, 0.59f, 0.62f));
+        UMaterialInterface* MatDark = MakeColorMat(FLinearColor(0.08f, 0.10f, 0.14f));
+        UMaterialInterface* MatWhite = MakeColorMat(FLinearColor(0.84f, 0.85f, 0.86f));
+        UMaterialInterface* MatPostYellow = MakeColorMat(FLinearColor(0.96f, 0.72f, 0.02f));
+        UMaterialInterface* MatPostRed = MakeColorMat(FLinearColor(0.82f, 0.06f, 0.08f));
+        UMaterialInterface* MatGlass = MakeColorMat(FLinearColor(0.04f, 0.06f, 0.09f));
+        UMaterialInterface* MatTire = MakeColorMat(FLinearColor(0.025f, 0.025f, 0.028f));
+        UMaterialInterface* MatHeadlight = LoadObject<UMaterialInterface>(
+            nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissTunnelLight.M_SwissTunnelLight"));
+        if (!MatHeadlight) MatHeadlight = MakeColorMat(FLinearColor(1.0f, 0.96f, 0.85f));
+        UMaterialInterface* MatTaillight = MakeColorMat(FLinearColor(0.92f, 0.04f, 0.03f));
+
+        auto SetupISM = [](UInstancedStaticMeshComponent* Comp, UStaticMesh* Mesh, UMaterialInterface* Mat)
+        {
+            if (Comp && Mesh)
+            {
+                Comp->SetStaticMesh(Mesh);
+                if (Mat) Comp->SetMaterial(0, Mat);
+            }
+        };
+
+        SetupISM(CarBodySilverISM, Cube, MatSilver);
+        SetupISM(CarBodyDarkISM, Cube, MatDark);
+        SetupISM(CarBodyWhiteISM, Cube, MatWhite);
+        SetupISM(PostBusYellowISM, Cube, MatPostYellow);
+        SetupISM(PostBusStripeRedISM, Cube, MatPostRed);
+        SetupISM(VehicleCabinGlassISM, Cube, MatGlass);
+        SetupISM(VehicleWheelISM, Cyl, MatTire);
+        SetupISM(VehicleHeadlightISM, Cube, MatHeadlight);
+        SetupISM(VehicleTaillightISM, Cube, MatTaillight);
+    }
 
     // Initialize sculpted 3D Alpine Pace-Partner Cyclist (lean 176cm / 68kg climber in cobalt-blue jersey!)
     if (PacerCyclistComp)
@@ -150,8 +190,8 @@ void AAlpenRideLivingWorldActor::SeedTrafficAroundRider(double CenterDistM)
         V.DistanceM = FMath::Clamp(CenterDistM + OffsetM, 10.0, FMath::Max(20.0, RouteTotalDistanceM - 10.0));
         V.Direction = (i % 3 == 0) ? 1.0f : -1.0f; // Mostly natural oncoming Swiss valley/pass traffic + occasional overtaker
         V.SpeedMs = 11.5f + static_cast<float>((i * 7) % 7) * 1.15f;
-        // 1 iconic Swiss PostBus per 7 vehicles!
-        V.Style = (i == 4 || i == 11) ? 3 : static_cast<uint8>(i % 3);
+        // 1 iconic Swiss PostBus per 7 vehicles; mix of Silver (0), Anthracite (1), Alpine Blue (4), White Sprinter Van (2)!
+        V.Style = (i == 4 || i == 11) ? 3 : static_cast<uint8>((i % 4 == 3) ? 4 : (i % 3));
         if (V.Style == 3)
         {
             V.SpeedMs = 10.2f;
@@ -215,8 +255,10 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
     if (!RB || Vehicles.Num() == 0) return;
 
-    TArray<FTransform> SilverX, DarkX, WhiteX, BusX, BusStripeX, GlassX, WheelX, HeadX, TailX;
+    TArray<FTransform> SilverX, DarkX, BlueX, WhiteX, BusX, BusStripeX, GlassX, WheelX, HeadX, TailX;
     const bool bLightsOnGlobal = (CurrentTimeOfDayHours < 7.0f || CurrentTimeOfDayHours > 19.2f);
+    struct FBeamCand { double DistAbs; FVector Pos; FRotator Rot; };
+    TArray<FBeamCand> BeamCands;
 
     for (FSwissTrafficVehicle& V : Vehicles)
     {
@@ -269,6 +311,26 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
         const FVector GroundCenter = Pos + Right * LaneLatCm;
 
         const bool bLightsOn = bLightsOnGlobal || (Structure == TEXT("tunnel"));
+
+        if (bUsingSculptedVehicles)
+        {
+            const FTransform VehXform(VehQ, GroundCenter, FVector(1.0f));
+            if (bIsPostBus)           BusX.Add(VehXform);
+            else if (V.Style == 2)    WhiteX.Add(VehXform);
+            else if (V.Style == 4)    BlueX.Add(VehXform);
+            else if (V.Style == 1)    DarkX.Add(VehXform);
+            else                      SilverX.Add(VehXform);
+
+            if (bLightsOn && FMath::Abs(RelDistM) < 260.0)
+            {
+                const float NoseOff = bIsPostBus ? 520.0f : (V.Style == 2 ? 270.0f : 225.0f);
+                const float BeamZ = bIsPostBus ? 92.0f : (V.Style == 2 ? 88.0f : 72.0f);
+                FRotator BeamRot = TravelFwd.Rotation();
+                BeamRot.Pitch -= 4.5f;
+                BeamCands.Add({ FMath::Abs(RelDistM), GroundCenter + TravelFwd * NoseOff + FVector(0, 0, BeamZ), BeamRot });
+            }
+            continue;
+        }
 
         if (bIsPostBus)
         {
@@ -347,6 +409,7 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
 
     ApplyISM(CarBodySilverISM, SilverX);
     ApplyISM(CarBodyDarkISM, DarkX);
+    ApplyISM(CarBodyBlueISM, BlueX);
     ApplyISM(CarBodyWhiteISM, WhiteX);
     ApplyISM(PostBusYellowISM, BusX);
     ApplyISM(PostBusStripeRedISM, BusStripeX);
@@ -354,6 +417,23 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
     ApplyISM(VehicleWheelISM, WheelX);
     ApplyISM(VehicleHeadlightISM, HeadX);
     ApplyISM(VehicleTaillightISM, TailX);
+
+    // Position the 2 closest real dynamic traffic headlight beams at night / inside tunnels!
+    BeamCands.Sort([](const FBeamCand& A, const FBeamCand& B) { return A.DistAbs < B.DistAbs; });
+    USpotLightComponent* Beams[2] = { TrafficHeadlightA.Get(), TrafficHeadlightB.Get() };
+    for (int32 b = 0; b < 2; ++b)
+    {
+        if (!Beams[b]) continue;
+        if (b < BeamCands.Num())
+        {
+            Beams[b]->SetWorldLocationAndRotation(BeamCands[b].Pos, BeamCands[b].Rot);
+            Beams[b]->SetIntensity(28.0f);
+        }
+        else
+        {
+            Beams[b]->SetIntensity(0.0f);
+        }
+    }
 }
 
 void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
