@@ -147,7 +147,7 @@ export class SceneManager {
   private origin: FloatingOrigin | null = null;
   private weather: WeatherState = { ...DEFAULT_WEATHER_STATE };
 
-  private targetPowerW = 240;
+  private targetPowerW = 0;
   private brakeInput = 0;
   private paused = false;
   private renderSuspended = false;
@@ -304,7 +304,7 @@ export class SceneManager {
     this.route = route;
     // Keep rider within 1.2 km of FloatingOrigin so Earth curvature (<0.11m) & LV95/ECEF alignment stay sub-decimeter
     this.origin = new FloatingOrigin(route.originLV95, 1200);
-    this.physics.reset(0, 2.5);
+    this.physics.reset(0, 0);
     safeCall(() => this.terrain.clear());
     this.terrain.setRoute(route);
     safeCall(() => this.road.clear());
@@ -382,6 +382,36 @@ export class SceneManager {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+  }
+
+  /** Immediately halt the rider at the current route distance (e.g., when pairing a trainer). */
+  public stopMotion(): void {
+    const dist = this.physics.getDistanceM();
+    this.physics.reset(dist, 0);
+    if (this.route && this.poseListener) {
+      const nowMs = performance.now();
+      const st = sampleRouteAtDistance(this.route, dist, this.stationScratch);
+      this.poseListener(
+        {
+          lat: st.lat,
+          lon: st.lon,
+          elevationM: st.elevationM,
+          distanceM: dist,
+          headingRad: st.headingRad,
+          grade: Number.isFinite(st.grade) ? st.grade : 0,
+          speedMs: 0,
+          powerW: 0,
+          cadenceRpm: 0,
+          heartRateBpm: this.ble.getLiveHeartRateBpm(),
+          leanAngleRad: 0,
+          posture: 'hoods',
+          surface: st.surface,
+          structure: st.structure,
+        },
+        nowMs,
+        true,
+      );
+    }
   }
 
   public setRenderSuspended(suspended: boolean): void {
@@ -490,7 +520,7 @@ export class SceneManager {
   public jumpToDistance(distanceM: number): void {
     if (!this.route) return;
     const clamped = Math.max(0, Math.min(Math.max(0, this.route.totalDistanceM - 2), distanceM));
-    this.physics.reset(clamped, this.paused ? 0 : Math.max(3, this.physics.getSpeedMs()));
+    this.physics.reset(clamped, this.paused ? 0 : this.physics.getSpeedMs());
     this.cameraRig.resetSmoothing();
     // Sync PR ghost clock to match the teleported distance along the fastest recorded ride
     if (this.ghostSamples.length >= 2) {
@@ -627,15 +657,25 @@ export class SceneManager {
     if (this.route && this.origin) {
       const elapsedSec = nowMs * 0.001;
       const trainerLive = this.ble.isTrainerConnected();
-      const activePowerW = trainerLive ? this.ble.getLivePowerW() : this.targetPowerW;
+      const trainerConnecting = this.ble.isTrainerConnecting();
+      const activePowerW = trainerLive
+        ? this.ble.getLivePowerW()
+        : trainerConnecting
+          ? 0
+          : this.targetPowerW;
       const activeCadenceRpm = trainerLive
         ? this.ble.getLiveCadenceRpm()
-        : activePowerW > 5
-          ? Math.round(62 + Math.min(40, activePowerW * 0.11))
-          : 0;
+        : trainerConnecting
+          ? 0
+          : activePowerW > 5
+            ? Math.round(62 + Math.min(40, activePowerW * 0.11))
+            : 0;
       const activeHeartRateBpm = this.ble.getLiveHeartRateBpm();
+      const heldAtStandstill =
+        this.physics.getSpeedMs() < 0.05 && activePowerW <= 0 && activeCadenceRpm <= 0;
+      const stationary = this.paused || heldAtStandstill;
 
-      if (!this.paused) {
+      if (!stationary) {
         this.physics.advance(
           dtSec,
           {
@@ -647,6 +687,8 @@ export class SceneManager {
           this.route,
           this.weather,
         );
+      } else if (heldAtStandstill && this.physics.getSpeedMs() > 0) {
+        this.physics.reset(this.physics.getDistanceM(), 0);
       }
 
       // Send live gradient, headwind, Crr, Cw, and Tacx NEO Road Feel surface to paired trainer (~3 Hz debounced)
@@ -683,7 +725,12 @@ export class SceneManager {
       if (this.renderSuspended) {
         // UE5 RTX 5090 Stream mode: run 60 Hz physics + BLE + audio + 60 Hz UE5 pose stream with 0% local GPU rendering!
         const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
-        const liveGrade = this.paused && Number.isFinite(st.grade) ? st.grade : tel.grade;
+        const liveGrade = stationary && Number.isFinite(st.grade) ? st.grade : tel.grade;
+        const outSpeedMs = stationary ? 0 : tel.speedMs;
+        const outPowerW = stationary ? 0 : tel.powerW;
+        const outCadenceRpm = stationary ? 0 : tel.cadenceRpm;
+        const outLeanRad = stationary ? 0 : tel.leanAngleRad;
+        const outHrBpm = stationary ? activeHeartRateBpm : tel.heartRateBpm;
         if (this.poseListener) {
           this.poseListener(
             {
@@ -693,11 +740,11 @@ export class SceneManager {
               distanceM: tel.distanceM,
               headingRad: st.headingRad,
               grade: liveGrade,
-              speedMs: this.paused ? 0 : tel.speedMs,
-              powerW: tel.powerW,
-              cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
-              heartRateBpm: tel.heartRateBpm,
-              leanAngleRad: this.paused ? 0 : tel.leanAngleRad,
+              speedMs: outSpeedMs,
+              powerW: outPowerW,
+              cadenceRpm: outCadenceRpm,
+              heartRateBpm: outHrBpm,
+              leanAngleRad: outLeanRad,
               posture: tel.posture,
               surface: st.surface,
               structure: st.structure,
@@ -715,9 +762,9 @@ export class SceneManager {
             : Math.sin(sunAngle) * 58;
         const ue5Daylight = Math.max(0, Math.min(1, (sunElevDeg + 6) / 18));
         this.audio.update({
-          speedMs: this.paused ? 0 : tel.speedMs,
+          speedMs: outSpeedMs,
           headwindMs: tel.headwindMs,
-          cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
+          cadenceRpm: outCadenceRpm,
           elevationM: st.elevationM,
           nearestWaterDistM: Infinity,
           daylight: ue5Daylight,
@@ -729,11 +776,13 @@ export class SceneManager {
         if (nowMs - this.lastHudEmitMs > 80) {
           this.lastHudEmitMs = nowMs;
           this.onSnapshot({
-            telemetry: this.paused
+            telemetry: stationary
               ? {
                   ...tel,
                   speedMs: 0,
+                  powerW: 0,
                   cadenceRpm: 0,
+                  heartRateBpm: outHrBpm,
                   elevationM: st.elevationM,
                   headingRad: st.headingRad,
                   grade: liveGrade,
@@ -857,27 +906,33 @@ export class SceneManager {
       );
 
       const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
+      const liveGrade = stationary && Number.isFinite(st.grade) ? st.grade : tel.grade;
+      const outSpeedMs = stationary ? 0 : tel.speedMs;
+      const outPowerW = stationary ? 0 : tel.powerW;
+      const outCadenceRpm = stationary ? 0 : tel.cadenceRpm;
+      const outLeanRad = stationary ? 0 : tel.leanAngleRad;
+      const outHrBpm = stationary ? activeHeartRateBpm : tel.heartRateBpm;
 
       this.cameraRig.update(
         dtSec,
         this.riderVec,
         this.forwardVec,
         this.rightVec,
-        tel.speedMs,
-        tel.cadenceRpm,
-        tel.leanAngleRad,
-        tel.powerW,
-        tel.grade,
+        outSpeedMs,
+        outCadenceRpm,
+        outLeanRad,
+        outPowerW,
+        liveGrade,
         tel.posture,
       );
 
       this.cameraRig.updateCockpitTelemetry(
         {
-          powerW: tel.powerW,
-          speedKmh: tel.speedMs * 3.6,
-          gradePct: tel.grade * 100,
+          powerW: outPowerW,
+          speedKmh: outSpeedMs * 3.6,
+          gradePct: liveGrade * 100,
           distKm: tel.distanceM / 1000,
-          hrBpm: tel.heartRateBpm,
+          hrBpm: outHrBpm,
           gearLabel: this.virtualGearLabel,
           surface: st.surface,
           ergActive: this.ergActive,
@@ -1011,9 +1066,9 @@ export class SceneManager {
         this.groundClutter.updateWind(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
       }
       this.audio.update({
-        speedMs: this.paused ? 0 : tel.speedMs,
+        speedMs: outSpeedMs,
         headwindMs: tel.headwindMs,
-        cadenceRpm: this.paused ? 0 : tel.cadenceRpm,
+        cadenceRpm: outCadenceRpm,
         elevationM: st.elevationM,
         nearestWaterDistM: this.water.getNearestWaterDistanceM(this.riderVec.x, this.riderVec.z),
         daylight,
@@ -1026,7 +1081,20 @@ export class SceneManager {
       if (nowMs - this.lastHudEmitMs > 80) {
         this.lastHudEmitMs = nowMs;
         emitSnapshot = true;
-        lastTel = { ...tel };
+        lastTel = stationary
+          ? {
+              ...tel,
+              speedMs: 0,
+              powerW: 0,
+              cadenceRpm: 0,
+              heartRateBpm: outHrBpm,
+              elevationM: st.elevationM,
+              headingRad: st.headingRad,
+              grade: liveGrade,
+              surface: st.surface,
+              structure: st.structure,
+            }
+          : { ...tel };
       }
     }
 

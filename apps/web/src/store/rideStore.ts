@@ -150,7 +150,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   activeRoute: null,
   weatherPresets: {},
   weather: { ...DEFAULT_WEATHER_STATE },
-  powerW: 240,
+  powerW: 0,
   trainerDifficulty: 1.0,
   cameraMode: 'cockpit',
   showCockpit: false,

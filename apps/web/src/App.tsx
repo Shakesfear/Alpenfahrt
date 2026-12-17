@@ -462,13 +462,29 @@ export const App: React.FC = () => {
   }, []);
 
   // 3. Sync reactive controls into SceneManager & BLE Manager
+  const trainerConnected = bleStatus.trainer.state === 'connected';
+  const trainerConnecting =
+    bleStatus.trainer.state === 'scanning' ||
+    bleStatus.trainer.state === 'connecting' ||
+    bleStatus.trainer.state === 'negotiating' ||
+    bleStatus.trainer.state === 'reconnecting';
+  const hrmConnected = bleStatus.hrm.state === 'connected';
+
   const effectiveErgActive =
     ergMode && !(workoutSnapshot.status !== 'idle' && workoutSnapshot.isFreeRide);
 
   useEffect(() => {
-    const activeVirtualW = effectiveErgActive ? ergTargetW : powerW;
+    // Never inject virtual power while a trainer is connected/connecting, or in virtual ERG until virtual power > 0
+    const activeVirtualW =
+      trainerConnected || trainerConnecting
+        ? 0
+        : effectiveErgActive
+          ? powerW > 0
+            ? ergTargetW
+            : 0
+          : powerW;
     sceneRef.current?.setPowerW(activeVirtualW);
-  }, [powerW, effectiveErgActive, ergTargetW]);
+  }, [powerW, effectiveErgActive, ergTargetW, trainerConnected, trainerConnecting]);
 
   useEffect(() => {
     sceneRef.current?.setTrainerDifficulty(trainerDifficulty);
@@ -508,7 +524,15 @@ export const App: React.FC = () => {
 
       const engine = workoutEngineRef.current;
       if (!engine) return;
-      const liveW = st.telemetry?.powerW ?? (bleManager.isTrainerConnected() ? bleManager.getLivePowerW() : st.ergMode ? st.ergTargetW : st.powerW);
+      const liveW =
+        st.telemetry?.powerW ??
+        (bleManager.isTrainerConnected()
+          ? bleManager.getLivePowerW()
+          : bleManager.isTrainerConnecting()
+            ? 0
+            : st.ergMode && st.powerW > 0
+              ? st.ergTargetW
+              : st.powerW);
       const nextSnap = engine.tick(dtSec, liveW);
       workoutSnapshotRef.current = nextSnap;
       setWorkoutSnapshot(nextSnap);
@@ -749,7 +773,13 @@ export const App: React.FC = () => {
       elevationM: tel?.elevationM ?? geo.elevationM,
       distanceM: rideDistanceAccRef.current,
       speedMs: tel?.speedMs ?? 0,
-      powerW: tel?.powerW ?? state.powerW,
+      powerW:
+        tel?.powerW ??
+        (bleManager.isTrainerConnected()
+          ? bleManager.getLivePowerW()
+          : bleManager.isTrainerConnecting()
+            ? 0
+            : state.powerW),
       cadenceRpm: tel?.cadenceRpm ?? 0,
       heartRateBpm: tel?.heartRateBpm ?? null,
       grade: tel?.grade ?? 0,
@@ -1102,19 +1132,20 @@ export const App: React.FC = () => {
     }
   }
 
-  const trainerConnected = bleStatus.trainer.state === 'connected';
-  const hrmConnected = bleStatus.hrm.state === 'connected';
-
   // Prefer live BLE watts/cadence whenever paused (physics freezes telemetry.powerW when paused)
   const displayedPowerW = Math.round(
-    trainerConnected && paused
-      ? bleStatus.trainer.powerW
-      : (telemetry?.powerW ?? (trainerConnected ? bleStatus.trainer.powerW : powerW)),
+    trainerConnecting
+      ? 0
+      : trainerConnected && paused
+        ? bleStatus.trainer.powerW
+        : (telemetry?.powerW ?? (trainerConnected ? bleStatus.trainer.powerW : powerW)),
   );
   const displayedCadence = Math.round(
-    trainerConnected && paused
-      ? bleStatus.trainer.cadenceRpm
-      : (telemetry?.cadenceRpm ?? bleStatus.trainer.cadenceRpm),
+    trainerConnecting
+      ? 0
+      : trainerConnected && paused
+        ? bleStatus.trainer.cadenceRpm
+        : (telemetry?.cadenceRpm ?? (trainerConnected ? bleStatus.trainer.cadenceRpm : 0)),
   );
   const displayedHr = telemetry?.heartRateBpm ?? bleStatus.hrm.bpm;
 
@@ -1380,7 +1411,9 @@ export const App: React.FC = () => {
                         : `${bleStatus.trainer.powerW} W · ${Math.round(bleStatus.trainer.cadenceRpm)} rpm · ${bleStatus.trainer.activeTelemetrySource.toUpperCase()} (${bleStatus.trainer.packetCount} pkts)${paused ? ' · PAUSED' : ''}`
                       : bleStatus.trainer.state === 'idle'
                         ? 'Not connected (Virtual mode)'
-                        : bleStatus.trainer.state}
+                        : trainerConnecting
+                          ? `${bleStatus.trainer.state} — waiting for Tacx (0 W)`
+                          : bleStatus.trainer.state}
                   </div>
                 </div>
               </div>
@@ -1391,10 +1424,24 @@ export const App: React.FC = () => {
               ) : (
                 <button
                   className="btn-ble-connect"
-                  disabled={!bleStatus.supported || bleStatus.trainer.state === 'scanning'}
-                  onClick={() => void bleManager.connectTrainer()}
+                  disabled={
+                    !bleStatus.supported ||
+                    bleStatus.trainer.state === 'scanning' ||
+                    bleStatus.trainer.state === 'connecting' ||
+                    bleStatus.trainer.state === 'negotiating'
+                  }
+                  onClick={() => {
+                    setPowerW(0);
+                    sceneRef.current?.stopMotion();
+                    void bleManager.connectTrainer();
+                  }}
                 >
-                  {bleStatus.trainer.state === 'scanning' ? 'Pairing...' : 'Connect'}
+                  {bleStatus.trainer.state === 'scanning'
+                    ? 'Pairing...'
+                    : bleStatus.trainer.state === 'connecting' ||
+                        bleStatus.trainer.state === 'negotiating'
+                      ? 'Connecting...'
+                      : 'Connect'}
                 </button>
               )}
             </div>
@@ -1718,10 +1765,21 @@ export const App: React.FC = () => {
                   value={ergTargetW}
                   onChange={(e) => setErgTargetW(Number(e.target.value))}
                 />
-                <span className="slider-val">{ergTargetW} W</span>
+                <span
+                  className="slider-val"
+                  title={
+                    !trainerConnected && !trainerConnecting && powerW === 0
+                      ? 'Connect Tacx or press W to start pedaling in virtual ERG mode'
+                      : undefined
+                  }
+                >
+                  {!trainerConnected && !trainerConnecting && powerW === 0
+                    ? `${ergTargetW} W (idle)`
+                    : `${ergTargetW} W`}
+                </span>
               </div>
             ) : (
-              !trainerConnected && (
+              !trainerConnected && !trainerConnecting && (
                 <>
                   <div className="section-title">Virtual Power (W/S Keys)</div>
                   <div className="slider-row">

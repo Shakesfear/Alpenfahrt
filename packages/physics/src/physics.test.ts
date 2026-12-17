@@ -240,4 +240,19 @@ describe('60 Hz Realistic Cycling Physics Benchmarks', () => {
     expect(e120.getDistanceM()).toBeCloseTo(e60.getDistanceM(), 6);
     expect(e30.getSpeedMs()).toBeCloseTo(e60.getSpeedMs(), 6);
   });
+
+  it('clears speed, power, and cadence on reset()', () => {
+    const route = createSyntheticRoute({ grade: 0 });
+    const engine = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+    engine.stepFixedTick({ powerW: 250, cadenceRpm: 90 }, route, calmSeaWeather);
+    expect(engine.getTelemetry(0).powerW).toBe(250);
+    expect(engine.getTelemetry(0).cadenceRpm).toBe(90);
+
+    engine.reset(100, 0);
+    const tel = engine.getTelemetry(16);
+    expect(tel.distanceM).toBe(100);
+    expect(tel.speedMs).toBe(0);
+    expect(tel.powerW).toBe(0);
+    expect(tel.cadenceRpm).toBe(0);
+  });
 });

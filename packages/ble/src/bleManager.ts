@@ -251,6 +251,12 @@ export class BleDeviceManager {
     return this.trainerStatus.state === 'connected';
   }
 
+  /** True while scanning, pairing, negotiating GATT, or auto-reconnecting a smart trainer. */
+  public isTrainerConnecting(): boolean {
+    const s = this.trainerStatus.state;
+    return s === 'scanning' || s === 'connecting' || s === 'negotiating' || s === 'reconnecting';
+  }
+
   public getLivePowerW(): number {
     // Zero out stale power if no packet arrived for >3.5s
     if (Date.now() - this.trainerStatus.lastPacketMs > 3500) return 0;
@@ -329,6 +335,12 @@ export class BleDeviceManager {
     this.trainerManualDisconnect = false;
     this.trainerStatus.error = null;
     this.trainerStatus.state = 'scanning';
+    this.trainerStatus.packetCount = 0;
+    this.trainerStatus.activeTelemetrySource = 'none';
+    this.trainerStatus.powerW = 0;
+    this.trainerStatus.cadenceRpm = 0;
+    this.trainerStatus.trainerSpeedKmh = 0;
+    this.trainerStatus.lastPacketMs = 0;
     this.emit();
 
     try {
@@ -1023,6 +1035,10 @@ export class BleDeviceManager {
   private readonly onTrainerDisconnected = (): void => {
     if (this.trainerManualDisconnect || !this.trainerDevice) return;
     this.trainerStatus.state = 'reconnecting';
+    this.trainerStatus.powerW = 0;
+    this.trainerStatus.cadenceRpm = 0;
+    this.trainerStatus.trainerSpeedKmh = 0;
+    this.trainerStatus.lastPacketMs = 0;
     this.emit();
     void this.attemptReconnect(
       this.trainerDevice,

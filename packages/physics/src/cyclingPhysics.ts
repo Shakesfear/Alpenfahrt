@@ -147,6 +147,8 @@ export class CyclingPhysicsEngine {
     this.isCornerBraking = false;
     this.accumulatorSec = 0;
     this.totalSimulatedSec = 0;
+    this.lastPowerW = 0;
+    this.lastCadenceRpm = 0;
   }
 
   public getDistanceM(): number {

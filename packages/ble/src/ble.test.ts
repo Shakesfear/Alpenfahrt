@@ -235,4 +235,48 @@ describe('BleDeviceManager ERG Mode & Status', () => {
     expect(events.length).toBeGreaterThanOrEqual(4);
     unsub();
   });
+
+  it('starts idle with 0 W and reports isTrainerConnecting() with cleared telemetry during pairing', async () => {
+    const mgr = new BleDeviceManager();
+    expect(mgr.isTrainerConnected()).toBe(false);
+    expect(mgr.isTrainerConnecting()).toBe(false);
+    expect(mgr.getLivePowerW()).toBe(0);
+    expect(mgr.getLiveCadenceRpm()).toBe(0);
+
+    // Seed live telemetry, then trigger connectTrainer() with a pending requestDevice -> scanning + cleared to 0 W
+    mgr.ingestTrainerTelemetry('ftms', 195, 84, 30, undefined, Date.now());
+    expect(mgr.getLivePowerW()).toBe(195);
+    expect(mgr.getLiveCadenceRpm()).toBe(84);
+
+    let rejectPicker!: (err: Error) => void;
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'bluetooth');
+    Object.defineProperty(globalThis.navigator, 'bluetooth', {
+      configurable: true,
+      value: {
+        requestDevice: () =>
+          new Promise((_, reject) => {
+            rejectPicker = reject;
+          }),
+      },
+    });
+    try {
+      const connectPromise = mgr.connectTrainer();
+      expect(mgr.isTrainerConnecting()).toBe(true);
+      expect(mgr.isTrainerConnected()).toBe(false);
+      expect(mgr.getLivePowerW()).toBe(0);
+      expect(mgr.getLiveCadenceRpm()).toBe(0);
+
+      rejectPicker(new Error('User cancelled the requestDevice() chooser.'));
+      await connectPromise;
+      expect(mgr.getStatus().trainer.state).toBe('idle');
+      expect(mgr.isTrainerConnecting()).toBe(false);
+      expect(mgr.getLivePowerW()).toBe(0);
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis.navigator, 'bluetooth', origDesc);
+      } else {
+        delete (globalThis.navigator as unknown as { bluetooth?: unknown }).bluetooth;
+      }
+    }
+  });
 });
