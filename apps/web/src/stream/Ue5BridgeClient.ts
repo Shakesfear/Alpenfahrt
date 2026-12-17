@@ -33,6 +33,14 @@ export interface Ue5RiderPoseMessage {
   showPrGhost?: boolean;
   prGhostDistM?: number;
   prGhostSpeedMs?: number;
+  /** Lightweight BLE/pause diagnostics (ignored by UE5, useful for LAN debugging) */
+  bleState?: string;
+  blePkts?: number;
+  blePowerW?: number;
+  bleCadence?: number;
+  bleSrc?: string;
+  isPaused?: boolean;
+  isAutoPaused?: boolean;
 }
 
 export type Ue5ResolutionPreset = 'auto' | '5120x1440' | '2560x1440' | '1920x1080';

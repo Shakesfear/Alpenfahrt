@@ -141,6 +141,22 @@ export function isWebBluetoothSupported(): boolean {
   );
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 function getNavigatorBluetooth(): WebNavigatorBluetooth {
   if (!isWebBluetoothSupported()) {
     throw new Error(
@@ -393,7 +409,7 @@ export class BleDeviceManager {
     this.trainerStatus.state = 'connecting';
     this.emit();
 
-    const server = await device.gatt.connect();
+    const server = await withTimeout(device.gatt.connect(), 8000, 'Tacx GATT connect');
     this.trainerStatus.state = 'negotiating';
     this.emit();
 
@@ -419,36 +435,114 @@ export class BleDeviceManager {
     let hasFtmsControl = false;
     let hasCpsData = false;
     let hasTacxFec = false;
+    let ftmsService: WebBleService | null = null;
 
-    const subscribeChar = async (char: WebBleCharacteristic, handler: (ev: Event) => void) => {
+    const subscribeChar = async (
+      char: WebBleCharacteristic,
+      handler: (ev: Event) => void,
+      label: string,
+    ) => {
       char.addEventListener('characteristicvaluechanged', handler);
-      await char.startNotifications();
-      this.subscribedChars.push({ char, handler });
+      try {
+        await withTimeout(char.startNotifications(), 3500, label);
+        this.subscribedChars.push({ char, handler });
+      } catch (err) {
+        char.removeEventListener('characteristicvaluechanged', handler);
+        throw err;
+      }
     };
 
-    // 1. Primary: Standard FTMS (0x1826) — isolate data & control-point so a rejected 0x2AD9 never drops 0x2AD2 data!
+    // 1. Subscribe to ALL telemetry channels first (with strict timeouts) so a hung control-point
+    // write on Windows Web BLE can never block live watts or strand the trainer in 'negotiating'.
     try {
-      const ftmsService = await server.getPrimaryService(BLE_UUIDS.FTMS_SERVICE);
+      ftmsService = await withTimeout(server.getPrimaryService(BLE_UUIDS.FTMS_SERVICE), 3500, 'FTMS service');
       try {
-        const dataChar = await ftmsService.getCharacteristic(BLE_UUIDS.FTMS_INDOOR_BIKE_DATA);
-        await subscribeChar(dataChar, this.onFtmsIndoorBikeData);
+        const dataChar = await withTimeout(
+          ftmsService.getCharacteristic(BLE_UUIDS.FTMS_INDOOR_BIKE_DATA),
+          3000,
+          'FTMS 0x2AD2 char',
+        );
+        await subscribeChar(dataChar, this.onFtmsIndoorBikeData, 'FTMS 0x2AD2 notify');
         hasFtmsData = true;
         channels.push('FTMS');
       } catch (err) {
         console.warn('[AlpenRide BLE] FTMS 0x2AD2 subscribe failed:', err);
       }
+    } catch {
+      ftmsService = null;
+    }
 
+    // 2. Always subscribe to Standard Cycling Power Service (0x1818 / 0x2A63) when available!
+    // Many Garmin Tacx trainers on Windows/macOS Web BLE emit live watts here even when FTMS 0x2AD2 stays silent/0W.
+    try {
+      const cpsService = await withTimeout(
+        server.getPrimaryService(BLE_UUIDS.CYCLING_POWER_SERVICE),
+        3500,
+        'CPS service',
+      );
+      const cpsChar = await withTimeout(
+        cpsService.getCharacteristic(BLE_UUIDS.CYCLING_POWER_MEASUREMENT),
+        3000,
+        'CPS 0x2A63 char',
+      );
+      await subscribeChar(cpsChar, this.onCyclingPowerData, 'CPS 0x2A63 notify');
+      hasCpsData = true;
+      channels.push('CPS');
+    } catch {
+      // CPS service absent or unavailable
+    }
+
+    // 3. Always subscribe to Tacx FE-C over BLE (6E40FEC1) for BOTH Road Feel/control fallback AND telemetry redundancy!
+    try {
+      const fecService = await withTimeout(
+        server.getPrimaryService(BLE_UUIDS.TACX_FEC_SERVICE),
+        3500,
+        'Tacx FE-C service',
+      );
       try {
-        const ctrlChar = await ftmsService.getCharacteristic(BLE_UUIDS.FTMS_CONTROL_POINT);
+        const readChar = await withTimeout(
+          fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_READ_CHAR),
+          3000,
+          'Tacx FE-C read char',
+        );
+        await subscribeChar(readChar, this.onTacxFecData, 'Tacx FE-C notify');
+        hasTacxFec = true;
+        channels.push('FE-C');
+      } catch (err) {
+        console.warn('[AlpenRide BLE] Tacx FE-C read char subscribe failed:', err);
+      }
+      try {
+        const writeChar = await withTimeout(
+          fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_WRITE_CHAR),
+          3000,
+          'Tacx FE-C write char',
+        );
+        this.tacxFecWriteChar = writeChar;
+        hasTacxFec = true;
+      } catch (err) {
+        console.warn('[AlpenRide BLE] Tacx FE-C write char unavailable:', err);
+      }
+    } catch {
+      hasTacxFec = false;
+    }
+
+    // 4. FTMS Control Point (0x2AD9) handshake last, with tight timeouts so stalls never block telemetry
+    if (ftmsService) {
+      try {
+        const ctrlChar = await withTimeout(
+          ftmsService.getCharacteristic(BLE_UUIDS.FTMS_CONTROL_POINT),
+          2500,
+          'FTMS 0x2AD9 char',
+        );
         try {
-          await subscribeChar(ctrlChar, this.onFtmsControlResponse);
+          await subscribeChar(ctrlChar, this.onFtmsControlResponse, 'FTMS 0x2AD9 indicate');
         } catch {
           // Some trainers allow writes without subscribing to indications
         }
-        await this.writeCharSafe(ctrlChar, encodeFtmsRequestControl());
+        await withTimeout(this.writeCharSafe(ctrlChar, encodeFtmsRequestControl()), 2500, 'FTMS RequestControl');
         await new Promise((r) => setTimeout(r, 120));
         try {
-          await this.writeCharSafe(ctrlChar, encodeFtmsStartOrResume());
+          await withTimeout(this.writeCharSafe(ctrlChar, encodeFtmsStartOrResume()), 2500, 'FTMS StartOrResume');
         } catch (err) {
           // Older Tacx firmware rejects 0x07 when already running or idle — keep control if 0x00 succeeded
           console.warn('[AlpenRide BLE] FTMS Start/Resume (0x07) returned warning:', err);
@@ -459,42 +553,10 @@ export class BleDeviceManager {
         console.warn('[AlpenRide BLE] FTMS Control Point (0x2AD9) handshake failed, will use FE-C fallback if present:', err);
         this.ftmsControlChar = null;
       }
-    } catch {
-      // FTMS service absent
     }
 
-    // 2. Always subscribe to Standard Cycling Power Service (0x1818 / 0x2A63) when available!
-    // Many Garmin Tacx trainers on Windows/macOS Web BLE emit live watts here even when FTMS 0x2AD2 stays silent/0W.
-    try {
-      const cpsService = await server.getPrimaryService(BLE_UUIDS.CYCLING_POWER_SERVICE);
-      const cpsChar = await cpsService.getCharacteristic(BLE_UUIDS.CYCLING_POWER_MEASUREMENT);
-      await subscribeChar(cpsChar, this.onCyclingPowerData);
-      hasCpsData = true;
-      channels.push('CPS');
-    } catch {
-      // CPS service absent or unavailable
-    }
-
-    // 3. Always subscribe to Tacx FE-C over BLE (6E40FEC1) for BOTH Road Feel/control fallback AND telemetry redundancy!
-    try {
-      const fecService = await server.getPrimaryService(BLE_UUIDS.TACX_FEC_SERVICE);
-      try {
-        const writeChar = await fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_WRITE_CHAR);
-        this.tacxFecWriteChar = writeChar;
-        hasTacxFec = true;
-      } catch (err) {
-        console.warn('[AlpenRide BLE] Tacx FE-C write char unavailable:', err);
-      }
-      try {
-        const readChar = await fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_READ_CHAR);
-        await subscribeChar(readChar, this.onTacxFecData);
-        hasTacxFec = true;
-        channels.push('FE-C');
-      } catch (err) {
-        console.warn('[AlpenRide BLE] Tacx FE-C read char subscribe failed:', err);
-      }
-    } catch {
-      hasTacxFec = false;
+    if (this.trainerManualDisconnect || this.trainerDevice !== device) {
+      return;
     }
 
     if (!hasFtmsData && !hasCpsData && !hasTacxFec) {

@@ -316,7 +316,14 @@ export const App: React.FC = () => {
   // 0. Subscribe to live Web Bluetooth trainer & HRM state
   useEffect(() => {
     const unsub = bleManager.subscribe(setBleStatus);
+    const onPageHide = () => {
+      // Release Windows/Chrome GATT locks cleanly on tab reload so Tacx reconnects with live packets
+      bleManager.disconnectTrainer();
+      bleManager.disconnectHrm();
+    };
+    window.addEventListener('pagehide', onPageHide);
     return () => {
+      window.removeEventListener('pagehide', onPageHide);
       unsub();
     };
   }, [bleManager]);
@@ -709,6 +716,7 @@ export const App: React.FC = () => {
         : -1;
       const ghost = sceneRef.current?.getGhostState() ?? { distanceM: null, speedMs: 0 };
       const ghostVisible = cur.showPrGhost && !wkActive && ghost.distanceM !== null;
+      const bleTr = bleManager.getStatus().trainer;
       client.sendRiderPose(
         {
           type: 'rider_pose',
@@ -726,6 +734,13 @@ export const App: React.FC = () => {
           showPrGhost: ghostVisible,
           prGhostDistM: ghostVisible && ghost.distanceM !== null ? ghost.distanceM : -1,
           prGhostSpeedMs: ghostVisible ? ghost.speedMs : 0,
+          bleState: bleTr.state,
+          blePkts: bleTr.packetCount,
+          blePowerW: bleTr.powerW,
+          bleCadence: bleTr.cadenceRpm,
+          bleSrc: bleTr.activeTelemetrySource,
+          isPaused: cur.paused,
+          isAutoPaused: sceneRef.current?.isAutoPaused() ?? true,
         },
         nowMs,
         force,
@@ -1487,9 +1502,22 @@ export const App: React.FC = () => {
         {telemetry && (
           <div className="surface-strip">
             {paused ? (
-              <span className="chip chip-paused">PAUSED · Press P to resume</span>
+              <span className="chip chip-paused">
+                PAUSED · Press P to resume
+                {trainerConnected && bleStatus.trainer.powerW > 0
+                  ? ` (Tacx ${bleStatus.trainer.powerW} W)`
+                  : ''}
+              </span>
             ) : autoPaused ? (
-              <span className="chip chip-paused">AUTO-PAUSED · Pedal (&gt; 0 W)</span>
+              <span className="chip chip-paused">
+                {trainerConnecting
+                  ? `AUTO-PAUSED · Tacx ${bleStatus.trainer.state}...`
+                  : trainerConnected
+                    ? bleStatus.trainer.packetCount === 0
+                      ? 'AUTO-PAUSED · Tacx 0 pkts (pedal to wake / reconnect)'
+                      : 'AUTO-PAUSED · Pedal Tacx (> 0 W)'
+                    : 'AUTO-PAUSED · Connect Tacx or press W'}
+              </span>
             ) : null}
             <span className={`chip chip-${telemetry.surface}`}>
               Surface: {telemetry.surface.toUpperCase()}
@@ -1581,27 +1609,26 @@ export const App: React.FC = () => {
                 <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectTrainer()}>
                   Disconnect
                 </button>
+              ) : bleStatus.trainer.state === 'connecting' ||
+                bleStatus.trainer.state === 'negotiating' ? (
+                <button
+                  className="btn-ble-disconnect"
+                  onClick={() => bleManager.disconnectTrainer()}
+                  title="Cancel stuck BLE handshake and try again"
+                >
+                  Cancel
+                </button>
               ) : (
                 <button
                   className="btn-ble-connect"
-                  disabled={
-                    !bleStatus.supported ||
-                    bleStatus.trainer.state === 'scanning' ||
-                    bleStatus.trainer.state === 'connecting' ||
-                    bleStatus.trainer.state === 'negotiating'
-                  }
+                  disabled={!bleStatus.supported || bleStatus.trainer.state === 'scanning'}
                   onClick={() => {
                     setPowerW(0);
                     sceneRef.current?.stopMotion();
                     void bleManager.connectTrainer();
                   }}
                 >
-                  {bleStatus.trainer.state === 'scanning'
-                    ? 'Pairing...'
-                    : bleStatus.trainer.state === 'connecting' ||
-                        bleStatus.trainer.state === 'negotiating'
-                      ? 'Connecting...'
-                      : 'Connect'}
+                  {bleStatus.trainer.state === 'scanning' ? 'Pairing...' : 'Connect'}
                 </button>
               )}
             </div>
@@ -2256,7 +2283,10 @@ export const App: React.FC = () => {
           riderWeightKg={riderProfile.weightKg}
           currentFtpW={riderProfile.ftpW}
           onApplyEstimatedFtp={(newFtp) => void persistRiderProfile({ ...riderProfile, ftpW: newFtp })}
-          onClose={() => setFinishedSummary(null)}
+          onClose={() => {
+            setFinishedSummary(null);
+            if (useRideStore.getState().powerW === 0) setPaused(false);
+          }}
           onStartNew={() => {
             setFinishedSummary(null);
             sceneRef.current?.jumpToDistance(0);
