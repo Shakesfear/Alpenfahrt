@@ -4,12 +4,14 @@ import type { Ue5StreamStats } from '../stream/Ue5BridgeClient.js';
 interface Ue5StreamViewportProps {
   stream: MediaStream | null;
   stats: Ue5StreamStats;
+  onReconnect: () => void;
   onSwitchToWebGpu: () => void;
 }
 
 export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
   stream,
   stats,
+  onReconnect,
   onSwitchToWebGpu,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -67,9 +69,14 @@ export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
           <div className="ue5-launch-hint">
             On your RTX 5090 workstation, run: <code>.\start-ue5-workstation.ps1</code>
           </div>
-          <button type="button" className="btn-secondary" onClick={onSwitchToWebGpu}>
-            Switch Back to Local WebGPU
-          </button>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button type="button" className="btn-primary" onClick={onReconnect}>
+              Reconnect Stream
+            </button>
+            <button type="button" className="btn-secondary" onClick={onSwitchToWebGpu}>
+              Switch Back to Local WebGPU
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import { sampleRouteAtDistance } from '@swiss-cycling/geo';
 import {
   DEFAULT_RIDER_CONFIG,
+  DEFAULT_WEATHER_STATE,
   GRAVITY_MS2,
   SURFACE_CRR,
   SURFACE_GRIP_MU,
@@ -12,7 +13,19 @@ import {
   type TelemetryFrame,
   type WeatherState,
 } from '@swiss-cycling/shared';
-import { computeAirDensity, projectWindVector, type ProjectedWind } from './atmosphere.js';
+import { computeAirDensity, type ProjectedWind } from './atmosphere.js';
+
+/** Fixed ISA sea-level reference so weather presets/rain/temperature remain purely visual. */
+const STANDARD_ISA_WEATHER: WeatherState = {
+  ...DEFAULT_WEATHER_STATE,
+  temperatureC: 15,
+  referenceElevationM: 0,
+  seaLevelPressureHpa: 1013.25,
+  humidityPct: 0,
+  windSpeedMs: 0,
+  precipitationMmH: 0,
+  wetness: 0,
+};
 
 export const FIXED_PHYSICS_DT = 1 / 60;
 const MAX_FRAME_DT = 0.1; // Prevent spiral-of-death when tab is backgrounded
@@ -47,20 +60,6 @@ export interface TrainerSimulationTarget {
   cw: number;
   /** Active road surface (drives Tacx NEO Road Feel) */
   surface: SurfaceType;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function getEffectiveCrr(surface: SurfaceType, wetness: number): number {
-  const table = SURFACE_CRR[surface];
-  return lerp(table.dry, table.wet, Math.max(0, Math.min(1, wetness)));
-}
-
-function getEffectiveGripMu(surface: SurfaceType, wetness: number): number {
-  const table = SURFACE_GRIP_MU[surface];
-  return lerp(table.dry, table.wet, Math.max(0, Math.min(1, wetness)));
 }
 
 function getCdaForPosture(config: RiderConfig, posture: PostureType): number {
@@ -193,7 +192,7 @@ export class CyclingPhysicsEngine {
   public stepFixedTick(
     input: PhysicsStepInput,
     route: RoutePackage,
-    weather: WeatherState,
+    _weather: WeatherState,
   ): void {
     const st = sampleRouteAtDistance(route, this.distanceM, this.stationScratch);
 
@@ -205,19 +204,14 @@ export class CyclingPhysicsEngine {
     this.lastCadenceRpm = cadenceRpm;
     this.lastHeartRateBpm = input.heartRateBpm ?? null;
 
-    // 1. Local environmental state (occlude rain & wind inside tunnels/galleries)
-    const localWetness =
-      st.structure === 'tunnel' || st.structure === 'gallery' ? 0 : weather.wetness;
-    const crr = getEffectiveCrr(st.surface, localWetness);
-    const mu = getEffectiveGripMu(st.surface, localWetness);
-    const rho = computeAirDensity(st.elevationM, weather);
-    const wind = projectWindVector(
-      weather.windSpeedMs,
-      weather.windFromDeg,
-      st.headingRad,
-      st.structure,
-      this.windScratch,
-    );
+    // 1. Neutral physical conditions: weather (rain/snow/wind/temp) and road surface are purely
+    // visual so speed is calibrated strictly against rider mass/CdA, power, grade, and elevation.
+    const crr = SURFACE_CRR.asphalt.dry;
+    const mu = SURFACE_GRIP_MU.asphalt.dry;
+    const rho = computeAirDensity(st.elevationM, STANDARD_ISA_WEATHER);
+    this.windScratch.headwindMs = 0;
+    this.windScratch.crosswindMs = 0;
+    const wind = this.windScratch;
 
     this.airDensityKgM3 = rho;
     this.lastCrr = crr;

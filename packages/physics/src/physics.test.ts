@@ -165,18 +165,52 @@ describe('60 Hz Realistic Cycling Physics Benchmarks', () => {
     expect(alpineEngine.getSpeedMs()).toBeGreaterThan(seaEngine.getSpeedMs() * 1.05);
   });
 
-  it('slows down on cobblestones (Gotthard Tremola) compared to smooth asphalt at equal power', () => {
-    const asphaltRoute = createSyntheticRoute({ grade: 0.05, surface: 'asphalt' });
-    const cobbleRoute = createSyntheticRoute({ grade: 0.05, surface: 'cobblestone' });
-    const eAsphalt = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
-    const eCobble = new CyclingPhysicsEngine(DEFAULT_RIDER_CONFIG);
+  it('keeps speed identical across road surfaces and weather conditions (purely visual)', () => {
+    const asphaltRoute = createSyntheticRoute({ grade: 0, baseElevationM: 380, surface: 'asphalt', lengthM: 10_000 });
+    const cobbleRoute = createSyntheticRoute({ grade: 0, baseElevationM: 380, surface: 'cobblestone', lengthM: 10_000 });
+    const gravelRoute = createSyntheticRoute({ grade: 0, baseElevationM: 380, surface: 'gravel', lengthM: 10_000 });
+    const harshSnowWeather: WeatherState = {
+      ...DEFAULT_WEATHER_STATE,
+      preset: 'high_pass_snow',
+      temperatureC: 1.5,
+      referenceElevationM: 1800,
+      seaLevelPressureHpa: 1009,
+      humidityPct: 88,
+      windSpeedMs: 12,
+      windFromDeg: 0, // direct headwind along headingRad = 0
+      precipitationMmH: 8,
+      wetness: 1.0,
+    };
 
-    for (let i = 0; i < 90 * 60; i++) {
-      eAsphalt.stepFixedTick({ powerW: 220, cadenceRpm: 80 }, asphaltRoute, calmSeaWeather);
-      eCobble.stepFixedTick({ powerW: 220, cadenceRpm: 80 }, cobbleRoute, calmSeaWeather);
+    const rider95 = {
+      ...DEFAULT_RIDER_CONFIG,
+      riderMassKg: 95,
+      bikeMassKg: 7.4,
+      cdaHoods: 0.348,
+      cdaDrops: 0.299,
+    };
+    const eCalm = new CyclingPhysicsEngine(rider95);
+    const eSnow = new CyclingPhysicsEngine(rider95);
+    const eCobble = new CyclingPhysicsEngine(rider95);
+    const eGravel = new CyclingPhysicsEngine(rider95);
+
+    for (let i = 0; i < 120 * 60; i++) {
+      eCalm.stepFixedTick({ powerW: 150, cadenceRpm: 80 }, asphaltRoute, calmSeaWeather);
+      eSnow.stepFixedTick({ powerW: 150, cadenceRpm: 80 }, asphaltRoute, harshSnowWeather);
+      eCobble.stepFixedTick({ powerW: 150, cadenceRpm: 80 }, cobbleRoute, harshSnowWeather);
+      eGravel.stepFixedTick({ powerW: 150, cadenceRpm: 80 }, gravelRoute, harshSnowWeather);
     }
 
-    expect(eCobble.getSpeedMs()).toBeLessThan(eAsphalt.getSpeedMs() * 0.94);
+    expect(eSnow.getSpeedMs()).toBeCloseTo(eCalm.getSpeedMs(), 8);
+    expect(eCobble.getSpeedMs()).toBeCloseTo(eCalm.getSpeedMs(), 8);
+    expect(eGravel.getSpeedMs()).toBeCloseTo(eCalm.getSpeedMs(), 8);
+    expect(eSnow.getTrainerSimulationTarget().headwindMs).toBe(0);
+    expect(eCobble.getTrainerSimulationTarget().crr).toBe(0.004);
+
+    // 95 kg / 177 cm rider at 150 W on flat 380 m should cruise ~29-30 km/h regardless of snow/wind
+    const speedKmh = eSnow.getSpeedMs() * 3.6;
+    expect(speedKmh).toBeGreaterThan(28.0);
+    expect(speedKmh).toBeLessThan(31.5);
   });
 
   it('accelerates smoothly while coasting (0 W) down a -7% alpine descent', () => {
@@ -193,30 +227,38 @@ describe('60 Hz Realistic Cycling Physics Benchmarks', () => {
     expect(engine.getTelemetry(0).posture).toBe('aero_tuck');
   });
 
-  it('applies realistic lean angle and wet-hairpin corner braking assist on tight curves', () => {
-    // Tight 20m radius alpine hairpin (kappa = 1/20 = 0.05 rad/m) on a wet descent
+  it('applies realistic lean angle and dry-asphalt hairpin corner braking assist regardless of wetness', () => {
+    // Tight 20m radius alpine hairpin (kappa = 1/20 = 0.05 rad/m)
     const hairpinRoute = createSyntheticRoute({
       grade: -0.06,
       curvature: 0.05,
       baseElevationM: 1800,
       lengthM: 3000,
     });
-    const wetWeather: WeatherState = { ...calmSeaWeather, wetness: 1.0 };
-    const engine = new CyclingPhysicsEngine({
+    const wetWeather: WeatherState = { ...calmSeaWeather, wetness: 1.0, windSpeedMs: 10 };
+    const dryEngine = new CyclingPhysicsEngine({
       ...DEFAULT_RIDER_CONFIG,
       cornerBrakingAssist: true,
     });
-    engine.reset(0, 18); // Enter at 64.8 km/h
+    const wetEngine = new CyclingPhysicsEngine({
+      ...DEFAULT_RIDER_CONFIG,
+      cornerBrakingAssist: true,
+    });
+    dryEngine.reset(0, 18); // Enter at 64.8 km/h
+    wetEngine.reset(0, 18);
 
     for (let i = 0; i < 6 * 60; i++) {
-      engine.stepFixedTick({ powerW: 0, cadenceRpm: 0 }, hairpinRoute, wetWeather);
+      dryEngine.stepFixedTick({ powerW: 0, cadenceRpm: 0 }, hairpinRoute, calmSeaWeather);
+      wetEngine.stepFixedTick({ powerW: 0, cadenceRpm: 0 }, hairpinRoute, wetWeather);
     }
 
-    const tel = engine.getTelemetry(0);
-    // Wet asphalt mu=0.55, margin=0.72 -> safe corner speed ~ sqrt(0.55*0.72*9.81 / 0.05) ~ 8.8 m/s (~31.7 km/h)
-    expect(tel.speedMs).toBeLessThan(11.0);
-    expect(tel.leanAngleRad).toBeGreaterThan(0.15);
-    expect(tel.leanAngleRad).toBeLessThan(0.7);
+    const dryTel = dryEngine.getTelemetry(0);
+    const wetTel = wetEngine.getTelemetry(0);
+    // Dry asphalt mu=0.85, margin=0.72 -> safe corner speed ~ sqrt(0.85*0.72*9.81 / 0.05) ~ 10.96 m/s
+    expect(dryTel.speedMs).toBeLessThan(12.5);
+    expect(dryTel.leanAngleRad).toBeGreaterThan(0.15);
+    expect(dryTel.leanAngleRad).toBeLessThan(0.7);
+    expect(wetTel.speedMs).toBeCloseTo(dryTel.speedMs, 8);
   });
 
   it('is strictly deterministic across 30 Hz, 60 Hz, and 120 Hz render frame intervals', () => {

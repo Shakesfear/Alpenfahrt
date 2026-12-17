@@ -284,4 +284,62 @@ describe('BleDeviceManager ERG Mode & Status', () => {
       }
     }
   });
+
+  it('pauses trainer simulation GATT writes while HRM is scanning/handshaking and resumes afterward', async () => {
+    const mgr = new BleDeviceManager();
+    const writes: Uint8Array[] = [];
+    const internal = mgr as unknown as {
+      trainerStatus: { state: string };
+      ftmsControlChar: { writeValueWithoutResponse: (d: Uint8Array) => Promise<void>; properties: { writeWithoutResponse: boolean } };
+      lastSimSentMs: number;
+    };
+    internal.trainerStatus.state = 'connected';
+    internal.ftmsControlChar = {
+      properties: { writeWithoutResponse: true },
+      writeValueWithoutResponse: async (d: Uint8Array) => {
+        writes.push(d);
+      },
+    };
+    internal.lastSimSentMs = -10_000;
+
+    let rejectHrm!: (err: Error) => void;
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'bluetooth');
+    Object.defineProperty(globalThis.navigator, 'bluetooth', {
+      configurable: true,
+      value: {
+        requestDevice: () =>
+          new Promise((_, reject) => {
+            rejectHrm = reject;
+          }),
+      },
+    });
+    try {
+      const hrmPromise = mgr.connectHrm();
+      expect(mgr.isHrmConnecting()).toBe(true);
+
+      // Simulation update queued while HRM picker is open — must NOT write to trainer yet
+      mgr.sendSimulationTarget({
+        effectiveGrade: 0.05,
+        headwindMs: 0,
+        crr: 0.004,
+        cw: 0.21,
+        surface: 'asphalt',
+      });
+      await Promise.resolve();
+      expect(writes).toHaveLength(0);
+
+      // Once HRM pairing closes, pending trainer simulation write flushes immediately
+      rejectHrm(new Error('User cancelled the requestDevice() chooser.'));
+      await hrmPromise;
+      await Promise.resolve();
+      expect(mgr.isHrmConnecting()).toBe(false);
+      expect(writes).toHaveLength(1);
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis.navigator, 'bluetooth', origDesc);
+      } else {
+        delete (globalThis.navigator as unknown as { bluetooth?: unknown }).bluetooth;
+      }
+    }
+  });
 });

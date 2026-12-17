@@ -103,8 +103,11 @@ export class Ue5BridgeClient {
   private psWs: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private remoteTracks: MediaStreamTrack[] = [];
-  private reconnectTimer: number | null = null;
-  private statsTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
+  private psHandshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private webrtcDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private psCreatedAtMs = 0;
   private lastBytesReceived = 0;
   private lastStatsTimeMs = 0;
   private active = false;
@@ -133,10 +136,17 @@ export class Ue5BridgeClient {
   private readonly onMediaStream: (stream: MediaStream | null) => void;
   private readonly handleVisibilityChange = (): void => {
     if (!this.active || typeof document === 'undefined' || document.hidden) return;
-    this.sendSimRaw(JSON.stringify({ type: 'claim_control' }));
-    if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
-    if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
-    if (this.lastViewportMsg) this.sendSimRaw(this.lastViewportMsg);
+    if (!this.simWs) {
+      this.connectSimSocket();
+    } else {
+      this.sendSimRaw(JSON.stringify({ type: 'claim_control' }));
+      if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
+      if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
+      if (this.lastViewportMsg) this.sendSimRaw(this.lastViewportMsg);
+    }
+    if (this.stats.webrtcState !== 'connected' && (!this.psWs || this.stats.ue5StreamerConnected)) {
+      this.recyclePixelStreaming(true);
+    }
   };
 
   constructor(
@@ -163,11 +173,12 @@ export class Ue5BridgeClient {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
     if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
+      clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.clearStreamTimers();
     if (this.statsTimer !== null) {
-      window.clearInterval(this.statsTimer);
+      clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
     if (this.simWs) {
@@ -195,6 +206,13 @@ export class Ue5BridgeClient {
       bitrateMbps: 0,
     };
     this.emitStats();
+  }
+
+  /** Force-recycle the Pixel Streaming WebSocket & WebRTC peer connection without dropping /ws/sim. */
+  public reconnectStream(): void {
+    if (!this.active) return;
+    if (!this.simWs) this.connectSimSocket();
+    this.recyclePixelStreaming(true);
   }
 
   public sendRouteLoaded(route: RoutePackage): void {
@@ -270,21 +288,43 @@ export class Ue5BridgeClient {
     this.simWs = ws;
 
     ws.onopen = () => {
+      if (this.simWs !== ws || !this.active) return;
       this.stats.bridgeConnected = true;
       this.emitStats();
       if (this.lastRouteMsg) this.sendSimRaw(this.lastRouteMsg);
       if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
       if (this.lastProfileMsg) this.sendSimRaw(this.lastProfileMsg);
       if (this.lastViewportMsg) this.sendSimRaw(this.lastViewportMsg);
+      // If /ws/sim just reconnected after a network hiccup, /ws/ps (which stays silent after ICE)
+      // may still be a half-open zombie socket — recycle it unless WebRTC is currently connected.
+      if (this.stats.webrtcState !== 'connected' && this.psWs && Date.now() - this.psCreatedAtMs > 1500) {
+        this.recyclePixelStreaming(true);
+      }
     };
 
     ws.onmessage = (ev) => {
+      if (this.simWs !== ws || !this.active) return;
       try {
         const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
         if (msg.type === 'bridge_status') {
+          const prevStreamer = this.stats.ue5StreamerConnected;
+          const nextStreamer = Boolean(msg.ue5StreamerConnected);
+          const streamPlayers = typeof msg.streamPlayers === 'number' ? msg.streamPlayers : null;
           this.stats.ue5SimConnected = Boolean(msg.ue5SimConnected);
-          this.stats.ue5StreamerConnected = Boolean(msg.ue5StreamerConnected);
+          this.stats.ue5StreamerConnected = nextStreamer;
           this.emitStats();
+
+          const psAgeMs = this.psWs !== null ? Date.now() - this.psCreatedAtMs : Number.POSITIVE_INFINITY;
+          const streamerJustCameOnline = !prevStreamer && nextStreamer && psAgeMs > 1500;
+          const serverLostOurPlayer =
+            nextStreamer &&
+            streamPlayers === 0 &&
+            (this.stats.webrtcState === 'connected' ||
+              this.stats.webrtcState === 'disconnected' ||
+              (this.psWs !== null && psAgeMs > 4000));
+          if ((streamerJustCameOnline && this.stats.webrtcState !== 'connected') || serverLostOurPlayer) {
+            this.recyclePixelStreaming(streamerJustCameOnline);
+          }
         } else if (msg.type === 'ue5_status') {
           if (typeof msg.gpuName === 'string') this.stats.ue5GpuName = msg.gpuName;
           this.emitStats();
@@ -315,8 +355,11 @@ export class Ue5BridgeClient {
 
     const ws = new WebSocket(makeWsUrl('/ws/ps?role=player'));
     this.psWs = ws;
+    this.psCreatedAtMs = Date.now();
+    this.armHandshakeWatchdog(ws);
 
     ws.onmessage = async (ev) => {
+      if (this.psWs !== ws || !this.active) return;
       try {
         const msg = JSON.parse(String(ev.data)) as {
           type?: string;
@@ -331,10 +374,11 @@ export class Ue5BridgeClient {
           const pc = this.ensurePeerConnection();
           this.stats.webrtcState = 'connecting';
           this.emitStats();
+          this.armHandshakeWatchdog(ws);
           await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
-          if (ws.readyState === WebSocket.OPEN) {
+          if (this.psWs === ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }));
           }
         } else if (msg.type === 'iceCandidate' && msg.candidate && this.pc) {
@@ -345,8 +389,19 @@ export class Ue5BridgeClient {
       }
     };
 
+    ws.onerror = () => {
+      if (this.psWs !== ws) return;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+
     ws.onclose = () => {
-      if (this.psWs === ws) this.psWs = null;
+      if (this.psWs !== ws) return;
+      this.psWs = null;
+      this.clearStreamTimers();
       this.closePeerConnection();
       if (this.active) {
         this.stats.webrtcState = 'disconnected';
@@ -380,12 +435,26 @@ export class Ue5BridgeClient {
     };
 
     pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
       if (pc.connectionState === 'connected') {
+        this.clearStreamTimers();
         this.stats.webrtcState = 'connected';
         this.startStatsPolling();
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        this.recyclePixelStreaming(false);
+        return;
+      } else if (pc.connectionState === 'disconnected') {
         this.stats.webrtcState = 'disconnected';
         this.onMediaStream(null);
+        // Allow brief ICE self-recovery before tearing down and requesting a fresh UE5 offer
+        if (this.webrtcDisconnectTimer === null) {
+          this.webrtcDisconnectTimer = setTimeout(() => {
+            this.webrtcDisconnectTimer = null;
+            if (this.active && this.pc === pc && pc.connectionState !== 'connected') {
+              this.recyclePixelStreaming(false);
+            }
+          }, 4000);
+        }
       }
       this.emitStats();
     };
@@ -397,7 +466,7 @@ export class Ue5BridgeClient {
     if (this.statsTimer !== null) return;
     this.lastBytesReceived = 0;
     this.lastStatsTimeMs = performance.now();
-    this.statsTimer = window.setInterval(async () => {
+    this.statsTimer = setInterval(async () => {
       if (!this.pc) return;
       try {
         const report = await this.pc.getStats();
@@ -438,7 +507,7 @@ export class Ue5BridgeClient {
 
   private closePeerConnection(): void {
     if (this.statsTimer !== null) {
-      window.clearInterval(this.statsTimer);
+      clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
     if (this.pc) {
@@ -453,9 +522,60 @@ export class Ue5BridgeClient {
     this.onMediaStream(null);
   }
 
+  private clearStreamTimers(): void {
+    if (this.psHandshakeTimer !== null) {
+      clearTimeout(this.psHandshakeTimer);
+      this.psHandshakeTimer = null;
+    }
+    if (this.webrtcDisconnectTimer !== null) {
+      clearTimeout(this.webrtcDisconnectTimer);
+      this.webrtcDisconnectTimer = null;
+    }
+  }
+
+  private armHandshakeWatchdog(ws: WebSocket): void {
+    if (this.psHandshakeTimer !== null) clearTimeout(this.psHandshakeTimer);
+    this.psHandshakeTimer = setTimeout(() => {
+      this.psHandshakeTimer = null;
+      if (
+        this.active &&
+        this.psWs === ws &&
+        this.stats.ue5StreamerConnected &&
+        this.stats.webrtcState !== 'connected'
+      ) {
+        this.recyclePixelStreaming(false);
+      }
+    }, 10_000);
+  }
+
+  private recyclePixelStreaming(immediate: boolean): void {
+    this.clearStreamTimers();
+    const oldWs = this.psWs;
+    this.psWs = null;
+    if (oldWs) {
+      oldWs.onmessage = null;
+      oldWs.onerror = null;
+      oldWs.onclose = null;
+      try {
+        oldWs.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.closePeerConnection();
+    if (!this.active) return;
+    this.stats.webrtcState = 'disconnected';
+    this.emitStats();
+    if (immediate) {
+      this.connectPixelStreamingSocket();
+    } else {
+      this.scheduleReconnect();
+    }
+  }
+
   private scheduleReconnect(): void {
     if (!this.active || this.reconnectTimer !== null) return;
-    this.reconnectTimer = window.setTimeout(() => {
+    this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.active) return;
       if (!this.simWs) this.connectSimSocket();

@@ -1274,6 +1274,7 @@ export const App: React.FC = () => {
         <Ue5StreamViewport
           stream={ue5MediaStream}
           stats={ue5Stats}
+          onReconnect={() => ue5ClientRef.current?.reconnectStream()}
           onSwitchToWebGpu={() => setRenderEngine('webgpu')}
         />
       )}
@@ -1607,7 +1608,14 @@ export const App: React.FC = () => {
                 </div>
               </div>
               {trainerConnected ? (
-                <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectTrainer()}>
+                <button
+                  className="btn-ble-disconnect"
+                  onClick={() => {
+                    setPowerW(0);
+                    sceneRef.current?.stopMotion();
+                    bleManager.disconnectTrainer();
+                  }}
+                >
                   Disconnect
                 </button>
               ) : bleStatus.trainer.state === 'connecting' ||
@@ -1643,7 +1651,9 @@ export const App: React.FC = () => {
                   className={`ble-dot ${
                     hrmConnected
                       ? 'ok'
-                      : bleStatus.hrm.state === 'reconnecting'
+                      : bleStatus.hrm.state === 'connecting' ||
+                          bleStatus.hrm.state === 'negotiating' ||
+                          bleStatus.hrm.state === 'reconnecting'
                         ? 'warn'
                         : bleStatus.hrm.state === 'error'
                           ? 'err'
@@ -1665,13 +1675,27 @@ export const App: React.FC = () => {
                           }`
                       : bleStatus.hrm.state === 'idle'
                         ? 'Garmin HRM-Pro+ / BLE 0x180D'
-                        : bleStatus.hrm.state}
+                        : bleStatus.hrm.state === 'connecting' ||
+                            bleStatus.hrm.state === 'negotiating' ||
+                            bleStatus.hrm.state === 'reconnecting'
+                          ? `${bleStatus.hrm.state} — waiting for HRM`
+                          : bleStatus.hrm.state}
                   </div>
                 </div>
               </div>
               {hrmConnected ? (
                 <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectHrm()}>
                   Disconnect
+                </button>
+              ) : bleStatus.hrm.state === 'connecting' ||
+                bleStatus.hrm.state === 'negotiating' ||
+                bleStatus.hrm.state === 'reconnecting' ? (
+                <button
+                  className="btn-ble-disconnect"
+                  onClick={() => bleManager.disconnectHrm()}
+                  title="Cancel stuck HRM BLE handshake and try again"
+                >
+                  Cancel
                 </button>
               ) : (
                 <button
@@ -2113,7 +2137,7 @@ export const App: React.FC = () => {
               ))}
             </div>
 
-            <div className="section-title">Weather & Time of Day</div>
+            <div className="section-title">Weather & Time of Day (Visual Only)</div>
             <div className="preset-grid">
               {PRESET_LABELS.map((p) => (
                 <button
