@@ -526,6 +526,18 @@ export class SceneManager {
 
   public start(): void {
     if (this.rafId !== null) return;
+    // Start 60 Hz physics / BLE / UE5 pose loop immediately so BLE telemetry & UE5 streaming work
+    // even on laptops where local WebGPU initialization is slow or unavailable!
+    this.lastTimeMs = performance.now();
+    const tick = (nowMs: number) => {
+      this.rafId = requestAnimationFrame(tick);
+      const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - this.lastTimeMs) / 1000));
+      this.lastTimeMs = nowMs;
+      this.fpsSmoothed += (1 / dtSec - this.fpsSmoothed) * 0.08;
+      this.frame(dtSec, nowMs);
+    };
+    this.rafId = requestAnimationFrame(tick);
+
     void this.renderer
       .init()
       .then(() => {
@@ -554,24 +566,15 @@ export class SceneManager {
         backend?.device?.addEventListener?.('uncapturederror', (ev) => {
           console.error('[AlpenRide WebGPU uncapturederror]', ev?.error?.message ?? ev);
         });
-        this.lastTimeMs = performance.now();
-        const tick = (nowMs: number) => {
-          this.rafId = requestAnimationFrame(tick);
-          const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - this.lastTimeMs) / 1000));
-          this.lastTimeMs = nowMs;
-          this.fpsSmoothed += (1 / dtSec - this.fpsSmoothed) * 0.08;
-          this.frame(dtSec, nowMs);
-        };
-        this.rafId = requestAnimationFrame(tick);
       })
       .catch((err) => {
-        console.error('[AlpenRide] WebGPURenderer init failed:', err);
+        console.error('[AlpenRide] WebGPURenderer init failed (physics/BLE/UE5 stream continues):', err);
       });
   }
 
   private frame(dtSec: number, nowMs: number): void {
-    if (!this.rendererReady) return;
-    this.renderer.info.reset();
+    if (!this.rendererReady && !this.renderSuspended) return;
+    if (this.rendererReady) this.renderer.info.reset();
     let emitSnapshot = false;
     let lastTel: TelemetryFrame | null = null;
     if (this.route && this.origin) {

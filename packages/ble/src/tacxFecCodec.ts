@@ -124,40 +124,89 @@ export function encodeTacxRoadFeel(
 }
 
 /**
- * Parse incoming ANT+ FE-C over BLE frame (6E40FEC2) into normalized power/cadence/speed.
+ * Parse one or more incoming ANT+ FE-C over BLE frames (6E40FEC2) into normalized updates.
+ * Scans for 0xA4 sync bytes and uses the dynamic payload length byte (index + 1) so shifted,
+ * padded, or multi-frame BLE notifications from Tacx NEO / FLUX trainers are decoded reliably.
+ */
+export function parseFecFrames(data: DataView): FecTelemetryUpdate[] {
+  const updates: FecTelemetryUpdate[] = [];
+  let i = 0;
+
+  while (i + 5 <= data.byteLength) {
+    if (data.getUint8(i) !== ANT_SYNC) {
+      i++;
+      continue;
+    }
+    const msgLen = data.getUint8(i + 1); // typically 0x09 (1B channel + 8B page)
+    const frameLen = 4 + msgLen;         // sync + len + msgId + payload(msgLen) + xor
+    if (msgLen < 9 || msgLen > 24 || i + frameLen > data.byteLength) {
+      i++;
+      continue;
+    }
+
+    // Verify XOR checksum over all bytes preceding checksum
+    let xor = 0;
+    for (let k = 0; k < frameLen - 1; k++) {
+      xor ^= data.getUint8(i + k);
+    }
+    if (xor !== data.getUint8(i + frameLen - 1)) {
+      i++;
+      continue;
+    }
+
+    const pageStart = i + 4; // skip sync, len, msgId (0x4E/0x4F), channel
+    const pageNum = data.getUint8(pageStart);
+
+    // Page 25 (0x19): Specific Trainer Data (cadence + 12-bit instantaneous power)
+    if (pageNum === 0x19) {
+      const cadenceRaw = data.getUint8(pageStart + 2); // 0xFF = invalid
+      const powerLow = data.getUint8(pageStart + 5);
+      const powerHighNib = data.getUint8(pageStart + 6) & 0x0f;
+      const rawPower = powerLow | (powerHighNib << 8); // 12-bit instantaneous power (0xFFF = invalid)
+
+      const out: FecTelemetryUpdate = {};
+      if (cadenceRaw !== 0xff) out.cadenceRpm = cadenceRaw;
+      if (rawPower !== 0xfff) out.powerW = rawPower;
+      if (out.powerW !== undefined || out.cadenceRpm !== undefined) {
+        updates.push(out);
+      }
+    }
+    // Page 21 (0x15): Stationary Bike Data (cadence + instantaneous power)
+    else if (pageNum === 0x15) {
+      const cadenceRaw = data.getUint8(pageStart + 4);
+      const rawPower = data.getUint16(pageStart + 5, true);
+      const out: FecTelemetryUpdate = {};
+      if (cadenceRaw !== 0xff) out.cadenceRpm = cadenceRaw;
+      if (rawPower !== 0xffff && rawPower <= 4000) out.powerW = rawPower;
+      if (out.powerW !== undefined || out.cadenceRpm !== undefined) {
+        updates.push(out);
+      }
+    }
+    // Page 16 (0x10): General FE Data (speed)
+    else if (pageNum === 0x10) {
+      const speedRaw = data.getUint16(pageStart + 4, true); // 0.001 m/s (0xFFFF = invalid)
+      if (speedRaw !== 0xffff) {
+        updates.push({ speedKmh: speedRaw * 0.001 * 3.6 });
+      }
+    }
+
+    i += frameLen;
+  }
+
+  return updates;
+}
+
+/**
+ * Parse incoming ANT+ FE-C over BLE frame (6E40FEC2) into a merged normalized update.
  */
 export function parseFecFrame(data: DataView): FecTelemetryUpdate | null {
-  if (data.byteLength < 13 || data.getUint8(0) !== ANT_SYNC) return null;
-
-  // Verify XOR checksum
-  let xor = 0;
-  for (let i = 0; i < 12; i++) {
-    xor ^= data.getUint8(i);
+  const frames = parseFecFrames(data);
+  if (frames.length === 0) return null;
+  const merged: FecTelemetryUpdate = {};
+  for (const f of frames) {
+    if (f.powerW !== undefined) merged.powerW = f.powerW;
+    if (f.cadenceRpm !== undefined) merged.cadenceRpm = f.cadenceRpm;
+    if (f.speedKmh !== undefined) merged.speedKmh = f.speedKmh;
   }
-  if (xor !== data.getUint8(12)) return null;
-
-  const pageNum = data.getUint8(4);
-
-  // Page 25 (0x19): Specific Trainer Data
-  if (pageNum === 0x19) {
-    const cadenceRaw = data.getUint8(6); // 0xFF = invalid
-    const powerLow = data.getUint8(9);
-    const powerHighNib = data.getUint8(10) & 0x0f;
-    const rawPower = powerLow | (powerHighNib << 8); // 12-bit instantaneous power (0xFFF = invalid)
-
-    const out: FecTelemetryUpdate = {};
-    if (cadenceRaw !== 0xff) out.cadenceRpm = cadenceRaw;
-    if (rawPower !== 0xfff) out.powerW = rawPower;
-    return out;
-  }
-
-  // Page 16 (0x10): General FE Data
-  if (pageNum === 0x10) {
-    const speedRaw = data.getUint16(8, true); // 0.001 m/s (0xFFFF = invalid)
-    if (speedRaw !== 0xffff) {
-      return { speedKmh: speedRaw * 0.001 * 3.6 };
-    }
-  }
-
-  return null;
+  return merged;
 }

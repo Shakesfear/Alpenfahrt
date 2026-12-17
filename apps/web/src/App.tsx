@@ -1045,8 +1045,17 @@ export const App: React.FC = () => {
   const trainerConnected = bleStatus.trainer.state === 'connected';
   const hrmConnected = bleStatus.hrm.state === 'connected';
 
-  const displayedPowerW = Math.round(telemetry?.powerW ?? (trainerConnected ? bleStatus.trainer.powerW : powerW));
-  const displayedCadence = Math.round(telemetry?.cadenceRpm ?? bleStatus.trainer.cadenceRpm);
+  // Prefer live BLE watts/cadence whenever paused (physics freezes telemetry.powerW when paused)
+  const displayedPowerW = Math.round(
+    trainerConnected && paused
+      ? bleStatus.trainer.powerW
+      : (telemetry?.powerW ?? (trainerConnected ? bleStatus.trainer.powerW : powerW)),
+  );
+  const displayedCadence = Math.round(
+    trainerConnected && paused
+      ? bleStatus.trainer.cadenceRpm
+      : (telemetry?.cadenceRpm ?? bleStatus.trainer.cadenceRpm),
+  );
   const displayedHr = telemetry?.heartRateBpm ?? bleStatus.hrm.bpm;
 
   const activeGear = VIRTUAL_GEAR_RATIOS[virtualGearIdx] ?? VIRTUAL_GEAR_RATIOS[7]!;
@@ -1280,9 +1289,18 @@ export const App: React.FC = () => {
                   <div className="ble-name">
                     {bleStatus.trainer.deviceName ?? 'Tacx NEO Bike / Trainer'}
                   </div>
-                  <div className="ble-sub">
+                  <div
+                    className="ble-sub"
+                    title={
+                      trainerConnected
+                        ? `Channels: ${bleStatus.trainer.channels.join(', ')} | Packets: ${bleStatus.trainer.packetCount} | Ctrl: ${bleStatus.trainer.controlPointOk ? 'OK' : 'Read-only'} | Last: ${bleStatus.trainer.lastRawHex ?? 'none'}`
+                        : undefined
+                    }
+                  >
                     {trainerConnected
-                      ? `${bleStatus.trainer.protocol.toUpperCase()} · ${bleStatus.trainer.powerW} W · ${Math.round(bleStatus.trainer.cadenceRpm)} rpm`
+                      ? bleStatus.trainer.packetCount === 0
+                        ? `${bleStatus.trainer.channels.join('+') || bleStatus.trainer.protocol.toUpperCase()} · 0 pkts (pedal to wake)`
+                        : `${bleStatus.trainer.powerW} W · ${Math.round(bleStatus.trainer.cadenceRpm)} rpm · ${bleStatus.trainer.activeTelemetrySource.toUpperCase()} (${bleStatus.trainer.packetCount} pkts)${paused ? ' · PAUSED' : ''}`
                       : bleStatus.trainer.state === 'idle'
                         ? 'Not connected (Virtual mode)'
                         : bleStatus.trainer.state}

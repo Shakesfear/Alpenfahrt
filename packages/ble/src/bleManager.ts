@@ -1,9 +1,14 @@
 import type { SurfaceType } from '@swiss-cycling/shared';
 import {
+  computeCrankCadenceRpm,
+  parseCyclingPowerMeasurement,
+} from './cpsCodec.js';
+import {
   encodeFtmsIndoorBikeSimulation,
   encodeFtmsRequestControl,
   encodeFtmsStartOrResume,
   encodeFtmsTargetPower,
+  parseFtmsControlPointResponse,
   parseIndoorBikeData,
 } from './ftmsCodec.js';
 import { parseHeartRateMeasurement } from './hrmCodec.js';
@@ -18,6 +23,12 @@ import { BLE_UUIDS } from './uuids.js';
 // Minimal strongly-typed Web Bluetooth browser API subset (avoids global DOM type conflicts)
 interface WebBleCharacteristic extends EventTarget {
   readonly value?: DataView;
+  readonly properties?: {
+    readonly write?: boolean;
+    readonly writeWithoutResponse?: boolean;
+    readonly notify?: boolean;
+    readonly indicate?: boolean;
+  };
   startNotifications(): Promise<WebBleCharacteristic>;
   stopNotifications(): Promise<WebBleCharacteristic>;
   readValue(): Promise<DataView>;
@@ -59,12 +70,23 @@ export type BleConnectionState =
   | 'reconnecting'
   | 'error';
 
-export type TrainerProtocol = 'none' | 'ftms' | 'ftms+roadfeel' | 'tacx-fec';
+export type TrainerProtocol = 'none' | 'ftms' | 'ftms+roadfeel' | 'tacx-fec' | 'cps';
+export type TelemetryChannelSource = 'none' | 'ftms' | 'cps' | 'fec';
 
 export interface TrainerStatusSnapshot {
   state: BleConnectionState;
   deviceName: string | null;
   protocol: TrainerProtocol;
+  /** Subscribed GATT telemetry channels (e.g. ['FTMS', 'CPS', 'FE-C']) */
+  channels: string[];
+  /** Channel currently supplying live power/cadence */
+  activeTelemetrySource: TelemetryChannelSource;
+  /** Total BLE telemetry notifications decoded since connect */
+  packetCount: number;
+  /** Whether resistance/ERG control point (FTMS 0x2AD9 or FE-C write) succeeded */
+  controlPointOk: boolean;
+  /** Hex preview of the most recent raw telemetry packet (for field diagnostics) */
+  lastRawHex: string | null;
   powerW: number;
   cadenceRpm: number;
   trainerSpeedKmh: number;
@@ -159,11 +181,29 @@ export class BleDeviceManager {
   private lowCadenceSinceMs: number | null = null;
   private ergPausedForLowCadence = false;
   private ergRecoveryRampUntilMs = 0;
+  private prevCpsCrankRevs: number | null = null;
+  private prevCpsCrankTime: number | null = null;
+  private activePowerSource: Exclude<TelemetryChannelSource, 'none'> | null = null;
+  private activeCadenceSource: Exclude<TelemetryChannelSource, 'none'> | null = null;
+  private readonly channelStats: Record<
+    Exclude<TelemetryChannelSource, 'none'>,
+    { lastPacketMs: number; lastNonZeroPowerMs: number; lastNonZeroCadenceMs: number; count: number }
+  > = {
+    ftms: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 },
+    cps: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 },
+    fec: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 },
+  };
+  private subscribedChars: Array<{ char: WebBleCharacteristic; handler: (ev: Event) => void }> = [];
 
   private trainerStatus: TrainerStatusSnapshot = {
     state: 'idle',
     deviceName: null,
     protocol: 'none',
+    channels: [],
+    activeTelemetrySource: 'none',
+    packetCount: 0,
+    controlPointOk: false,
+    lastRawHex: null,
     powerW: 0,
     cadenceRpm: 0,
     trainerSpeedKmh: 0,
@@ -297,10 +337,14 @@ export class BleDeviceManager {
         filters: [
           { services: [BLE_UUIDS.FTMS_SERVICE] },
           { services: [BLE_UUIDS.TACX_FEC_SERVICE] },
+          { services: [BLE_UUIDS.CYCLING_POWER_SERVICE] },
           { namePrefix: 'Tacx' },
           { namePrefix: 'TACX' },
+          { namePrefix: 'Garmin' },
+          { namePrefix: 'GARMIN' },
           { namePrefix: 'NEO' },
           { namePrefix: 'FLUX' },
+          { namePrefix: 'KICKR' },
         ],
         optionalServices: [
           BLE_UUIDS.FTMS_SERVICE,
@@ -341,63 +385,130 @@ export class BleDeviceManager {
     this.trainerStatus.state = 'negotiating';
     this.emit();
 
+    this.clearSubscribedTrainerChars();
     this.ftmsControlChar = null;
     this.tacxFecWriteChar = null;
+    this.prevCpsCrankRevs = null;
+    this.prevCpsCrankTime = null;
+    this.activePowerSource = null;
+    this.activeCadenceSource = null;
+    this.channelStats.ftms = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 };
+    this.channelStats.cps = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 };
+    this.channelStats.fec = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 };
+    this.trainerStatus.packetCount = 0;
+    this.trainerStatus.activeTelemetrySource = 'none';
+    this.trainerStatus.lastRawHex = null;
+    this.trainerStatus.powerW = 0;
+    this.trainerStatus.cadenceRpm = 0;
+    this.trainerStatus.trainerSpeedKmh = 0;
 
-    let hasFtms = false;
+    const channels: string[] = [];
+    let hasFtmsData = false;
+    let hasFtmsControl = false;
+    let hasCpsData = false;
     let hasTacxFec = false;
 
-    // 1. Primary: Standard FTMS (0x1826)
+    const subscribeChar = async (char: WebBleCharacteristic, handler: (ev: Event) => void) => {
+      char.addEventListener('characteristicvaluechanged', handler);
+      await char.startNotifications();
+      this.subscribedChars.push({ char, handler });
+    };
+
+    // 1. Primary: Standard FTMS (0x1826) — isolate data & control-point so a rejected 0x2AD9 never drops 0x2AD2 data!
     try {
       const ftmsService = await server.getPrimaryService(BLE_UUIDS.FTMS_SERVICE);
-      const dataChar = await ftmsService.getCharacteristic(BLE_UUIDS.FTMS_INDOOR_BIKE_DATA);
-      dataChar.addEventListener('characteristicvaluechanged', this.onFtmsIndoorBikeData);
-      await dataChar.startNotifications();
-
-      const ctrlChar = await ftmsService.getCharacteristic(BLE_UUIDS.FTMS_CONTROL_POINT);
       try {
-        await ctrlChar.startNotifications();
-      } catch {
-        // Some trainers allow writes without subscribing to indications
+        const dataChar = await ftmsService.getCharacteristic(BLE_UUIDS.FTMS_INDOOR_BIKE_DATA);
+        await subscribeChar(dataChar, this.onFtmsIndoorBikeData);
+        hasFtmsData = true;
+        channels.push('FTMS');
+      } catch (err) {
+        console.warn('[AlpenRide BLE] FTMS 0x2AD2 subscribe failed:', err);
       }
-      this.ftmsControlChar = ctrlChar;
-      await this.writeCharSafe(ctrlChar, encodeFtmsRequestControl());
-      await this.writeCharSafe(ctrlChar, encodeFtmsStartOrResume());
-      hasFtms = true;
+
+      try {
+        const ctrlChar = await ftmsService.getCharacteristic(BLE_UUIDS.FTMS_CONTROL_POINT);
+        try {
+          await subscribeChar(ctrlChar, this.onFtmsControlResponse);
+        } catch {
+          // Some trainers allow writes without subscribing to indications
+        }
+        await this.writeCharSafe(ctrlChar, encodeFtmsRequestControl());
+        await new Promise((r) => setTimeout(r, 120));
+        try {
+          await this.writeCharSafe(ctrlChar, encodeFtmsStartOrResume());
+        } catch (err) {
+          // Older Tacx firmware rejects 0x07 when already running or idle — keep control if 0x00 succeeded
+          console.warn('[AlpenRide BLE] FTMS Start/Resume (0x07) returned warning:', err);
+        }
+        this.ftmsControlChar = ctrlChar;
+        hasFtmsControl = true;
+      } catch (err) {
+        console.warn('[AlpenRide BLE] FTMS Control Point (0x2AD9) handshake failed, will use FE-C fallback if present:', err);
+        this.ftmsControlChar = null;
+      }
     } catch {
-      hasFtms = false;
+      // FTMS service absent
     }
 
-    // 2. Secondary / Road Feel Channel: Tacx FE-C over BLE (6E40FEC1)
+    // 2. Always subscribe to Standard Cycling Power Service (0x1818 / 0x2A63) when available!
+    // Many Garmin Tacx trainers on Windows/macOS Web BLE emit live watts here even when FTMS 0x2AD2 stays silent/0W.
+    try {
+      const cpsService = await server.getPrimaryService(BLE_UUIDS.CYCLING_POWER_SERVICE);
+      const cpsChar = await cpsService.getCharacteristic(BLE_UUIDS.CYCLING_POWER_MEASUREMENT);
+      await subscribeChar(cpsChar, this.onCyclingPowerData);
+      hasCpsData = true;
+      channels.push('CPS');
+    } catch {
+      // CPS service absent or unavailable
+    }
+
+    // 3. Always subscribe to Tacx FE-C over BLE (6E40FEC1) for BOTH Road Feel/control fallback AND telemetry redundancy!
     try {
       const fecService = await server.getPrimaryService(BLE_UUIDS.TACX_FEC_SERVICE);
-      const writeChar = await fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_WRITE_CHAR);
-      this.tacxFecWriteChar = writeChar;
-      hasTacxFec = true;
-
-      // Subscribe to FE-C telemetry only if FTMS was unavailable
-      if (!hasFtms) {
+      try {
+        const writeChar = await fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_WRITE_CHAR);
+        this.tacxFecWriteChar = writeChar;
+        hasTacxFec = true;
+      } catch (err) {
+        console.warn('[AlpenRide BLE] Tacx FE-C write char unavailable:', err);
+      }
+      try {
         const readChar = await fecService.getCharacteristic(BLE_UUIDS.TACX_FEC_READ_CHAR);
-        readChar.addEventListener('characteristicvaluechanged', this.onTacxFecData);
-        await readChar.startNotifications();
+        await subscribeChar(readChar, this.onTacxFecData);
+        hasTacxFec = true;
+        channels.push('FE-C');
+      } catch (err) {
+        console.warn('[AlpenRide BLE] Tacx FE-C read char subscribe failed:', err);
       }
     } catch {
       hasTacxFec = false;
     }
 
-    if (!hasFtms && !hasTacxFec) {
+    if (!hasFtmsData && !hasCpsData && !hasTacxFec) {
       throw new Error(
-        'Trainer connected, but neither FTMS (0x1826) nor Tacx FE-C was accessible. Ensure "Open Bluetooth Connections" is enabled in the Garmin Tacx app and no other app holds the BLE lock.',
+        'Trainer connected, but neither FTMS (0x1826), Cycling Power (0x1818), nor Tacx FE-C was accessible. Ensure "Open Bluetooth Connections" is enabled in the Garmin Tacx app and no other app/watch holds the BLE lock.',
       );
     }
 
     this.trainerStatus.protocol =
-      hasFtms && hasTacxFec ? 'ftms+roadfeel' : hasFtms ? 'ftms' : 'tacx-fec';
+      hasFtmsData && hasTacxFec
+        ? 'ftms+roadfeel'
+        : hasFtmsData
+          ? 'ftms'
+          : hasTacxFec
+            ? 'tacx-fec'
+            : 'cps';
+    this.trainerStatus.channels = channels;
+    this.trainerStatus.controlPointOk = hasFtmsControl || this.tacxFecWriteChar !== null;
     this.trainerStatus.state = 'connected';
     this.trainerStatus.error = null;
     this.lastSentGradePct = Number.NaN;
     this.lastSentErgW = Number.NaN;
     this.lastSentSurface = 'asphalt';
+    console.info(
+      `[AlpenRide BLE] Connected to "${this.trainerStatus.deviceName}" | channels=[${channels.join(', ')}] | ftmsCtrl=${hasFtmsControl} | fecWrite=${Boolean(this.tacxFecWriteChar)}`,
+    );
     if (this.ergEnabled) {
       this.queueErgTargetPower(this.computeEffectiveErgWatts(), true);
     }
@@ -406,6 +517,7 @@ export class BleDeviceManager {
 
   public disconnectTrainer(): void {
     this.trainerManualDisconnect = true;
+    this.clearSubscribedTrainerChars();
     if (this.trainerDevice) {
       this.trainerDevice.removeEventListener('gattserverdisconnected', this.onTrainerDisconnected);
       if (this.trainerDevice.gatt?.connected) {
@@ -415,17 +527,35 @@ export class BleDeviceManager {
     this.trainerDevice = null;
     this.ftmsControlChar = null;
     this.tacxFecWriteChar = null;
+    this.activePowerSource = null;
+    this.activeCadenceSource = null;
     this.trainerStatus = {
       ...this.trainerStatus,
       state: 'idle',
       deviceName: null,
       protocol: 'none',
+      channels: [],
+      activeTelemetrySource: 'none',
+      packetCount: 0,
+      controlPointOk: false,
+      lastRawHex: null,
       powerW: 0,
       cadenceRpm: 0,
       trainerSpeedKmh: 0,
       error: null,
     };
     this.emit();
+  }
+
+  private clearSubscribedTrainerChars(): void {
+    for (const sub of this.subscribedChars) {
+      try {
+        sub.char.removeEventListener('characteristicvaluechanged', sub.handler);
+      } catch {
+        // ignore
+      }
+    }
+    this.subscribedChars = [];
   }
 
   /**
@@ -729,21 +859,52 @@ export class BleDeviceManager {
     this.emit();
   }
 
+  private readonly onFtmsControlResponse = (event: Event): void => {
+    const target = event.target as WebBleCharacteristic | null;
+    if (!target?.value) return;
+    const resp = parseFtmsControlPointResponse(target.value);
+    if (resp && !resp.ok) {
+      console.warn(
+        `[AlpenRide BLE] FTMS Control Point rejected op=0x${resp.requestOpCode.toString(16)} result=0x${resp.resultCode.toString(16)}`,
+      );
+    }
+  };
+
   private readonly onFtmsIndoorBikeData = (event: Event): void => {
     const target = event.target as WebBleCharacteristic | null;
     if (!target?.value) return;
     const parsed = parseIndoorBikeData(target.value);
-    if (parsed.powerW !== null) this.trainerStatus.powerW = parsed.powerW;
-    if (parsed.cadenceRpm !== null) this.trainerStatus.cadenceRpm = parsed.cadenceRpm;
-    if (parsed.speedKmh !== null) this.trainerStatus.trainerSpeedKmh = parsed.speedKmh;
     // If trainer rebroadcasts HR and no dedicated HRM strap is paired, use it!
     if (parsed.heartRateBpm !== null && this.hrmStatus.state !== 'connected') {
       this.hrmStatus.bpm = parsed.heartRateBpm;
       this.hrmStatus.lastPacketMs = Date.now();
     }
-    this.trainerStatus.lastPacketMs = Date.now();
-    this.evaluateErgSpiralGuard(this.trainerStatus.cadenceRpm);
-    this.emit();
+    this.ingestTrainerTelemetry('ftms', parsed.powerW, parsed.cadenceRpm, parsed.speedKmh, target.value);
+  };
+
+  private readonly onCyclingPowerData = (event: Event): void => {
+    const target = event.target as WebBleCharacteristic | null;
+    if (!target?.value) return;
+    const parsed = parseCyclingPowerMeasurement(target.value);
+    if (!parsed) return;
+    let cadenceRpm: number | null = null;
+    if (parsed.cumulativeCrankRevs !== null && parsed.lastCrankEventTime1024 !== null) {
+      if (this.prevCpsCrankRevs !== null && this.prevCpsCrankTime !== null) {
+        cadenceRpm = computeCrankCadenceRpm(
+          this.prevCpsCrankRevs,
+          this.prevCpsCrankTime,
+          parsed.cumulativeCrankRevs,
+          parsed.lastCrankEventTime1024,
+        );
+        // Zero cadence if power dropped to 0 and crank hasn't moved
+        if (cadenceRpm === null && parsed.powerW === 0 && parsed.cumulativeCrankRevs === this.prevCpsCrankRevs) {
+          cadenceRpm = 0;
+        }
+      }
+      this.prevCpsCrankRevs = parsed.cumulativeCrankRevs;
+      this.prevCpsCrankTime = parsed.lastCrankEventTime1024;
+    }
+    this.ingestTrainerTelemetry('cps', parsed.powerW, cadenceRpm, null, target.value);
   };
 
   private readonly onTacxFecData = (event: Event): void => {
@@ -751,13 +912,100 @@ export class BleDeviceManager {
     if (!target?.value) return;
     const parsed = parseFecFrame(target.value);
     if (!parsed) return;
-    if (parsed.powerW !== undefined) this.trainerStatus.powerW = parsed.powerW;
-    if (parsed.cadenceRpm !== undefined) this.trainerStatus.cadenceRpm = parsed.cadenceRpm;
-    if (parsed.speedKmh !== undefined) this.trainerStatus.trainerSpeedKmh = parsed.speedKmh;
-    this.trainerStatus.lastPacketMs = Date.now();
+    this.ingestTrainerTelemetry(
+      'fec',
+      parsed.powerW ?? null,
+      parsed.cadenceRpm ?? null,
+      parsed.speedKmh ?? null,
+      target.value,
+    );
+  };
+
+  /**
+   * Fuses concurrent FTMS, CPS (0x2A63), and Tacx FE-C telemetry streams without 0-W flicker:
+   * - A stuck/silent 0 W channel will never overwrite a live channel reporting > 0 W.
+   * - When the active channel itself drops to 0 W (rider stops pedaling), power drops to 0 W immediately.
+   */
+  public ingestTrainerTelemetry(
+    source: Exclude<TelemetryChannelSource, 'none'>,
+    powerW: number | null,
+    cadenceRpm: number | null,
+    speedKmh: number | null,
+    rawView?: DataView,
+    nowMs = Date.now(),
+  ): void {
+    const stat = this.channelStats[source];
+    stat.lastPacketMs = nowMs;
+    stat.count++;
+    this.trainerStatus.packetCount++;
+    this.trainerStatus.lastPacketMs = nowMs;
+
+    if (rawView && rawView.byteLength > 0) {
+      const n = Math.min(16, rawView.byteLength);
+      let hex = '';
+      for (let i = 0; i < n; i++) {
+        hex += (i > 0 ? ' ' : '') + rawView.getUint8(i).toString(16).padStart(2, '0');
+      }
+      this.trainerStatus.lastRawHex = `${source}:${hex}`;
+    }
+
+    if (stat.count === 1) {
+      console.info(
+        `[AlpenRide BLE] First packet on ${source.toUpperCase()}: power=${powerW ?? 'null'}W cad=${cadenceRpm ?? 'null'}rpm spd=${speedKmh ?? 'null'}km/h raw=${this.trainerStatus.lastRawHex ?? ''}`,
+      );
+    }
+
+    const otherHasFreshNonZeroPower = (['cps', 'ftms', 'fec'] as const).some(
+      (k) => k !== source && nowMs - this.channelStats[k].lastNonZeroPowerMs < 2500,
+    );
+    const otherHasFreshNonZeroCad = (['ftms', 'fec', 'cps'] as const).some(
+      (k) => k !== source && nowMs - this.channelStats[k].lastNonZeroCadenceMs < 2500,
+    );
+
+    if (powerW !== null && Number.isFinite(powerW)) {
+      const cleanW = Math.max(0, Math.min(3000, Math.round(powerW)));
+      if (cleanW > 0) {
+        stat.lastNonZeroPowerMs = nowMs;
+        // Prefer CPS > FTMS > FE-C when multiple channels are actively delivering watts
+        const prio: Record<Exclude<TelemetryChannelSource, 'none'>, number> = { cps: 3, ftms: 2, fec: 1 };
+        const cur = this.activePowerSource;
+        const curIsFresh = cur !== null && nowMs - this.channelStats[cur].lastNonZeroPowerMs < 1500;
+        if (!cur || !curIsFresh || prio[source] >= prio[cur]) {
+          this.activePowerSource = source;
+          this.trainerStatus.activeTelemetrySource = source;
+          this.trainerStatus.powerW = cleanW;
+        }
+      } else if (this.activePowerSource === source || !otherHasFreshNonZeroPower) {
+        this.trainerStatus.powerW = 0;
+        if (!this.activePowerSource) {
+          this.trainerStatus.activeTelemetrySource = source;
+        }
+      }
+    }
+
+    if (cadenceRpm !== null && Number.isFinite(cadenceRpm)) {
+      const cleanCad = Math.max(0, Math.min(240, Math.round(cadenceRpm * 10) / 10));
+      if (cleanCad > 0) {
+        stat.lastNonZeroCadenceMs = nowMs;
+        const prio: Record<Exclude<TelemetryChannelSource, 'none'>, number> = { ftms: 3, fec: 2, cps: 1 };
+        const cur = this.activeCadenceSource;
+        const curIsFresh = cur !== null && nowMs - this.channelStats[cur].lastNonZeroCadenceMs < 1500;
+        if (!cur || !curIsFresh || prio[source] >= prio[cur]) {
+          this.activeCadenceSource = source;
+          this.trainerStatus.cadenceRpm = cleanCad;
+        }
+      } else if (this.activeCadenceSource === source || !otherHasFreshNonZeroCad) {
+        this.trainerStatus.cadenceRpm = 0;
+      }
+    }
+
+    if (speedKmh !== null && Number.isFinite(speedKmh)) {
+      this.trainerStatus.trainerSpeedKmh = Math.max(0, speedKmh);
+    }
+
     this.evaluateErgSpiralGuard(this.trainerStatus.cadenceRpm);
     this.emit();
-  };
+  }
 
   private readonly onHrmData = (event: Event): void => {
     const target = event.target as WebBleCharacteristic | null;
@@ -829,11 +1077,28 @@ export class BleDeviceManager {
     char: WebBleCharacteristic,
     data: Uint8Array<ArrayBuffer>,
   ): Promise<void> {
-    if (typeof char.writeValueWithResponse === 'function') {
-      await char.writeValueWithResponse(data);
-    } else {
-      await char.writeValue(data);
+    const preferNoResp = Boolean(char.properties?.writeWithoutResponse && !char.properties?.write);
+    if (preferNoResp && typeof char.writeValueWithoutResponse === 'function') {
+      try {
+        await char.writeValueWithoutResponse(data);
+        return;
+      } catch {
+        // fall through to write-with-response
+      }
     }
+    if (typeof char.writeValueWithResponse === 'function') {
+      try {
+        await char.writeValueWithResponse(data);
+        return;
+      } catch (err) {
+        if (typeof char.writeValueWithoutResponse === 'function') {
+          await char.writeValueWithoutResponse(data);
+          return;
+        }
+        throw err;
+      }
+    }
+    await char.writeValue(data);
   }
 
   private emit(): void {

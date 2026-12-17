@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BleDeviceManager } from './bleManager.js';
+import { computeCrankCadenceRpm, parseCyclingPowerMeasurement } from './cpsCodec.js';
 import {
   encodeFtmsIndoorBikeSimulation,
   encodeFtmsRequestControl,
@@ -157,6 +158,57 @@ describe('Tacx FE-C over BLE & NEO Road Feel Codecs', () => {
     // Corrupt checksum -> returns null
     frame[12] = (frame[12] ?? 0) ^ 0xff;
     expect(parseFecFrame(new DataView(frame.buffer))).toBeNull();
+  });
+
+  it('parses shifted / concatenated multi-frame Tacx FE-C notifications (Page 25 + Page 16)', () => {
+    const page25 = wrapAntFecFrame(new Uint8Array([0x19, 0x02, 92, 0x00, 0x00, 0xfa, 0x00, 0x00])); // 250 W, 92 rpm
+    const page16 = wrapAntFecFrame(new Uint8Array([0x10, 0x01, 0x00, 0x00, 0x10, 0x27, 0xff, 0x00])); // 10000 * 0.001 m/s = 36 km/h
+    const combined = new Uint8Array(1 + page25.length + page16.length);
+    combined[0] = 0x00; // leading noise byte
+    combined.set(page25, 1);
+    combined.set(page16, 1 + page25.length);
+
+    const parsed = parseFecFrame(new DataView(combined.buffer));
+    expect(parsed?.powerW).toBe(250);
+    expect(parsed?.cadenceRpm).toBe(92);
+    expect(parsed?.speedKmh).toBeCloseTo(36.0, 2);
+  });
+});
+
+describe('Cycling Power Service (0x2A63) & Multi-Channel Fusion', () => {
+  it('decodes CPS instantaneous power and crank revolution cadence with uint16 rollover', () => {
+    // Flags: bit0 balance (1B), bit5 crank rev data (4B) => 0x0021
+    const buf = new ArrayBuffer(9);
+    const view = new DataView(buf);
+    view.setUint16(0, 0x0021, true);
+    view.setInt16(2, 238, true); // 238 W
+    view.setUint8(4, 100); // 50% balance
+    view.setUint16(5, 65535, true); // revs just before rollover
+    view.setUint16(7, 65024, true); // time 1/1024s
+    const p1 = parseCyclingPowerMeasurement(view);
+    expect(p1?.powerW).toBe(238);
+    expect(p1?.cumulativeCrankRevs).toBe(65535);
+
+    // 1.5 revs? Use 2 revs in 1.333s (1365 ticks) -> 90 rpm, crossing uint16 rollover
+    const rpm = computeCrankCadenceRpm(65535, 65024, 1, (65024 + 1365) % 65536);
+    expect(rpm).not.toBeNull();
+    expect(rpm!).toBeCloseTo(90.0, 0);
+  });
+
+  it('prevents a silent 0W FTMS channel from overwriting a live CPS/FE-C power channel', () => {
+    const mgr = new BleDeviceManager();
+    const t0 = 1_700_000_000_000;
+    mgr.ingestTrainerTelemetry('cps', 215, null, null, undefined, t0);
+    mgr.ingestTrainerTelemetry('fec', 214, 88, 32, undefined, t0 + 100);
+    // Stuck FTMS reports 0 W -> must NOT zero out active 215 W CPS signal!
+    mgr.ingestTrainerTelemetry('ftms', 0, 0, 0, undefined, t0 + 200);
+    expect(mgr.getStatus().trainer.powerW).toBe(215);
+    expect(mgr.getStatus().trainer.cadenceRpm).toBe(88);
+    expect(mgr.getStatus().trainer.activeTelemetrySource).toBe('cps');
+
+    // When active CPS channel itself drops to 0 W (rider stops pedaling), drop immediately!
+    mgr.ingestTrainerTelemetry('cps', 0, 0, null, undefined, t0 + 400);
+    expect(mgr.getStatus().trainer.powerW).toBe(0);
   });
 });
 

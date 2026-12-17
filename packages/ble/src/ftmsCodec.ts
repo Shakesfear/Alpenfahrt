@@ -81,6 +81,10 @@ export function parseIndoorBikeData(data: DataView): IndoorBikeData {
   }
   // Bit 7: Average Power present (sint16)
   if ((flags & 0x0080) !== 0 && canRead(2)) {
+    const avgP = Math.max(0, data.getInt16(offset, true));
+    if (result.powerW === null) {
+      result.powerW = avgP;
+    }
     offset += 2;
   }
   // Bit 8: Expended Energy present (uint16 total + uint16/hr + uint8/min = 5 bytes)
