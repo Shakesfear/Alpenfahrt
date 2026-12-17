@@ -37,6 +37,7 @@ export const DEFAULT_RIDER_CONFIG: RiderConfig = {
   cdaAeroTuck: 0.23,
   trainerDifficulty: 1.0,
   cornerBrakingAssist: true,
+  conditionsAffectSpeed: false,
 };
 
 export const DEFAULT_WEATHER_STATE: WeatherState = {

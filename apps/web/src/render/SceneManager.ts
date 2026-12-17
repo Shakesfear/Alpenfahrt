@@ -390,6 +390,12 @@ export class SceneManager {
     });
   }
 
+  public setConditionsAffectSpeed(enabled: boolean): void {
+    this.physics.updateConfig({
+      conditionsAffectSpeed: Boolean(enabled),
+    });
+  }
+
   public setBrake(brake: number): void {
     this.brakeInput = Math.max(0, Math.min(1, brake));
   }

@@ -273,6 +273,7 @@ export const App: React.FC = () => {
     showTraffic,
     showOtherRiders,
     showPrGhost,
+    conditionsAffectSpeed,
     graphicsQuality,
     renderEngine,
     paused,
@@ -301,6 +302,7 @@ export const App: React.FC = () => {
     setShowTraffic,
     setShowOtherRiders,
     setShowPrGhost,
+    setConditionsAffectSpeed,
     setGraphicsQuality,
     setRenderEngine,
     setPaused,
@@ -345,6 +347,7 @@ export const App: React.FC = () => {
       );
     });
     sceneRef.current = mgr;
+    mgr.setConditionsAffectSpeed(useRideStore.getState().conditionsAffectSpeed);
     mgr.start();
 
     const onResize = () => {
@@ -645,6 +648,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     sceneRef.current?.setWeather(weather);
   }, [weather]);
+
+  useEffect(() => {
+    sceneRef.current?.setConditionsAffectSpeed(conditionsAffectSpeed);
+  }, [conditionsAffectSpeed]);
 
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
@@ -2137,7 +2144,9 @@ export const App: React.FC = () => {
               ))}
             </div>
 
-            <div className="section-title">Weather & Time of Day (Visual Only)</div>
+            <div className="section-title">
+              Weather &amp; Time of Day{conditionsAffectSpeed ? '' : ' (Visual Only)'}
+            </div>
             <div className="preset-grid">
               {PRESET_LABELS.map((p) => (
                 <button
@@ -2177,6 +2186,19 @@ export const App: React.FC = () => {
                 {String(Math.round((weather.timeOfDayHours % 1) * 60)).padStart(2, '0')}
               </span>
             </div>
+
+            <label
+              className="checkbox-row"
+              style={{ marginTop: 6 }}
+              title="When off (default), wind, rain/snow, temperature, and ground surface are visual only"
+            >
+              <input
+                type="checkbox"
+                checked={conditionsAffectSpeed}
+                onChange={(e) => setConditionsAffectSpeed(e.target.checked)}
+              />
+              <span>Conditions affect speed</span>
+            </label>
 
             <div className="attribution">
               © swisstopo · Tip: Close Tacx app &amp; enable Open Bluetooth if bike isn&apos;t listed.

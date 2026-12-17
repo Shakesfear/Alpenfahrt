@@ -750,13 +750,44 @@ app.MapPost("/api/rides", async (
     return Results.Created($"/api/rides/{ride.Id}", new { ride, autoUploadQueued });
 });
 
-app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database) =>
+var serverDownloadsDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
+if (string.IsNullOrWhiteSpace(serverDownloadsDir))
+{
+    var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    serverDownloadsDir = Path.Combine(
+        string.IsNullOrWhiteSpace(userProfile) ? AppContext.BaseDirectory : userProfile,
+        "Downloads");
+}
+
+app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database, HttpContext httpContext) =>
 {
     var ride = database.GetRide(id);
     if (ride == null) return Results.NotFound(new { error = "Ride not found" });
     var fitBytes = ActivityExporter.ExportFit(ride);
     var safeName = string.Concat(ride.RouteName.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
-    if (string.IsNullOrEmpty(safeName)) safeName = ride.Id;
+    if (string.IsNullOrEmpty(safeName))
+        safeName = string.Concat(ride.Id.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+    if (string.IsNullOrEmpty(safeName)) safeName = "ride";
+
+    var startedLocal = ride.StartedAtUnixMs > 0
+        ? DateTimeOffset.FromUnixTimeMilliseconds(ride.StartedAtUnixMs).ToLocalTime()
+        : DateTimeOffset.Now;
+    var serverFileName = $"AlpenRide_{safeName}_{startedLocal:yyyyMMdd_HHmmss}.fit";
+    try
+    {
+        var targetDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
+        if (string.IsNullOrWhiteSpace(targetDir)) targetDir = serverDownloadsDir;
+        Directory.CreateDirectory(targetDir);
+        var serverPath = Path.Combine(targetDir, serverFileName);
+        File.WriteAllBytes(serverPath, fitBytes);
+        httpContext.Response.Headers["X-Server-Fit-Path"] = serverPath;
+        app.Logger.LogInformation("[FIT Export] Saved copy to server Downloads: {Path} ({Bytes} bytes)", serverPath, fitBytes.Length);
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "[FIT Export] Failed to save server copy for ride {RideId}", ride.Id);
+    }
+
     return Results.File(fitBytes, "application/octet-stream", $"AlpenRide_{safeName}.fit");
 });
 
@@ -1227,6 +1258,7 @@ if (!string.IsNullOrWhiteSpace(webDistDir) && File.Exists(Path.Combine(webDistDi
             return;
         }
         context.Response.ContentType = "text/html; charset=utf-8";
+        context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
         await context.Response.SendFileAsync(indexHtmlPath);
     });
 }

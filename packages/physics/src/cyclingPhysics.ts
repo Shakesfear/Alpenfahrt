@@ -13,7 +13,7 @@ import {
   type TelemetryFrame,
   type WeatherState,
 } from '@swiss-cycling/shared';
-import { computeAirDensity, type ProjectedWind } from './atmosphere.js';
+import { computeAirDensity, projectWindVector, type ProjectedWind } from './atmosphere.js';
 
 /** Fixed ISA sea-level reference so weather presets/rain/temperature remain purely visual. */
 const STANDARD_ISA_WEATHER: WeatherState = {
@@ -60,6 +60,20 @@ export interface TrainerSimulationTarget {
   cw: number;
   /** Active road surface (drives Tacx NEO Road Feel) */
   surface: SurfaceType;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function getEffectiveCrr(surface: SurfaceType, wetness: number): number {
+  const table = SURFACE_CRR[surface];
+  return lerp(table.dry, table.wet, Math.max(0, Math.min(1, wetness)));
+}
+
+function getEffectiveGripMu(surface: SurfaceType, wetness: number): number {
+  const table = SURFACE_GRIP_MU[surface];
+  return lerp(table.dry, table.wet, Math.max(0, Math.min(1, wetness)));
 }
 
 function getCdaForPosture(config: RiderConfig, posture: PostureType): number {
@@ -192,7 +206,7 @@ export class CyclingPhysicsEngine {
   public stepFixedTick(
     input: PhysicsStepInput,
     route: RoutePackage,
-    _weather: WeatherState,
+    weather: WeatherState,
   ): void {
     const st = sampleRouteAtDistance(route, this.distanceM, this.stationScratch);
 
@@ -204,14 +218,35 @@ export class CyclingPhysicsEngine {
     this.lastCadenceRpm = cadenceRpm;
     this.lastHeartRateBpm = input.heartRateBpm ?? null;
 
-    // 1. Neutral physical conditions: weather (rain/snow/wind/temp) and road surface are purely
-    // visual so speed is calibrated strictly against rider mass/CdA, power, grade, and elevation.
-    const crr = SURFACE_CRR.asphalt.dry;
-    const mu = SURFACE_GRIP_MU.asphalt.dry;
-    const rho = computeAirDensity(st.elevationM, STANDARD_ISA_WEATHER);
-    this.windScratch.headwindMs = 0;
-    this.windScratch.crosswindMs = 0;
-    const wind = this.windScratch;
+    // 1. Environmental state: by default (conditionsAffectSpeed = false), weather and road surface
+    // are purely visual so speed stays calibrated to mass/CdA, power, grade, and elevation.
+    // When enabled, apply rain/snow wetness, surface Crr/grip, barometric weather, and vector wind.
+    const applyConditions = Boolean(this.config.conditionsAffectSpeed);
+    const localWetness =
+      !applyConditions || st.structure === 'tunnel' || st.structure === 'gallery'
+        ? 0
+        : weather.wetness;
+    const crr = applyConditions
+      ? getEffectiveCrr(st.surface, localWetness)
+      : SURFACE_CRR.asphalt.dry;
+    const mu = applyConditions
+      ? getEffectiveGripMu(st.surface, localWetness)
+      : SURFACE_GRIP_MU.asphalt.dry;
+    const rho = computeAirDensity(st.elevationM, applyConditions ? weather : STANDARD_ISA_WEATHER);
+    let wind: ProjectedWind;
+    if (applyConditions) {
+      wind = projectWindVector(
+        weather.windSpeedMs,
+        weather.windFromDeg,
+        st.headingRad,
+        st.structure,
+        this.windScratch,
+      );
+    } else {
+      this.windScratch.headwindMs = 0;
+      this.windScratch.crosswindMs = 0;
+      wind = this.windScratch;
+    }
 
     this.airDensityKgM3 = rho;
     this.lastCrr = crr;

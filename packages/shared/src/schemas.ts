@@ -164,6 +164,8 @@ export const RiderConfigSchema = z.object({
   trainerDifficulty: z.number().min(0).max(1),
   /** Enable automatic speed moderation on steep wet/tight hairpins */
   cornerBrakingAssist: z.boolean(),
+  /** When true, weather (wind/rain/temp/pressure) and road surface affect speed & drag; false = visual only */
+  conditionsAffectSpeed: z.boolean().default(false),
 });
 export type RiderConfig = z.infer<typeof RiderConfigSchema>;
 

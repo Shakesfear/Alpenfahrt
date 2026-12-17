@@ -207,10 +207,41 @@ describe('60 Hz Realistic Cycling Physics Benchmarks', () => {
     expect(eSnow.getTrainerSimulationTarget().headwindMs).toBe(0);
     expect(eCobble.getTrainerSimulationTarget().crr).toBe(0.004);
 
+    expect(DEFAULT_RIDER_CONFIG.conditionsAffectSpeed).toBe(false);
     // 95 kg / 177 cm rider at 150 W on flat 380 m should cruise ~29-30 km/h regardless of snow/wind
     const speedKmh = eSnow.getSpeedMs() * 3.6;
     expect(speedKmh).toBeGreaterThan(28.0);
     expect(speedKmh).toBeLessThan(31.5);
+  });
+
+  it('applies wind, wetness, and road surface drag when conditionsAffectSpeed is enabled', () => {
+    const asphaltRoute = createSyntheticRoute({ grade: 0, baseElevationM: 380, surface: 'asphalt', lengthM: 10_000 });
+    const cobbleRoute = createSyntheticRoute({ grade: 0.05, baseElevationM: 380, surface: 'cobblestone', lengthM: 5000 });
+    const asphaltClimb = createSyntheticRoute({ grade: 0.05, baseElevationM: 380, surface: 'asphalt', lengthM: 5000 });
+    const headwindWeather: WeatherState = {
+      ...calmSeaWeather,
+      windSpeedMs: 6,
+      windFromDeg: 0,
+      wetness: 0.9,
+    };
+    const cfg = { ...DEFAULT_RIDER_CONFIG, conditionsAffectSpeed: true };
+    const eCalm = new CyclingPhysicsEngine(cfg);
+    const eWind = new CyclingPhysicsEngine(cfg);
+    const eAsphClimb = new CyclingPhysicsEngine(cfg);
+    const eCobbleClimb = new CyclingPhysicsEngine(cfg);
+
+    for (let i = 0; i < 90 * 60; i++) {
+      eCalm.stepFixedTick({ powerW: 200, cadenceRpm: 80 }, asphaltRoute, calmSeaWeather);
+      eWind.stepFixedTick({ powerW: 200, cadenceRpm: 80 }, asphaltRoute, headwindWeather);
+      eAsphClimb.stepFixedTick({ powerW: 220, cadenceRpm: 80 }, asphaltClimb, calmSeaWeather);
+      eCobbleClimb.stepFixedTick({ powerW: 220, cadenceRpm: 80 }, cobbleRoute, calmSeaWeather);
+    }
+
+    expect(eWind.getSpeedMs()).toBeLessThan(eCalm.getSpeedMs() * 0.8);
+    expect(eWind.getTrainerSimulationTarget().headwindMs).toBeCloseTo(6, 5);
+    expect(eWind.getTrainerSimulationTarget().crr).toBeGreaterThan(0.0044);
+    expect(eCobbleClimb.getSpeedMs()).toBeLessThan(eAsphClimb.getSpeedMs() * 0.94);
+    expect(eCobbleClimb.getTrainerSimulationTarget().crr).toBeCloseTo(0.0095, 5);
   });
 
   it('accelerates smoothly while coasting (0 W) down a -7% alpine descent', () => {

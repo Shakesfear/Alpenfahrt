@@ -204,7 +204,12 @@ public sealed class AlpenRideBackendTests
     [Fact]
     public async Task ApiEndpoints_ServeHealthRoutesAndWeatherPresets()
     {
+        var tempDownloads = Path.Combine(Path.GetTempPath(), $"alpenride_dl_{Guid.NewGuid():N}");
+        var prevDownloads = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
         Environment.SetEnvironmentVariable("CYCLING_DB_PATH", ":memory:");
+        Environment.SetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR", tempDownloads);
+        try
+        {
         await using var factory = new WebApplicationFactory<Program>();
         using var client = factory.CreateClient();
 
@@ -240,9 +245,21 @@ public sealed class AlpenRideBackendTests
         var ridesList = await client.GetFromJsonAsync<JsonElement>("/api/rides");
         Assert.True(ridesList.GetProperty("rides").GetArrayLength() >= 1);
 
-        var fitBytes = await client.GetByteArrayAsync($"/api/rides/{savedId}/export.fit");
+        var fitRes = await client.GetAsync($"/api/rides/{savedId}/export.fit");
+        fitRes.EnsureSuccessStatusCode();
+        var fitBytes = await fitRes.Content.ReadAsByteArrayAsync();
         Assert.True(fitBytes.Length > 40);
         Assert.Equal(".FIT", Encoding.ASCII.GetString(fitBytes, 8, 4));
+        Assert.True(fitRes.Headers.TryGetValues("X-Server-Fit-Path", out var savedPathVals));
+        var savedServerPath = savedPathVals.Single();
+        Assert.StartsWith(tempDownloads, savedServerPath, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(savedServerPath));
+        Assert.Equal(fitBytes, File.ReadAllBytes(savedServerPath));
+
+        // Downloading the same ride twice keeps a single deterministic file in server Downloads
+        var fitRes2 = await client.GetAsync($"/api/rides/{savedId}/export.fit");
+        fitRes2.EnsureSuccessStatusCode();
+        Assert.Single(Directory.GetFiles(tempDownloads, "*.fit"));
 
         var gpxXml = await client.GetStringAsync($"/api/rides/{savedId}/export.gpx");
         Assert.Contains("<gpx", gpxXml);
@@ -251,6 +268,12 @@ public sealed class AlpenRideBackendTests
 
         var delRes = await client.DeleteAsync($"/api/rides/{savedId}");
         Assert.Equal(System.Net.HttpStatusCode.OK, delRes.StatusCode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR", prevDownloads);
+            if (Directory.Exists(tempDownloads)) Directory.Delete(tempDownloads, true);
+        }
     }
 
     [Fact]
