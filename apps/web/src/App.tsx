@@ -741,6 +741,7 @@ export const App: React.FC = () => {
           bleSrc: bleTr.activeTelemetrySource,
           isPaused: cur.paused,
           isAutoPaused: sceneRef.current?.isAutoPaused() ?? true,
+          bleDbg: bleManager.getChannelDebug(),
         },
         nowMs,
         force,
@@ -1230,20 +1231,20 @@ export const App: React.FC = () => {
     }
   }
 
-  // Prefer live BLE watts/cadence whenever paused (physics freezes telemetry.powerW when paused)
+  // Show live BLE watts/cadence directly whenever connected (no 80 ms lag or stationary masking)
   const displayedPowerW = Math.round(
     trainerConnecting
       ? 0
-      : trainerConnected && paused
+      : trainerConnected
         ? bleStatus.trainer.powerW
-        : (telemetry?.powerW ?? (trainerConnected ? bleStatus.trainer.powerW : powerW)),
+        : (telemetry?.powerW ?? powerW),
   );
   const displayedCadence = Math.round(
     trainerConnecting
       ? 0
-      : trainerConnected && paused
+      : trainerConnected
         ? bleStatus.trainer.cadenceRpm
-        : (telemetry?.cadenceRpm ?? (trainerConnected ? bleStatus.trainer.cadenceRpm : 0)),
+        : (telemetry?.cadenceRpm ?? 0),
   );
   const displayedHr = telemetry?.heartRateBpm ?? bleStatus.hrm.bpm;
 

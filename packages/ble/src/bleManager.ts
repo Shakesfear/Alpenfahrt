@@ -203,12 +203,23 @@ export class BleDeviceManager {
   private activeCadenceSource: Exclude<TelemetryChannelSource, 'none'> | null = null;
   private readonly channelStats: Record<
     Exclude<TelemetryChannelSource, 'none'>,
-    { lastPacketMs: number; lastNonZeroPowerMs: number; lastNonZeroCadenceMs: number; count: number }
+    {
+      lastPacketMs: number;
+      lastNonZeroPowerMs: number;
+      lastNonZeroCadenceMs: number;
+      count: number;
+      rawCount: number;
+      lastPowerW: number | null;
+      lastCadenceRpm: number | null;
+      lastSpeedKmh: number | null;
+      lastHex: string | null;
+    }
   > = {
-    ftms: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 },
-    cps: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 },
-    fec: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 },
+    ftms: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null },
+    cps: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null },
+    fec: { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null },
   };
+  private lastCtrlRespHex: string | null = null;
   private subscribedChars: Array<{ char: WebBleCharacteristic; handler: (ev: Event) => void }> = [];
 
   private trainerStatus: TrainerStatusSnapshot = {
@@ -260,6 +271,34 @@ export class BleDeviceManager {
       supported: isWebBluetoothSupported(),
       trainer: { ...this.trainerStatus },
       hrm: { ...this.hrmStatus },
+    };
+  }
+
+  public getChannelDebug(): {
+    ch: string;
+    ctrl: boolean;
+    ctrlResp: string | null;
+    spd: number;
+    grade: number;
+    ageMs: number;
+    ftms: { n: number; raw: number; w: number | null; c: number | null; s: number | null; hex: string | null };
+    cps: { n: number; raw: number; w: number | null; c: number | null; s: number | null; hex: string | null };
+    fec: { n: number; raw: number; w: number | null; c: number | null; s: number | null; hex: string | null };
+  } {
+    const pick = (k: Exclude<TelemetryChannelSource, 'none'>) => {
+      const st = this.channelStats[k];
+      return { n: st.count, raw: st.rawCount, w: st.lastPowerW, c: st.lastCadenceRpm, s: st.lastSpeedKmh, hex: st.lastHex };
+    };
+    return {
+      ch: this.trainerStatus.channels.join('+'),
+      ctrl: this.trainerStatus.controlPointOk,
+      ctrlResp: this.lastCtrlRespHex,
+      spd: Math.round(this.trainerStatus.trainerSpeedKmh * 10) / 10,
+      grade: Math.round(this.trainerStatus.lastSentGradePct * 10) / 10,
+      ageMs: this.trainerStatus.lastPacketMs > 0 ? Date.now() - this.trainerStatus.lastPacketMs : -1,
+      ftms: pick('ftms'),
+      cps: pick('cps'),
+      fec: pick('fec'),
     };
   }
 
@@ -420,9 +459,10 @@ export class BleDeviceManager {
     this.prevCpsCrankTime = null;
     this.activePowerSource = null;
     this.activeCadenceSource = null;
-    this.channelStats.ftms = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 };
-    this.channelStats.cps = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 };
-    this.channelStats.fec = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0 };
+    this.channelStats.ftms = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null };
+    this.channelStats.cps = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null };
+    this.channelStats.fec = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null };
+    this.lastCtrlRespHex = null;
     this.trainerStatus.packetCount = 0;
     this.trainerStatus.activeTelemetrySource = 'none';
     this.trainerStatus.lastRawHex = null;
@@ -933,9 +973,26 @@ export class BleDeviceManager {
     this.emit();
   }
 
+  private recordRawHex(source: Exclude<TelemetryChannelSource, 'none'>, view: DataView): string {
+    const n = Math.min(20, view.byteLength);
+    let hex = '';
+    for (let i = 0; i < n; i++) {
+      hex += (i > 0 ? ' ' : '') + view.getUint8(i).toString(16).padStart(2, '0');
+    }
+    const stat = this.channelStats[source];
+    stat.rawCount++;
+    stat.lastHex = hex;
+    return hex;
+  }
+
   private readonly onFtmsControlResponse = (event: Event): void => {
     const target = event.target as WebBleCharacteristic | null;
     if (!target?.value) return;
+    let hex = '';
+    for (let i = 0; i < Math.min(8, target.value.byteLength); i++) {
+      hex += (i > 0 ? ' ' : '') + target.value.getUint8(i).toString(16).padStart(2, '0');
+    }
+    this.lastCtrlRespHex = hex;
     const resp = parseFtmsControlPointResponse(target.value);
     if (resp && !resp.ok) {
       console.warn(
@@ -947,6 +1004,7 @@ export class BleDeviceManager {
   private readonly onFtmsIndoorBikeData = (event: Event): void => {
     const target = event.target as WebBleCharacteristic | null;
     if (!target?.value) return;
+    this.recordRawHex('ftms', target.value);
     const parsed = parseIndoorBikeData(target.value);
     // If trainer rebroadcasts HR and no dedicated HRM strap is paired, use it!
     if (parsed.heartRateBpm !== null && this.hrmStatus.state !== 'connected') {
@@ -959,6 +1017,7 @@ export class BleDeviceManager {
   private readonly onCyclingPowerData = (event: Event): void => {
     const target = event.target as WebBleCharacteristic | null;
     if (!target?.value) return;
+    this.recordRawHex('cps', target.value);
     const parsed = parseCyclingPowerMeasurement(target.value);
     if (!parsed) return;
     let cadenceRpm: number | null = null;
@@ -984,6 +1043,7 @@ export class BleDeviceManager {
   private readonly onTacxFecData = (event: Event): void => {
     const target = event.target as WebBleCharacteristic | null;
     if (!target?.value) return;
+    this.recordRawHex('fec', target.value);
     const parsed = parseFecFrame(target.value);
     if (!parsed) return;
     this.ingestTrainerTelemetry(
@@ -1011,6 +1071,9 @@ export class BleDeviceManager {
     const stat = this.channelStats[source];
     stat.lastPacketMs = nowMs;
     stat.count++;
+    if (powerW !== null && Number.isFinite(powerW)) stat.lastPowerW = Math.round(powerW);
+    if (cadenceRpm !== null && Number.isFinite(cadenceRpm)) stat.lastCadenceRpm = Math.round(cadenceRpm * 10) / 10;
+    if (speedKmh !== null && Number.isFinite(speedKmh)) stat.lastSpeedKmh = Math.round(speedKmh * 10) / 10;
     this.trainerStatus.packetCount++;
     this.trainerStatus.lastPacketMs = nowMs;
 
@@ -1050,8 +1113,12 @@ export class BleDeviceManager {
           this.trainerStatus.powerW = cleanW;
         }
       } else if (this.activePowerSource === source || !otherHasFreshNonZeroPower) {
+        // Release active slot when this channel drops to 0 W so another live channel can take over immediately
+        if (this.activePowerSource === source) {
+          this.activePowerSource = null;
+        }
         this.trainerStatus.powerW = 0;
-        if (!this.activePowerSource) {
+        if (!this.trainerStatus.activeTelemetrySource || this.trainerStatus.activeTelemetrySource === 'none') {
           this.trainerStatus.activeTelemetrySource = source;
         }
       }
@@ -1069,6 +1136,9 @@ export class BleDeviceManager {
           this.trainerStatus.cadenceRpm = cleanCad;
         }
       } else if (this.activeCadenceSource === source || !otherHasFreshNonZeroCad) {
+        if (this.activeCadenceSource === source) {
+          this.activeCadenceSource = null;
+        }
         this.trainerStatus.cadenceRpm = 0;
       }
     }

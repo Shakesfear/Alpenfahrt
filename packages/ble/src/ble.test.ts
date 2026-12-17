@@ -209,6 +209,11 @@ describe('Cycling Power Service (0x2A63) & Multi-Channel Fusion', () => {
     // When active CPS channel itself drops to 0 W (rider stops pedaling), drop immediately!
     mgr.ingestTrainerTelemetry('cps', 0, 0, null, undefined, t0 + 400);
     expect(mgr.getStatus().trainer.powerW).toBe(0);
+
+    // If a lower-priority channel (FE-C) is still delivering live watts right after CPS drops to 0 W, it takes over immediately
+    mgr.ingestTrainerTelemetry('fec', 240, 90, 34, undefined, t0 + 500);
+    expect(mgr.getStatus().trainer.powerW).toBe(240);
+    expect(mgr.getStatus().trainer.activeTelemetrySource).toBe('fec');
   });
 });
 

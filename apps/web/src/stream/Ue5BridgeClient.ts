@@ -41,6 +41,7 @@ export interface Ue5RiderPoseMessage {
   bleSrc?: string;
   isPaused?: boolean;
   isAutoPaused?: boolean;
+  bleDbg?: unknown;
 }
 
 export type Ue5ResolutionPreset = 'auto' | '5120x1440' | '2560x1440' | '1920x1080';
