@@ -75,9 +75,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> VehicleTaillightISM;
 
-    // 3D Anthropometric & Biomechanical IK Pacing / Ghost Cyclist
+    // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
+
+    // 3D Electric-Cyan PR Phantom Ghost Cyclist (paces fastest recorded ride on route; hidden during workouts)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Ghost")
+    TObjectPtr<UAlpenRideCyclistComponent> GhostCyclistComp;
 
     // Glowing 3D Overhead Workout Section Transition Arch (visible in final 15s before each interval)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
@@ -104,9 +108,12 @@ private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
     void HandleWeatherUpdated(const FAlpenRideWeatherState& Weather);
+    void HandleProfileUpdated(const FAlpenRideRiderProfile& Profile);
     void SeedTrafficAroundRider(double CenterDistM);
+    void ClearAllTrafficInstances();
     void UpdateTraffic(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
+    void UpdatePrGhostCyclist(float DeltaTime);
     void UpdateWorkoutArch();
 
     TWeakObjectPtr<AAlpenRideRoadBuilderActor> CachedRoadBuilder;
@@ -128,4 +135,11 @@ private:
     bool bWorkoutArchActive = false;
     double WorkoutArchDistM = -1.0;
     int32 WorkoutArchZone = 2;
+
+    bool bShowTraffic = true;
+    bool bShowOtherRiders = true;
+    bool bShowPrGhost = false;
+    double TargetPrGhostDistM = -1.0;
+    double SmoothPrGhostDistM = -1.0;
+    float PrGhostSpeedMs = 0.0f;
 };

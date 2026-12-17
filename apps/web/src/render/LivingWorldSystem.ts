@@ -850,6 +850,9 @@ export class LivingWorldSystem {
   private ghostRig: ReturnType<typeof createCyclistRig> | null = null;
   private ghostSamples: GhostRideSample[] = [];
   private ghostDistanceM: number | null = null;
+  private showTraffic = true;
+  private showOtherRiders = true;
+  private showGhost = true;
 
   private route: RoutePackage | null = null;
   private readonly stationScratch = {} as RouteStation;
@@ -1001,10 +1004,26 @@ export class LivingWorldSystem {
     }
   }
 
+  public setWorldVisibility(showTraffic: boolean, showOtherRiders: boolean, showGhost: boolean): void {
+    this.showTraffic = showTraffic;
+    this.showOtherRiders = showOtherRiders;
+    this.showGhost = showGhost;
+    if (!showTraffic) {
+      for (const v of this.vehicles) v.group.visible = false;
+    }
+    if (!showOtherRiders) {
+      for (const c of this.cyclists) c.group.visible = false;
+    }
+    if (!showGhost && this.ghostRig) {
+      this.ghostRig.group.visible = false;
+      this.ghostDistanceM = null;
+    }
+  }
+
   public setGhostSamples(samples: GhostRideSample[]): void {
     this.ghostSamples = samples;
     if (this.ghostRig) {
-      this.ghostRig.group.visible = samples.length >= 2;
+      this.ghostRig.group.visible = this.showGhost && samples.length >= 2;
     }
   }
 
@@ -1083,7 +1102,9 @@ export class LivingWorldSystem {
     const stepDt = paused ? 0 : dtSec;
 
     // 1. Update Articulated AI Cyclists
-    for (const c of this.cyclists) {
+    if (!this.showOtherRiders) {
+      for (const c of this.cyclists) c.group.visible = false;
+    } else for (const c of this.cyclists) {
       c.distanceM += c.speedMs * c.direction * stepDt;
       if (c.distanceM - riderDistanceM > 1400 || c.distanceM >= totalLen - 15) {
         c.distanceM = Math.max(15, riderDistanceM - 220);
@@ -1112,8 +1133,8 @@ export class LivingWorldSystem {
       c.taillightMat.emissiveIntensity = 0.9 + nightBoost * 2.8;
     }
 
-    // 2. Update Ghost Pacer (if saved ride samples exist)
-    if (this.ghostRig && this.ghostSamples.length >= 2) {
+    // 2. Update PR Phantom Ghost (if enabled, not in a workout, and fastest PR samples exist)
+    if (this.ghostRig && this.showGhost && this.ghostSamples.length >= 2) {
       const gDist = interpolateGhostDistance(this.ghostSamples, exerciseElapsedSec);
       this.ghostDistanceM = gDist;
       if (gDist !== null && Math.abs(gDist - riderDistanceM) < 1200) {
@@ -1134,10 +1155,13 @@ export class LivingWorldSystem {
       }
     } else {
       this.ghostDistanceM = null;
+      if (this.ghostRig) this.ghostRig.group.visible = false;
     }
 
     // 3. Update Sculpted Swiss PostAuto Bus & Touring Cars
-    for (const v of this.vehicles) {
+    if (!this.showTraffic) {
+      for (const v of this.vehicles) v.group.visible = false;
+    } else for (const v of this.vehicles) {
       v.distanceM += v.speedMs * v.direction * stepDt;
       if (riderDistanceM - v.distanceM > 320 || v.distanceM <= 20) {
         v.distanceM = Math.min(totalLen - 30, riderDistanceM + 620 + (v.isBus ? 280 : 120));

@@ -60,9 +60,13 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     TrafficHeadlightA = MakeTrafficBeam(TEXT("TrafficHeadlightBeamA"));
     TrafficHeadlightB = MakeTrafficBeam(TEXT("TrafficHeadlightBeamB"));
 
-    // 3D Biomechanical IK Pacing / Ghost Cyclist
+    // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
     PacerCyclistComp->CreateSubobjects(this, Root, TEXT("PacerCyclist"));
+
+    // 3D Electric-Cyan PR Phantom Ghost Cyclist (fastest route pace, hidden in workouts)
+    GhostCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("GhostCyclistComp"));
+    GhostCyclistComp->CreateSubobjects(this, Root, TEXT("GhostCyclist"));
 
     // Glowing 3D Overhead Workout Section Arch (projects on the road ahead during final 15s of an interval)
     WorkoutArchRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WorkoutArchRoot"));
@@ -190,6 +194,18 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         PacerCyclistComp->SetCyclistVisible(false);
     }
 
+    // Initialize Electric-Cyan PR Phantom Ghost Cyclist (scaled to the user's own height & weight via HandleProfileUpdated!)
+    if (GhostCyclistComp)
+    {
+        FAlpenRideRiderProfile GhostProfile;
+        GhostCyclistComp->SetRiderProfile(GhostProfile);
+        GhostCyclistComp->InitializeVisuals(
+            FLinearColor(0.05f, 0.88f, 1.0f),
+            FLinearColor(0.32f, 0.98f, 1.0f),
+            false);
+        GhostCyclistComp->SetCyclistVisible(false);
+    }
+
     // Build 3D Overhead Workout Section Arch geometry
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
     {
@@ -236,6 +252,7 @@ void AAlpenRideLivingWorldActor::BeginPlay()
             Bridge->OnRouteLoaded.AddUObject(this, &AAlpenRideLivingWorldActor::HandleRouteLoaded);
             Bridge->OnRiderPoseUpdated.AddUObject(this, &AAlpenRideLivingWorldActor::HandlePoseUpdated);
             Bridge->OnWeatherUpdated.AddUObject(this, &AAlpenRideLivingWorldActor::HandleWeatherUpdated);
+            Bridge->OnRiderProfileUpdated.AddUObject(this, &AAlpenRideLivingWorldActor::HandleProfileUpdated);
             if (Bridge->HasActiveRoute())
             {
                 HandleRouteLoaded(Bridge->GetActiveRoute());
@@ -280,6 +297,15 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
     const bool bJump = FMath::Abs(Pose.DistanceM - RiderDistanceM) > 120.0;
     RiderDistanceM = Pose.DistanceM;
     RiderSpeedMs = Pose.SpeedMs;
+    bShowTraffic = Pose.bShowTraffic;
+    bShowOtherRiders = Pose.bShowOtherRiders;
+    bShowPrGhost = Pose.bShowPrGhost && !Pose.bWorkoutActive && Pose.PrGhostDistM >= 0.0;
+    TargetPrGhostDistM = Pose.PrGhostDistM;
+    PrGhostSpeedMs = Pose.PrGhostSpeedMs;
+    if (!bShowPrGhost)
+    {
+        SmoothPrGhostDistM = -1.0;
+    }
     bWorkoutArchActive = Pose.bWorkoutActive && Pose.WorkoutArchDistM >= 0.0;
     WorkoutArchDistM = Pose.WorkoutArchDistM;
     if (Pose.WorkoutNextZone >= 1 && Pose.WorkoutNextZone <= 7)
@@ -300,6 +326,14 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
 void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
+}
+
+void AAlpenRideLivingWorldActor::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)
+{
+    if (GhostCyclistComp)
+    {
+        GhostCyclistComp->SetRiderProfile(Profile);
+    }
 }
 
 void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
@@ -323,11 +357,37 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     const float SafeDt = FMath::Clamp(DeltaTime, 0.0f, 0.1f);
     UpdateTraffic(SafeDt);
     UpdatePacerCyclist(SafeDt);
+    UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();
+}
+
+void AAlpenRideLivingWorldActor::ClearAllTrafficInstances()
+{
+    auto ClearOne = [](UInstancedStaticMeshComponent* Comp)
+    {
+        if (Comp && Comp->GetInstanceCount() > 0) Comp->ClearInstances();
+    };
+    ClearOne(CarBodySilverISM);
+    ClearOne(CarBodyDarkISM);
+    ClearOne(CarBodyBlueISM);
+    ClearOne(CarBodyWhiteISM);
+    ClearOne(PostBusYellowISM);
+    ClearOne(PostBusStripeRedISM);
+    ClearOne(VehicleCabinGlassISM);
+    ClearOne(VehicleWheelISM);
+    ClearOne(VehicleHeadlightISM);
+    ClearOne(VehicleTaillightISM);
+    if (TrafficHeadlightA) TrafficHeadlightA->SetIntensity(0.0f);
+    if (TrafficHeadlightB) TrafficHeadlightB->SetIntensity(0.0f);
 }
 
 void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
 {
+    if (!bShowTraffic)
+    {
+        ClearAllTrafficInstances();
+        return;
+    }
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
     if (!RB || Vehicles.Num() == 0) return;
 
@@ -516,6 +576,11 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
 {
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
     if (!RB || !PacerCyclistComp) return;
+    if (!bShowOtherRiders)
+    {
+        PacerCyclistComp->SetCyclistVisible(false);
+        return;
+    }
 
     // Gentle pacing cyclist riding ahead on the road (~1.03x rider pace when moving, or steady 25 km/h when warming up, softly rubber-banded within -30m..+135m)
     const float BaseSpeedMs = (RiderSpeedMs > 1.5f) ? FMath::Clamp(RiderSpeedMs * 1.03f, 3.0f, 16.0f) : 7.0f;
@@ -559,6 +624,64 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
         PacerGrade,
         0.0f,
         PacerPosture);
+}
+
+void AAlpenRideLivingWorldActor::UpdatePrGhostCyclist(float DeltaTime)
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !GhostCyclistComp) return;
+
+    if (!bShowPrGhost || TargetPrGhostDistM < 0.0 || TargetPrGhostDistM > RouteTotalDistanceM)
+    {
+        GhostCyclistComp->SetCyclistVisible(false);
+        return;
+    }
+
+    if (SmoothPrGhostDistM < 0.0 || FMath::Abs(TargetPrGhostDistM - SmoothPrGhostDistM) > 45.0)
+    {
+        SmoothPrGhostDistM = TargetPrGhostDistM;
+    }
+    else
+    {
+        SmoothPrGhostDistM = FMath::FInterpTo(SmoothPrGhostDistM, TargetPrGhostDistM, DeltaTime, 12.0);
+    }
+
+    FVector Pos, Fwd, Right;
+    float HalfWCm = 250.0f;
+    FString RoadClass, Surface, Structure;
+    double EleM = 500.0;
+    if (!RB->SampleRouteFrame(SmoothPrGhostDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
+    {
+        GhostCyclistComp->SetCyclistVisible(false);
+        return;
+    }
+
+    const bool bInRange = FMath::Abs(SmoothPrGhostDistM - RiderDistanceM) < 1200.0;
+    if (!bInRange)
+    {
+        GhostCyclistComp->SetCyclistVisible(false);
+        return;
+    }
+
+    GhostCyclistComp->SetCyclistVisible(true);
+    // Offset slightly left of the player's right-hand cycling line so side-by-side sprints never clip!
+    const float LatCm = 20.0f;
+    const FVector BikePos = Pos + Right * LatCm + FVector(0.0, 0.0, 2.0);
+    const float GhostGrade = FMath::Clamp(static_cast<float>(Fwd.Z), -0.20f, 0.20f);
+    const float GhostCadence = (PrGhostSpeedMs > 1.0f) ? FMath::Clamp(66.0f + PrGhostSpeedMs * 2.2f, 62.0f, 102.0f) : 0.0f;
+    const float GhostPowerW = FMath::Clamp(150.0f + FMath::Max(0.0f, GhostGrade) * 1800.0f, 110.0f, 420.0f);
+    const FString GhostPosture = (GhostGrade > 0.075f) ? TEXT("climbing") : (PrGhostSpeedMs > 11.5f ? TEXT("drops") : TEXT("hoods"));
+
+    GhostCyclistComp->UpdateKinematics(
+        DeltaTime,
+        BikePos,
+        Fwd.Rotation(),
+        PrGhostSpeedMs,
+        GhostCadence,
+        GhostPowerW,
+        GhostGrade,
+        0.0f,
+        GhostPosture);
 }
 
 void AAlpenRideLivingWorldActor::UpdateWorkoutArch()

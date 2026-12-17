@@ -65,6 +65,12 @@ struct FAlpenRideRiderPose
     UPROPERTY(BlueprintReadOnly) int32 WorkoutTotalRemainingSec = 0;
     UPROPERTY(BlueprintReadOnly) int32 WorkoutNextZone = 0;
     UPROPERTY(BlueprintReadOnly) double WorkoutArchDistM = -1.0;
+    // World visibility config & PR Phantom Ghost state
+    UPROPERTY(BlueprintReadOnly) bool bShowTraffic = true;
+    UPROPERTY(BlueprintReadOnly) bool bShowOtherRiders = true;
+    UPROPERTY(BlueprintReadOnly) bool bShowPrGhost = false;
+    UPROPERTY(BlueprintReadOnly) double PrGhostDistM = -1.0;
+    UPROPERTY(BlueprintReadOnly) float PrGhostSpeedMs = 0.0f;
 };
 
 USTRUCT(BlueprintType)

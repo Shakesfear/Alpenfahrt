@@ -658,6 +658,13 @@ app.MapGet("/api/rides", (AppDatabase database) => Results.Json(new
     rides = database.ListRides(),
 }, AlpenJson.Options));
 
+app.MapGet("/api/rides/{id}", (string id, AppDatabase database) =>
+{
+    var ride = database.GetRide(id);
+    if (ride == null) return Results.NotFound(new { error = "Ride not found" });
+    return Results.Json(new { ride }, AlpenJson.Options);
+});
+
 app.MapPost("/api/rides", async (
     HttpRequest req,
     AppDatabase database,

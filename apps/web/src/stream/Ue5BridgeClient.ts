@@ -27,6 +27,12 @@ export interface Ue5RiderPoseMessage {
   workoutTotalRemainingSec?: number;
   workoutNextZone?: number;
   workoutArchDistM?: number;
+  /** World visibility config & PR Phantom Ghost state mirrored to UE5 */
+  showTraffic?: boolean;
+  showOtherRiders?: boolean;
+  showPrGhost?: boolean;
+  prGhostDistM?: number;
+  prGhostSpeedMs?: number;
 }
 
 export type Ue5ResolutionPreset = 'auto' | '5120x1440' | '2560x1440' | '1920x1080';

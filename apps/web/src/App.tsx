@@ -91,6 +91,35 @@ function formatDuration(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
+/**
+ * Selects the user's fastest recorded PR ride on a given route:
+ * - Prefers full-route completions (>= 90% of route distance), picking shortest duration.
+ * - Otherwise picks the highest average speed (preferring rides >= 200 m so brief false-starts don't win).
+ */
+function selectFastestPrRide(
+  rides: readonly SavedRideSummary[],
+  routeId: string,
+  routeTotalDistanceM: number,
+): SavedRideSummary | null {
+  const candidates = rides.filter(
+    (r) => r.routeId === routeId && r.sampleCount >= 2 && r.durationSec >= 5 && r.totalDistanceM >= 10,
+  );
+  if (candidates.length === 0) return null;
+
+  const fullThreshold = routeTotalDistanceM * 0.9;
+  const fullCompletions =
+    routeTotalDistanceM >= 500 ? candidates.filter((r) => r.totalDistanceM >= fullThreshold) : [];
+  if (fullCompletions.length > 0) {
+    return [...fullCompletions].sort((a, b) => a.durationSec - b.durationSec)[0]!;
+  }
+
+  const meaningful = candidates.filter((r) => r.totalDistanceM >= 200);
+  const pool = meaningful.length > 0 ? meaningful : candidates;
+  return [...pool].sort(
+    (a, b) => b.totalDistanceM / Math.max(1, b.durationSec) - a.totalDistanceM / Math.max(1, a.durationSec),
+  )[0]!;
+}
+
 function interpolateLatLonAtDistance(
   route: RoutePackage,
   distanceM: number,
@@ -211,6 +240,8 @@ export const App: React.FC = () => {
   const [savingRide, setSavingRide] = useState(false);
   const [rideStatusMsg, setRideStatusMsg] = useState<string | null>(null);
   const [savedRides, setSavedRides] = useState<SavedRideSummary[]>([]);
+  const [activePrRide, setActivePrRide] = useState<SavedRideSummary | null>(null);
+  const [prGhostReady, setPrGhostReady] = useState(false);
   const [recoverableRide, setRecoverableRide] = useState<{
     routeId: string;
     routeName: string;
@@ -232,6 +263,9 @@ export const App: React.FC = () => {
     trainerDifficulty,
     cameraMode,
     showCockpit,
+    showTraffic,
+    showOtherRiders,
+    showPrGhost,
     graphicsQuality,
     renderEngine,
     paused,
@@ -257,6 +291,9 @@ export const App: React.FC = () => {
     setTrainerDifficulty,
     setCameraMode,
     setShowCockpit,
+    setShowTraffic,
+    setShowOtherRiders,
+    setShowPrGhost,
     setGraphicsQuality,
     setRenderEngine,
     setPaused,
@@ -496,24 +533,40 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [workoutSnapshot.status, bleManager, setErgTargetW]);
 
-  // Load most recent saved ride on the active route as a live translucent Ghost Pacer!
+  const isWorkoutActive = workoutSnapshot.status === 'running' || workoutSnapshot.status === 'paused';
+  const effectiveShowPrGhost = showPrGhost && !isWorkoutActive && prGhostReady;
+
+  // Sync persistent world visibility (vehicles, other riders, PR phantom ghost — automatically off in workouts)
   useEffect(() => {
-    if (!activeRoute) return;
-    const match = savedRides.find((r) => r.routeId === activeRoute.id && r.sampleCount >= 2);
-    if (!match) {
+    sceneRef.current?.setWorldVisibility(showTraffic, showOtherRiders, effectiveShowPrGhost);
+  }, [showTraffic, showOtherRiders, effectiveShowPrGhost]);
+
+  // Load the user's FASTEST recorded PR ride on the active route as the optional Phantom Ghost!
+  useEffect(() => {
+    if (!activeRoute) {
+      setActivePrRide(null);
+      setPrGhostReady(false);
+      sceneRef.current?.setGhostRideSamples([]);
+      return;
+    }
+    const fastest = selectFastestPrRide(savedRides, activeRoute.id, activeRoute.totalDistanceM);
+    setActivePrRide(fastest);
+    if (!fastest) {
+      setPrGhostReady(false);
       sceneRef.current?.setGhostRideSamples([]);
       return;
     }
     let cancelled = false;
-    void fetch(`/api/rides/${encodeURIComponent(match.id)}`)
+    void fetch(`/api/rides/${encodeURIComponent(fastest.id)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ride?: { samples?: Array<{ elapsedSec: number; distanceM: number }> } } | null) => {
         if (cancelled) return;
         const samples = data?.ride?.samples ?? [];
         sceneRef.current?.setGhostRideSamples(samples);
+        setPrGhostReady(samples.length >= 2);
       })
       .catch(() => {
-        // Ignore ghost load failure
+        if (!cancelled) setPrGhostReady(false);
       });
     return () => {
       cancelled = true;
@@ -597,6 +650,8 @@ export const App: React.FC = () => {
       const archDistM = showArch
         ? pose.distanceM + Math.max(5, Math.max(4.5, pose.speedMs) * wk.stepRemainingSec)
         : -1;
+      const ghost = sceneRef.current?.getGhostState() ?? { distanceM: null, speedMs: 0 };
+      const ghostVisible = cur.showPrGhost && !wkActive && ghost.distanceM !== null;
       client.sendRiderPose(
         {
           type: 'rider_pose',
@@ -609,6 +664,11 @@ export const App: React.FC = () => {
           workoutTotalRemainingSec: wkActive ? Math.round(wk.totalRemainingSec) : 0,
           workoutNextZone: wkActive ? (wk.nextStep?.zone ?? wk.activeZone) : 0,
           workoutArchDistM: archDistM,
+          showTraffic: cur.showTraffic,
+          showOtherRiders: cur.showOtherRiders,
+          showPrGhost: ghostVisible,
+          prGhostDistM: ghostVisible && ghost.distanceM !== null ? ghost.distanceM : -1,
+          prGhostSpeedMs: ghostVisible ? ghost.speedMs : 0,
         },
         nowMs,
         force,
@@ -1252,6 +1312,23 @@ export const App: React.FC = () => {
                 {bleStatus.trainer.lastSentGradePct.toFixed(1)}%
               </span>
             )}
+            {effectiveShowPrGhost && (() => {
+              const gDist = sceneRef.current?.getGhostState().distanceM ?? null;
+              if (gDist === null) return null;
+              const deltaM = Math.round((telemetry?.distanceM ?? 0) - gDist);
+              return (
+                <span
+                  className="chip"
+                  style={{
+                    background: 'rgba(6, 182, 212, 0.2)',
+                    borderColor: 'rgba(34, 211, 238, 0.5)',
+                    color: deltaM >= 0 ? '#67e8f9' : '#fde68a',
+                  }}
+                >
+                  PR Ghost: {deltaM >= 0 ? `+${deltaM} m ahead` : `${Math.abs(deltaM)} m behind`}
+                </span>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -1694,6 +1771,41 @@ export const App: React.FC = () => {
               {cameraMode === 'cockpit' && showCockpit
                 ? 'Handlebar Cockpit: On (GPS Head-Unit)'
                 : 'Handlebar Cockpit: Off'}
+            </button>
+
+            <div className="section-title">World &amp; Phantom Ghost</div>
+            <div className="exercise-bar">
+              <button
+                type="button"
+                className={showTraffic ? 'btn-secondary btn-active' : 'btn-secondary'}
+                style={{ fontSize: 11, padding: '6px 8px' }}
+                onClick={() => setShowTraffic(!showTraffic)}
+              >
+                {showTraffic ? 'Vehicles: On' : 'Vehicles: Off'}
+              </button>
+              <button
+                type="button"
+                className={showOtherRiders ? 'btn-secondary btn-active' : 'btn-secondary'}
+                style={{ fontSize: 11, padding: '6px 8px' }}
+                onClick={() => setShowOtherRiders(!showOtherRiders)}
+              >
+                {showOtherRiders ? 'Other Riders: On' : 'Other Riders: Off'}
+              </button>
+            </div>
+            <button
+              type="button"
+              className={showPrGhost && !isWorkoutActive ? 'btn-secondary btn-active' : 'btn-secondary'}
+              style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+              onClick={() => setShowPrGhost(!showPrGhost)}
+              title="Toggle translucent PR Phantom Rider pacing your fastest recorded ride on this route (automatically hidden during workouts)"
+            >
+              {showPrGhost
+                ? isWorkoutActive
+                  ? 'PR Phantom Ghost: On (Hidden in Workout)'
+                  : activePrRide
+                    ? `PR Phantom Ghost: On (${activePrRide.avgSpeedKmh.toFixed(1)} km/h · ${formatDuration(activePrRide.durationSec)})`
+                    : 'PR Phantom Ghost: On (No PR yet)'
+                : 'PR Phantom Ghost: Off'}
             </button>
 
             <div className="section-title">Renderer Engine</div>

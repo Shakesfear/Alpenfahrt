@@ -28,7 +28,11 @@ import { CameraRig, type CameraMode } from './CameraRig.js';
 import { ComputeForestSystem } from './ComputeForestSystem.js';
 import { ComputeGrassSystem } from './ComputeGrassSystem.js';
 import { GroundClutterSystem } from './GroundClutterSystem.js';
-import { LivingWorldSystem, type GhostRideSample } from './LivingWorldSystem.js';
+import {
+  interpolateGhostDistance,
+  LivingWorldSystem,
+  type GhostRideSample,
+} from './LivingWorldSystem.js';
 import { NatureSystem } from './NatureSystem.js';
 import {
   GRAPHICS_QUALITY_PRESETS,
@@ -153,6 +157,12 @@ export class SceneManager {
   private wasInsideTunnel = false;
   private tunnelExitExposureBoost = 1.0;
   private ghostElapsedSec = 0;
+  private ghostSamples: GhostRideSample[] = [];
+  private showTraffic = true;
+  private showOtherRiders = true;
+  private showGhost = true;
+  private currentGhostDistanceM: number | null = null;
+  private currentGhostSpeedMs = 0;
 
   private rafId: number | null = null;
   private lastTimeMs = 0;
@@ -404,8 +414,31 @@ export class SceneManager {
     this.ergActive = active;
   }
 
+  public setWorldVisibility(showTraffic: boolean, showOtherRiders: boolean, showGhost: boolean): void {
+    this.showTraffic = showTraffic;
+    this.showOtherRiders = showOtherRiders;
+    this.showGhost = showGhost;
+    this.livingWorld.setWorldVisibility(showTraffic, showOtherRiders, showGhost);
+    if (!showGhost) {
+      this.currentGhostDistanceM = null;
+      this.currentGhostSpeedMs = 0;
+    }
+  }
+
   public setGhostRideSamples(samples: GhostRideSample[]): void {
+    this.ghostSamples = samples;
     this.livingWorld.setGhostSamples(samples);
+    if (samples.length < 2) {
+      this.currentGhostDistanceM = null;
+      this.currentGhostSpeedMs = 0;
+    }
+  }
+
+  public getGhostState(): { distanceM: number | null; speedMs: number } {
+    return {
+      distanceM: this.showGhost ? this.currentGhostDistanceM : null,
+      speedMs: this.showGhost ? this.currentGhostSpeedMs : 0,
+    };
   }
 
   public resetGhostClock(): void {
@@ -459,6 +492,20 @@ export class SceneManager {
     const clamped = Math.max(0, Math.min(Math.max(0, this.route.totalDistanceM - 2), distanceM));
     this.physics.reset(clamped, this.paused ? 0 : Math.max(3, this.physics.getSpeedMs()));
     this.cameraRig.resetSmoothing();
+    // Sync PR ghost clock to match the teleported distance along the fastest recorded ride
+    if (this.ghostSamples.length >= 2) {
+      let matchedSec = 0;
+      for (let i = 0; i < this.ghostSamples.length; i++) {
+        if (this.ghostSamples[i]!.distanceM <= clamped) {
+          matchedSec = this.ghostSamples[i]!.elapsedSec;
+        } else {
+          break;
+        }
+      }
+      this.ghostElapsedSec = clamped <= 1 ? 0 : matchedSec;
+    } else {
+      this.ghostElapsedSec = 0;
+    }
 
     // Immediately push updated pose to UE5 & HUD even while paused so profile-bar clicks teleport instantly! (#9)
     const nowMs = performance.now();
@@ -616,6 +663,21 @@ export class SceneManager {
       }
 
       const dist = this.physics.getDistanceM();
+      const riderSpeed = this.physics.getSpeedMs();
+      // Advance PR Phantom Ghost clock once the rider starts moving (or after leaving km 0), in BOTH WebGPU & UE5 modes!
+      if (!this.paused && (dist > 1.0 || riderSpeed > 0.25)) {
+        this.ghostElapsedSec += dtSec;
+      }
+      if (this.showGhost && this.ghostSamples.length >= 2) {
+        const gDist = interpolateGhostDistance(this.ghostSamples, this.ghostElapsedSec);
+        const gNext = interpolateGhostDistance(this.ghostSamples, this.ghostElapsedSec + 1.0);
+        this.currentGhostDistanceM = gDist;
+        this.currentGhostSpeedMs =
+          gDist !== null && gNext !== null ? Math.max(0, Math.min(35, gNext - gDist)) : 0;
+      } else {
+        this.currentGhostDistanceM = null;
+        this.currentGhostSpeedMs = 0;
+      }
       const st = sampleRouteAtDistance(this.route, dist, this.stationScratch);
 
       if (this.renderSuspended) {
@@ -901,9 +963,7 @@ export class SceneManager {
         this.weather.wetness,
       );
       this.water.update(elapsedSec, this.weather.windSpeedMs, this.weather.windFromDeg);
-      if (!this.paused) {
-        this.ghostElapsedSec += dtSec;
-      }
+      this.livingWorld.setWorldVisibility(this.showTraffic, this.showOtherRiders, this.showGhost);
       this.livingWorld.update(
         dtSec,
         elapsedSec,

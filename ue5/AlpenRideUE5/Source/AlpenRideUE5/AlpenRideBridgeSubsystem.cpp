@@ -215,6 +215,19 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         if (Root->TryGetNumberField(TEXT("workoutArchDistM"), WkNum))
             LatestPose.WorkoutArchDistM = WkNum;
 
+        LatestPose.bShowTraffic = true;
+        LatestPose.bShowOtherRiders = true;
+        LatestPose.bShowPrGhost = false;
+        LatestPose.PrGhostDistM = -1.0;
+        LatestPose.PrGhostSpeedMs = 0.0f;
+        Root->TryGetBoolField(TEXT("showTraffic"), LatestPose.bShowTraffic);
+        Root->TryGetBoolField(TEXT("showOtherRiders"), LatestPose.bShowOtherRiders);
+        Root->TryGetBoolField(TEXT("showPrGhost"), LatestPose.bShowPrGhost);
+        if (Root->TryGetNumberField(TEXT("prGhostDistM"), WkNum))
+            LatestPose.PrGhostDistM = WkNum;
+        if (Root->TryGetNumberField(TEXT("prGhostSpeedMs"), WkNum))
+            LatestPose.PrGhostSpeedMs = static_cast<float>(WkNum);
+
         OnRiderPoseUpdated.Broadcast(LatestPose);
     }
     else if (MsgType == TEXT("route_ref"))

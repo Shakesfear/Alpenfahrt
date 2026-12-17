@@ -39,6 +39,41 @@ export const VIRTUAL_GEAR_RATIOS: ReadonlyArray<{
 
 export type RenderEngineMode = 'webgpu' | 'ue5';
 
+const WORLD_PREFS_KEY = 'alpenride_world_prefs_v1';
+
+interface WorldVisibilityPrefs {
+  showTraffic: boolean;
+  showOtherRiders: boolean;
+  showPrGhost: boolean;
+}
+
+function loadWorldPrefs(): WorldVisibilityPrefs {
+  try {
+    const raw = localStorage.getItem(WORLD_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<WorldVisibilityPrefs>;
+      return {
+        showTraffic: typeof p.showTraffic === 'boolean' ? p.showTraffic : true,
+        showOtherRiders: typeof p.showOtherRiders === 'boolean' ? p.showOtherRiders : true,
+        showPrGhost: typeof p.showPrGhost === 'boolean' ? p.showPrGhost : true,
+      };
+    }
+  } catch {
+    // ignore invalid storage
+  }
+  return { showTraffic: true, showOtherRiders: true, showPrGhost: true };
+}
+
+function saveWorldPrefs(prefs: WorldVisibilityPrefs): void {
+  try {
+    localStorage.setItem(WORLD_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+const initialWorldPrefs = loadWorldPrefs();
+
 export interface RouteSummaryItem {
   id: string;
   name: string;
@@ -58,6 +93,9 @@ interface RideStoreState {
   trainerDifficulty: number;
   cameraMode: CameraMode;
   showCockpit: boolean;
+  showTraffic: boolean;
+  showOtherRiders: boolean;
+  showPrGhost: boolean;
   graphicsQuality: GraphicsQuality;
   renderEngine: RenderEngineMode;
   riderProfile: RiderProfile;
@@ -84,6 +122,9 @@ interface RideStoreState {
   setTrainerDifficulty: (difficulty: number) => void;
   setCameraMode: (mode: CameraMode) => void;
   setShowCockpit: (show: boolean) => void;
+  setShowTraffic: (show: boolean) => void;
+  setShowOtherRiders: (show: boolean) => void;
+  setShowPrGhost: (show: boolean) => void;
   setGraphicsQuality: (quality: GraphicsQuality) => void;
   setRenderEngine: (engine: RenderEngineMode) => void;
   setRiderProfile: (profile: RiderProfile) => void;
@@ -113,6 +154,9 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   trainerDifficulty: 1.0,
   cameraMode: 'cockpit',
   showCockpit: false,
+  showTraffic: initialWorldPrefs.showTraffic,
+  showOtherRiders: initialWorldPrefs.showOtherRiders,
+  showPrGhost: initialWorldPrefs.showPrGhost,
   graphicsQuality: 'high',
   renderEngine: 'webgpu',
   riderProfile: loadSavedRiderProfile(),
@@ -153,6 +197,21 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
     set({ trainerDifficulty: Math.max(0, Math.min(1, trainerDifficulty)) }),
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setShowCockpit: (showCockpit) => set({ showCockpit }),
+  setShowTraffic: (showTraffic) =>
+    set((s) => {
+      saveWorldPrefs({ showTraffic, showOtherRiders: s.showOtherRiders, showPrGhost: s.showPrGhost });
+      return { showTraffic };
+    }),
+  setShowOtherRiders: (showOtherRiders) =>
+    set((s) => {
+      saveWorldPrefs({ showTraffic: s.showTraffic, showOtherRiders, showPrGhost: s.showPrGhost });
+      return { showOtherRiders };
+    }),
+  setShowPrGhost: (showPrGhost) =>
+    set((s) => {
+      saveWorldPrefs({ showTraffic: s.showTraffic, showOtherRiders: s.showOtherRiders, showPrGhost });
+      return { showPrGhost };
+    }),
   setGraphicsQuality: (graphicsQuality) => set({ graphicsQuality }),
   setRenderEngine: (renderEngine) => set({ renderEngine }),
   setRiderProfile: (profile) => {
