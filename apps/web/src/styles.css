@@ -162,6 +162,182 @@ body,
   text-overflow: ellipsis;
 }
 
+.metric-avg {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.metric-avg-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: #94a3b8;
+}
+
+.metric-avg strong {
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.metric-avg-unit {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.ghost-delta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: rgba(6, 182, 212, 0.12);
+  border: 1px solid rgba(34, 211, 238, 0.34);
+  font-variant-numeric: tabular-nums;
+}
+
+.ghost-delta-bar.ahead {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.42);
+}
+
+.ghost-delta-bar.behind {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+.ghost-delta-bar.empty {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.22);
+}
+
+.ghost-delta-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.ghost-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #22d3ee;
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.85);
+  flex-shrink: 0;
+}
+
+.ghost-delta-bar.ahead .ghost-dot {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+}
+
+.ghost-delta-bar.behind .ghost-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.ghost-delta-bar.empty .ghost-dot {
+  background: #64748b;
+  box-shadow: none;
+}
+
+.ghost-delta-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #e2e8f0;
+}
+
+.ghost-delta-ref {
+  font-size: 10px;
+  font-weight: 500;
+  color: #94a3b8;
+}
+
+.ghost-gap-track {
+  position: relative;
+  flex: 1;
+  min-width: 70px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ghost-gap-center {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: rgba(103, 232, 249, 0.8);
+}
+
+.ghost-gap-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #22d3ee;
+}
+
+.ghost-delta-bar.ahead .ghost-gap-fill {
+  background: linear-gradient(90deg, #06b6d4, #34d399);
+}
+
+.ghost-delta-bar.behind .ghost-gap-fill {
+  background: linear-gradient(90deg, #fb7185, #fbbf24);
+}
+
+.ghost-gap-marker {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: #f8fafc;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.55);
+}
+
+.ghost-delta-bar.ahead .ghost-gap-marker {
+  border-color: #34d399;
+}
+
+.ghost-delta-bar.behind .ghost-gap-marker {
+  border-color: #fbbf24;
+}
+
+.ghost-delta-value {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #67e8f9;
+  white-space: nowrap;
+}
+
+.ghost-delta-bar.ahead .ghost-delta-value {
+  color: #6ee7b7;
+}
+
+.ghost-delta-bar.behind .ghost-delta-value {
+  color: #fde68a;
+}
+
 .surface-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1429,7 +1605,7 @@ body,
 
 @media (max-width: 1479px) {
   .workout-hud {
-    top: 185px;
+    top: 204px;
     left: 50%;
     max-width: calc(100vw - 32px);
     min-width: 340px;

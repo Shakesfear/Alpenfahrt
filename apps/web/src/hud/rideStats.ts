@@ -1,0 +1,159 @@
+export interface GhostSamplePoint {
+  elapsedSec: number;
+  distanceM: number;
+}
+
+export interface RideAveragesAccumulator {
+  movingSec: number;
+  powerSum: number;
+  speedSum: number;
+  hrSec: number;
+  hrSum: number;
+}
+
+export interface RideAveragesSnapshot {
+  movingSec: number;
+  avgPowerW: number | null;
+  avgHeartRateBpm: number | null;
+  avgSpeedKmh: number | null;
+}
+
+export interface GhostGap {
+  /** Positive = rider is ahead of the PR ghost; negative = behind. */
+  deltaM: number;
+  /** Positive = rider is ahead in time (faster than PR); negative = behind; null once past the PR's final distance. */
+  deltaSec: number | null;
+  status: 'ahead' | 'behind' | 'even';
+  ghostFinished: boolean;
+  ghostTotalDistanceM: number;
+}
+
+const MIN_AVG_WINDOW_SEC = 0.25;
+
+export function createRideAverages(): RideAveragesAccumulator {
+  return {
+    movingSec: 0,
+    powerSum: 0,
+    speedSum: 0,
+    hrSec: 0,
+    hrSum: 0,
+  };
+}
+
+export function resetRideAverages(acc: RideAveragesAccumulator): void {
+  acc.movingSec = 0;
+  acc.powerSum = 0;
+  acc.speedSum = 0;
+  acc.hrSec = 0;
+  acc.hrSum = 0;
+}
+
+export function accumulateRideAverages(
+  acc: RideAveragesAccumulator,
+  dtSec: number,
+  powerW: number,
+  speedMs: number,
+  heartRateBpm: number | null,
+): void {
+  if (!Number.isFinite(dtSec) || dtSec <= 0) return;
+  acc.movingSec += dtSec;
+  acc.powerSum += Math.max(0, Number.isFinite(powerW) ? powerW : 0) * dtSec;
+  acc.speedSum += Math.max(0, Number.isFinite(speedMs) ? speedMs : 0) * dtSec;
+  if (heartRateBpm !== null && Number.isFinite(heartRateBpm) && heartRateBpm > 20) {
+    acc.hrSec += dtSec;
+    acc.hrSum += heartRateBpm * dtSec;
+  }
+}
+
+export function getRideAveragesSnapshot(acc: RideAveragesAccumulator): RideAveragesSnapshot {
+  if (acc.movingSec < MIN_AVG_WINDOW_SEC) {
+    return {
+      movingSec: 0,
+      avgPowerW: null,
+      avgHeartRateBpm: null,
+      avgSpeedKmh: null,
+    };
+  }
+  return {
+    movingSec: acc.movingSec,
+    avgPowerW: acc.powerSum / acc.movingSec,
+    avgHeartRateBpm: acc.hrSec >= MIN_AVG_WINDOW_SEC ? acc.hrSum / acc.hrSec : null,
+    avgSpeedKmh: (acc.speedSum / acc.movingSec) * 3.6,
+  };
+}
+
+/**
+ * Inverse interpolation: returns the elapsed time (seconds) when the ghost first reached `distanceM`.
+ * Returns `null` if fewer than 2 samples exist or if `distanceM` is beyond the ghost's recorded distance.
+ */
+export function interpolateGhostElapsedAtDistance(
+  samples: readonly GhostSamplePoint[],
+  distanceM: number,
+): number | null {
+  if (samples.length < 2) return null;
+  const first = samples[0]!;
+  const last = samples[samples.length - 1]!;
+  if (distanceM <= first.distanceM) return first.elapsedSec;
+  if (distanceM > last.distanceM) return null;
+
+  let lo = 0;
+  let hi = samples.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid]!.distanceM < distanceM) lo = mid;
+    else hi = mid;
+  }
+  const a = samples[lo]!;
+  const b = samples[hi]!;
+  const span = b.distanceM - a.distanceM;
+  if (span <= 1e-4) return a.elapsedSec;
+  const t = Math.max(0, Math.min(1, (distanceM - a.distanceM) / span));
+  return a.elapsedSec + (b.elapsedSec - a.elapsedSec) * t;
+}
+
+export function computeGhostGap(
+  samples: readonly GhostSamplePoint[],
+  riderDistanceM: number,
+  ghostDistanceM: number,
+  ghostElapsedSec: number,
+): GhostGap | null {
+  if (samples.length < 2) return null;
+  const ghostTotalDistanceM = samples[samples.length - 1]!.distanceM;
+  const deltaM = riderDistanceM - ghostDistanceM;
+  const ghostTimeAtRiderDist = interpolateGhostElapsedAtDistance(samples, riderDistanceM);
+  const deltaSec = ghostTimeAtRiderDist !== null ? ghostTimeAtRiderDist - ghostElapsedSec : null;
+  const ghostFinished = riderDistanceM > ghostTotalDistanceM;
+
+  let status: 'ahead' | 'behind' | 'even' = 'even';
+  if (deltaM >= 0.5 || (Math.abs(deltaM) < 0.5 && deltaSec !== null && deltaSec >= 0.5)) {
+    status = 'ahead';
+  } else if (deltaM <= -0.5 || (Math.abs(deltaM) < 0.5 && deltaSec !== null && deltaSec <= -0.5)) {
+    status = 'behind';
+  }
+
+  return {
+    deltaM,
+    deltaSec,
+    status,
+    ghostFinished,
+    ghostTotalDistanceM,
+  };
+}
+
+export function formatGhostDistance(deltaM: number): string {
+  const absM = Math.abs(deltaM);
+  if (absM < 999.5) return `${Math.round(absM)} m`;
+  return `${(absM / 1000).toFixed(2)} km`;
+}
+
+export function formatGapSeconds(deltaSec: number): string {
+  const absS = Math.round(Math.abs(deltaSec));
+  if (absS < 60) return `${absS} s`;
+  const hrs = Math.floor(absS / 3600);
+  const mins = Math.floor((absS % 3600) / 60);
+  const rem = absS % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}

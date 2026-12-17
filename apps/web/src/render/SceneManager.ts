@@ -18,6 +18,16 @@ import {
 } from '@swiss-cycling/shared';
 import { AudioEngine } from '../audio/AudioEngine.js';
 import {
+  accumulateRideAverages,
+  computeGhostGap,
+  createRideAverages,
+  getRideAveragesSnapshot,
+  interpolateGhostElapsedAtDistance,
+  resetRideAverages,
+  type GhostGap,
+  type RideAveragesSnapshot,
+} from '../hud/rideStats.js';
+import {
   loadSavedRiderProfile,
   riderProfileToPhysicsConfig,
   type RiderProfile,
@@ -163,6 +173,7 @@ export class SceneManager {
   private showGhost = true;
   private currentGhostDistanceM: number | null = null;
   private currentGhostSpeedMs = 0;
+  private readonly rideAverages = createRideAverages();
 
   private rafId: number | null = null;
   private lastTimeMs = 0;
@@ -316,6 +327,7 @@ export class SceneManager {
     safeCall(() => this.livingWorld.clear());
     this.livingWorld.buildForRoute(route);
     this.ghostElapsedSec = 0;
+    resetRideAverages(this.rideAverages);
     safeCall(() => this.nature.clear());
     this.nature.buildForRoute(route, this.origin);
     this.groundClutter.setRoute(route);
@@ -452,6 +464,8 @@ export class SceneManager {
     if (!showGhost) {
       this.currentGhostDistanceM = null;
       this.currentGhostSpeedMs = 0;
+    } else if (this.ghostSamples.length >= 2) {
+      this.currentGhostDistanceM = interpolateGhostDistance(this.ghostSamples, this.ghostElapsedSec);
     }
   }
 
@@ -461,6 +475,8 @@ export class SceneManager {
     if (samples.length < 2) {
       this.currentGhostDistanceM = null;
       this.currentGhostSpeedMs = 0;
+    } else if (this.showGhost) {
+      this.currentGhostDistanceM = interpolateGhostDistance(samples, this.ghostElapsedSec);
     }
   }
 
@@ -471,8 +487,31 @@ export class SceneManager {
     };
   }
 
+  public getGhostGap(): GhostGap | null {
+    if (!this.showGhost || this.currentGhostDistanceM === null || this.ghostSamples.length < 2) {
+      return null;
+    }
+    return computeGhostGap(
+      this.ghostSamples,
+      this.physics.getDistanceM(),
+      this.currentGhostDistanceM,
+      this.ghostElapsedSec,
+    );
+  }
+
   public resetGhostClock(): void {
     this.ghostElapsedSec = 0;
+    if (this.showGhost && this.ghostSamples.length >= 2) {
+      this.currentGhostDistanceM = interpolateGhostDistance(this.ghostSamples, 0);
+    }
+  }
+
+  public resetRideAverages(): void {
+    resetRideAverages(this.rideAverages);
+  }
+
+  public getRideAverages(): RideAveragesSnapshot {
+    return getRideAveragesSnapshot(this.rideAverages);
   }
 
   public triggerGearShiftAudio(direction: -1 | 1): void {
@@ -523,18 +562,14 @@ export class SceneManager {
     this.physics.reset(clamped, this.paused ? 0 : this.physics.getSpeedMs());
     this.cameraRig.resetSmoothing();
     // Sync PR ghost clock to match the teleported distance along the fastest recorded ride
-    if (this.ghostSamples.length >= 2) {
-      let matchedSec = 0;
-      for (let i = 0; i < this.ghostSamples.length; i++) {
-        if (this.ghostSamples[i]!.distanceM <= clamped) {
-          matchedSec = this.ghostSamples[i]!.elapsedSec;
-        } else {
-          break;
-        }
-      }
-      this.ghostElapsedSec = clamped <= 1 ? 0 : matchedSec;
+    if (this.ghostSamples.length >= 2 && clamped > 1) {
+      const matchedSec = interpolateGhostElapsedAtDistance(this.ghostSamples, clamped);
+      this.ghostElapsedSec = matchedSec ?? this.ghostSamples[this.ghostSamples.length - 1]!.elapsedSec;
     } else {
       this.ghostElapsedSec = 0;
+    }
+    if (this.showGhost && this.ghostSamples.length >= 2) {
+      this.currentGhostDistanceM = interpolateGhostDistance(this.ghostSamples, this.ghostElapsedSec);
     }
 
     // Immediately push updated pose to UE5 & HUD even while paused so profile-bar clicks teleport instantly! (#9)
@@ -686,6 +721,13 @@ export class SceneManager {
           },
           this.route,
           this.weather,
+        );
+        accumulateRideAverages(
+          this.rideAverages,
+          dtSec,
+          activePowerW,
+          this.physics.getSpeedMs(),
+          activeHeartRateBpm,
         );
       } else if (heldAtStandstill && this.physics.getSpeedMs() > 0) {
         this.physics.reset(this.physics.getDistanceM(), 0);

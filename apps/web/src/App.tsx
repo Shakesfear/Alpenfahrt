@@ -20,6 +20,7 @@ import {
 import { Ue5StreamViewport } from './components/Ue5StreamViewport.js';
 import { WorkoutHudOverlay } from './components/WorkoutHudOverlay.js';
 import { WorkoutLibraryModal } from './components/WorkoutLibraryModal.js';
+import { formatGapSeconds, formatGhostDistance } from './hud/rideStats.js';
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
@@ -580,12 +581,22 @@ export const App: React.FC = () => {
       sceneRef.current?.setGhostRideSamples([]);
       return;
     }
+    setPrGhostReady(false);
+    sceneRef.current?.setGhostRideSamples([]);
     let cancelled = false;
     void fetch(`/api/rides/${encodeURIComponent(fastest.id)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ride?: { samples?: Array<{ elapsedSec: number; distanceM: number }> } } | null) => {
         if (cancelled) return;
         const samples = data?.ride?.samples ?? [];
+        const st = useRideStore.getState();
+        const wk = workoutSnapshotRef.current;
+        const wkActive = wk.status === 'running' || wk.status === 'paused';
+        sceneRef.current?.setWorldVisibility(
+          st.showTraffic,
+          st.showOtherRiders,
+          st.showPrGhost && !wkActive && samples.length >= 2,
+        );
         sceneRef.current?.setGhostRideSamples(samples);
         setPrGhostReady(samples.length >= 2);
       })
@@ -881,6 +892,7 @@ export const App: React.FC = () => {
     setFinishedSummary(null);
     if (paused) setPaused(false);
     sceneRef.current?.resetGhostClock();
+    sceneRef.current?.resetRideAverages();
     recordingStartMsRef.current = Date.now();
     recordingRouteRef.current = { id: activeRoute.id, name: activeRoute.name };
     recordedSamplesRef.current = [];
@@ -1157,6 +1169,13 @@ export const App: React.FC = () => {
   const distKm = (telemetry?.distanceM ?? 0) / 1000;
   const headwindKmh = (telemetry?.headwindMs ?? 0) * 3.6;
   const airDensity = telemetry?.airDensityKgM3 ?? 1.225;
+  const rideAverages = sceneRef.current?.getRideAverages() ?? {
+    movingSec: 0,
+    avgPowerW: null,
+    avgHeartRateBpm: null,
+    avgSpeedKmh: null,
+  };
+  const ghostGap = effectiveShowPrGhost ? (sceneRef.current?.getGhostGap() ?? null) : null;
 
   return (
     <div className="viewport-root">
@@ -1248,6 +1267,11 @@ export const App: React.FC = () => {
             <div className="metric-sub">
               {(displayedPowerW / Math.max(35, riderProfile.weightKg)).toFixed(2)} W/kg · {displayedCadence} rpm
             </div>
+            <div className="metric-avg" title="Moving average power for this ride">
+              <span className="metric-avg-label">AVG</span>
+              <strong>{rideAverages.avgPowerW !== null ? Math.round(rideAverages.avgPowerW) : '--'}</strong>
+              {rideAverages.avgPowerW !== null && <span className="metric-avg-unit">W</span>}
+            </div>
           </div>
 
           <div
@@ -1271,6 +1295,13 @@ export const App: React.FC = () => {
                   : 'Connected'
                 : 'Click to pair'}
             </div>
+            <div className="metric-avg" title="Moving average heart rate for this ride">
+              <span className="metric-avg-label">AVG</span>
+              <strong>
+                {rideAverages.avgHeartRateBpm !== null ? Math.round(rideAverages.avgHeartRateBpm) : '--'}
+              </strong>
+              {rideAverages.avgHeartRateBpm !== null && <span className="metric-avg-unit">bpm</span>}
+            </div>
           </div>
 
           <div className="metric-card">
@@ -1283,6 +1314,13 @@ export const App: React.FC = () => {
               {telemetry?.isCornerBraking
                 ? 'Corner Assist'
                 : telemetry?.posture.replace('_', ' ') ?? 'hoods'}
+            </div>
+            <div className="metric-avg" title="Moving average speed for this ride">
+              <span className="metric-avg-label">AVG</span>
+              <strong>
+                {rideAverages.avgSpeedKmh !== null ? rideAverages.avgSpeedKmh.toFixed(1) : '--'}
+              </strong>
+              {rideAverages.avgSpeedKmh !== null && <span className="metric-avg-unit">km/h</span>}
             </div>
           </div>
 
@@ -1311,6 +1349,66 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {showPrGhost && !isWorkoutActive && (
+          ghostGap !== null ? (() => {
+            const norm = Math.tanh(ghostGap.deltaM / 120);
+            const markerPct = 50 + norm * 48;
+            const fillLeftPct = norm >= 0 ? 50 : markerPct;
+            const fillWidthPct = Math.abs(markerPct - 50);
+            const showTime = ghostGap.deltaSec !== null && Math.round(Math.abs(ghostGap.deltaSec)) > 0;
+            const gapLabel =
+              ghostGap.status === 'even'
+                ? 'EVEN · 0 m'
+                : ghostGap.status === 'ahead'
+                  ? `+${formatGhostDistance(ghostGap.deltaM)}${showTime ? ` · ${formatGapSeconds(ghostGap.deltaSec!)}` : ''} ahead`
+                  : `−${formatGhostDistance(ghostGap.deltaM)}${showTime ? ` · ${formatGapSeconds(ghostGap.deltaSec!)}` : ''} behind`;
+            return (
+              <div
+                className={`ghost-delta-bar ${ghostGap.status}`}
+                title={
+                  ghostGap.ghostFinished
+                    ? `Past PR ride end (${(ghostGap.ghostTotalDistanceM / 1000).toFixed(2)} km)`
+                    : activePrRide
+                      ? `Comparing against fastest PR ride (${activePrRide.avgSpeedKmh.toFixed(1)} km/h · ${formatDuration(activePrRide.durationSec)})`
+                      : 'Comparing against fastest PR ride on this route'
+                }
+              >
+                <div className="ghost-delta-left">
+                  <span className="ghost-dot" />
+                  <span className="ghost-delta-title">PR GHOST</span>
+                  {activePrRide && (
+                    <span className="ghost-delta-ref">
+                      {activePrRide.avgSpeedKmh.toFixed(1)} km/h
+                    </span>
+                  )}
+                </div>
+                <div className="ghost-gap-track" aria-hidden="true">
+                  <span className="ghost-gap-center" />
+                  <span
+                    className="ghost-gap-fill"
+                    style={{ left: `${fillLeftPct}%`, width: `${fillWidthPct}%` }}
+                  />
+                  <span className="ghost-gap-marker" style={{ left: `${markerPct}%` }} />
+                </div>
+                <div className="ghost-delta-value">
+                  {gapLabel}
+                  {ghostGap.ghostFinished && <span className="ghost-delta-ref"> · PR end</span>}
+                </div>
+              </div>
+            );
+          })() : (
+            <div className="ghost-delta-bar empty">
+              <div className="ghost-delta-left">
+                <span className="ghost-dot" />
+                <span className="ghost-delta-title">PR GHOST</span>
+              </div>
+              <div className="ghost-delta-ref">
+                {activePrRide ? 'Loading PR ride...' : 'No saved PR on this route yet'}
+              </div>
+            </div>
+          )
+        )}
 
         {telemetry && (
           <div className="surface-strip">
@@ -1343,23 +1441,6 @@ export const App: React.FC = () => {
                 {bleStatus.trainer.lastSentGradePct.toFixed(1)}%
               </span>
             )}
-            {effectiveShowPrGhost && (() => {
-              const gDist = sceneRef.current?.getGhostState().distanceM ?? null;
-              if (gDist === null) return null;
-              const deltaM = Math.round((telemetry?.distanceM ?? 0) - gDist);
-              return (
-                <span
-                  className="chip"
-                  style={{
-                    background: 'rgba(6, 182, 212, 0.2)',
-                    borderColor: 'rgba(34, 211, 238, 0.5)',
-                    color: deltaM >= 0 ? '#67e8f9' : '#fde68a',
-                  }}
-                >
-                  PR Ghost: {deltaM >= 0 ? `+${deltaM} m ahead` : `${Math.abs(deltaM)} m behind`}
-                </span>
-              );
-            })()}
           </div>
         )}
       </div>
