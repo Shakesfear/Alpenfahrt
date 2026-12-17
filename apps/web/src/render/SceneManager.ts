@@ -160,6 +160,7 @@ export class SceneManager {
   private targetPowerW = 0;
   private brakeInput = 0;
   private paused = false;
+  private autoPaused = true;
   private renderSuspended = false;
   private poseListener: ((pose: PoseStreamFrame, nowMs: number, force?: boolean) => void) | null = null;
   private virtualGearLabel = '50×17';
@@ -316,6 +317,7 @@ export class SceneManager {
     // Keep rider within 1.2 km of FloatingOrigin so Earth curvature (<0.11m) & LV95/ECEF alignment stay sub-decimeter
     this.origin = new FloatingOrigin(route.originLV95, 1200);
     this.physics.reset(0, 0);
+    this.autoPaused = true;
     safeCall(() => this.terrain.clear());
     this.terrain.setRoute(route);
     safeCall(() => this.road.clear());
@@ -394,6 +396,11 @@ export class SceneManager {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+  }
+
+  /** True when the ride is automatically paused because live power is 0 W. */
+  public isAutoPaused(): boolean {
+    return this.autoPaused;
   }
 
   /** Immediately halt the rider at the current route distance (e.g., when pairing a trainer). */
@@ -499,10 +506,20 @@ export class SceneManager {
     );
   }
 
-  public resetGhostClock(): void {
-    this.ghostElapsedSec = 0;
+  public resetGhostClock(syncToRider = false): void {
+    if (syncToRider && this.ghostSamples.length >= 2) {
+      const dist = this.physics.getDistanceM();
+      if (dist > 1) {
+        const matchedSec = interpolateGhostElapsedAtDistance(this.ghostSamples, dist);
+        this.ghostElapsedSec = matchedSec ?? this.ghostSamples[this.ghostSamples.length - 1]!.elapsedSec;
+      } else {
+        this.ghostElapsedSec = 0;
+      }
+    } else {
+      this.ghostElapsedSec = 0;
+    }
     if (this.showGhost && this.ghostSamples.length >= 2) {
-      this.currentGhostDistanceM = interpolateGhostDistance(this.ghostSamples, 0);
+      this.currentGhostDistanceM = interpolateGhostDistance(this.ghostSamples, this.ghostElapsedSec);
     }
   }
 
@@ -706,9 +723,12 @@ export class SceneManager {
             ? Math.round(62 + Math.min(40, activePowerW * 0.11))
             : 0;
       const activeHeartRateBpm = this.ble.getLiveHeartRateBpm();
-      const heldAtStandstill =
-        this.physics.getSpeedMs() < 0.05 && activePowerW <= 0 && activeCadenceRpm <= 0;
-      const stationary = this.paused || heldAtStandstill;
+      const nextAutoPaused = activePowerW <= 0;
+      if (nextAutoPaused !== this.autoPaused) {
+        this.autoPaused = nextAutoPaused;
+        this.lastHudEmitMs = 0; // Push HUD state immediately on auto-start / auto-pause
+      }
+      const stationary = this.paused || this.autoPaused;
 
       if (!stationary) {
         this.physics.advance(
@@ -729,8 +749,6 @@ export class SceneManager {
           this.physics.getSpeedMs(),
           activeHeartRateBpm,
         );
-      } else if (heldAtStandstill && this.physics.getSpeedMs() > 0) {
-        this.physics.reset(this.physics.getDistanceM(), 0);
       }
 
       // Send live gradient, headwind, Crr, Cw, and Tacx NEO Road Feel surface to paired trainer (~3 Hz debounced)
@@ -742,14 +760,13 @@ export class SceneManager {
           crr: simTarget.crr,
           cw: simTarget.cw,
           surface: simTarget.surface,
-          speedMs: this.physics.getSpeedMs(),
+          speedMs: stationary ? 0 : this.physics.getSpeedMs(),
         });
       }
 
       const dist = this.physics.getDistanceM();
-      const riderSpeed = this.physics.getSpeedMs();
-      // Advance PR Phantom Ghost clock once the rider starts moving (or after leaving km 0), in BOTH WebGPU & UE5 modes!
-      if (!this.paused && (dist > 1.0 || riderSpeed > 0.25)) {
+      // Advance PR Phantom Ghost clock only while actively riding (> 0 W and unpaused), in BOTH WebGPU & UE5 modes!
+      if (!stationary) {
         this.ghostElapsedSec += dtSec;
       }
       if (this.showGhost && this.ghostSamples.length >= 2) {
@@ -757,7 +774,7 @@ export class SceneManager {
         const gNext = interpolateGhostDistance(this.ghostSamples, this.ghostElapsedSec + 1.0);
         this.currentGhostDistanceM = gDist;
         this.currentGhostSpeedMs =
-          gDist !== null && gNext !== null ? Math.max(0, Math.min(35, gNext - gDist)) : 0;
+          !stationary && gDist !== null && gNext !== null ? Math.max(0, Math.min(35, gNext - gDist)) : 0;
       } else {
         this.currentGhostDistanceM = null;
         this.currentGhostSpeedMs = 0;
@@ -1069,7 +1086,7 @@ export class SceneManager {
         this.origin,
         daylight,
         this.ghostElapsedSec,
-        this.paused,
+        stationary,
       );
       if (this.workoutArchActive && this.workoutArchDistM >= 0 && this.route) {
         const clampedArchD = Math.min(this.route.totalDistanceM - 1, Math.max(0, this.workoutArchDistM));

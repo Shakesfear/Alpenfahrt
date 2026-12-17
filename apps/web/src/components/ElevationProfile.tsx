@@ -4,6 +4,7 @@ import type { RoutePackage } from '@swiss-cycling/shared';
 interface ElevationProfileProps {
   route: RoutePackage;
   currentDistanceM: number;
+  ghostDistanceM?: number | null;
   onJumpToDistance: (distanceM: number) => void;
 }
 
@@ -66,6 +67,7 @@ function sampleStationElevation(route: RoutePackage, distanceM: number): number 
 export const ElevationProfile: React.FC<ElevationProfileProps> = ({
   route,
   currentDistanceM,
+  ghostDistanceM = null,
   onJumpToDistance,
 }) => {
   const width = PROFILE_VIEW_WIDTH;
@@ -127,6 +129,14 @@ export const ElevationProfile: React.FC<ElevationProfileProps> = ({
   const riderX = padX + progress * (width - padX * 2);
   const riderEle = sampleStationElevation(route, currentDistanceM);
   const riderY = height - padY - ((riderEle - minEle) / eleSpan) * (height - padY * 2);
+
+  const ghostX =
+    ghostDistanceM !== null
+      ? padX + Math.max(0, Math.min(1, ghostDistanceM / totalD)) * (width - padX * 2)
+      : null;
+  const ghostEle = ghostDistanceM !== null ? sampleStationElevation(route, ghostDistanceM) : null;
+  const ghostY =
+    ghostEle !== null ? height - padY - ((ghostEle - minEle) / eleSpan) * (height - padY * 2) : null;
 
   const hoverX =
     hoverDistM !== null ? padX + Math.max(0, Math.min(1, hoverDistM / totalD)) * (width - padX * 2) : null;
@@ -231,6 +241,29 @@ export const ElevationProfile: React.FC<ElevationProfileProps> = ({
             strokeDasharray="2 2"
             pointerEvents="none"
           />
+        )}
+        {ghostX !== null && ghostY !== null && (
+          <>
+            <line
+              x1={ghostX}
+              y1={padY}
+              x2={ghostX}
+              y2={height - padY}
+              stroke="rgba(34,211,238,0.55)"
+              strokeWidth="1.2"
+              strokeDasharray="2 2"
+              pointerEvents="none"
+            />
+            <circle
+              cx={ghostX}
+              cy={ghostY}
+              r="3.8"
+              fill="#22d3ee"
+              stroke="#0f172a"
+              strokeWidth="1.2"
+              pointerEvents="none"
+            />
+          </>
         )}
         <line
           x1={riderX}

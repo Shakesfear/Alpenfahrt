@@ -6,6 +6,7 @@ import { lonLatToMercatorTileFrac } from '../render/quantizedMesh.js';
 interface MiniMapOverlayProps {
   route: RoutePackage;
   currentDistanceM: number;
+  ghostDistanceM?: number | null;
   headingRad: number;
   windFromDeg: number;
   windSpeedMs: number;
@@ -30,6 +31,7 @@ function buildTileUrl(layer: MapLayerStyle, z: number, x: number, y: number): st
 export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
   route,
   currentDistanceM,
+  ghostDistanceM = null,
   headingRad,
   windFromDeg,
   windSpeedMs,
@@ -243,6 +245,27 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
       ctx.lineWidth = 2;
       ctx.stroke();
 
+      // 2b. Live PR Phantom Ghost cyan marker (when active)
+      if (ghostDistanceM !== null && Number.isFinite(ghostDistanceM)) {
+        const clampedG = Math.max(0, Math.min(route.totalDistanceM, ghostDistanceM));
+        const gSt = sampleRouteAtDistance(route, clampedG, stationScratchRef.current);
+        const [gx, gy] = toScreen(gSt.lat, gSt.lon);
+        ctx.save();
+        ctx.translate(gx, gy);
+        ctx.beginPath();
+        ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.30)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // 3. Live Cyclist Position & Rotating Heading Arrow
       ctx.save();
       ctx.translate(rx, ry);
@@ -299,6 +322,7 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
     route,
     sampledPoints,
     currentDistanceM,
+    ghostDistanceM,
     headingRad,
     windFromDeg,
     windSpeedMs,

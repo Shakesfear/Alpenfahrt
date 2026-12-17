@@ -20,7 +20,7 @@ import {
 import { Ue5StreamViewport } from './components/Ue5StreamViewport.js';
 import { WorkoutHudOverlay } from './components/WorkoutHudOverlay.js';
 import { WorkoutLibraryModal } from './components/WorkoutLibraryModal.js';
-import { formatGapSeconds, formatGhostDistance } from './hud/rideStats.js';
+import { formatGapSeconds, formatGhostDistance, normalizeGhostSamples } from './hud/rideStats.js';
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
@@ -242,6 +242,11 @@ export const App: React.FC = () => {
   const [rideStatusMsg, setRideStatusMsg] = useState<string | null>(null);
   const [savedRides, setSavedRides] = useState<SavedRideSummary[]>([]);
   const [activePrRide, setActivePrRide] = useState<SavedRideSummary | null>(null);
+  const [activePrMovingStats, setActivePrMovingStats] = useState<{
+    durationSec: number;
+    avgSpeedKmh: number;
+    totalDistanceM: number;
+  } | null>(null);
   const [prGhostReady, setPrGhostReady] = useState(false);
   const [recoverableRide, setRecoverableRide] = useState<{
     routeId: string;
@@ -251,6 +256,7 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const recordingStartMsRef = useRef<number>(0);
+  const recordingActiveSecRef = useRef<number>(0);
   const recordingRouteRef = useRef<{ id: string; name: string } | null>(null);
   const recordedSamplesRef = useRef<RecordedRideSample[]>([]);
   const rideDistanceAccRef = useRef<number>(0);
@@ -521,7 +527,7 @@ export const App: React.FC = () => {
       lastTickMs = now;
 
       const st = useRideStore.getState();
-      if (st.paused) return;
+      if (st.paused || sceneRef.current?.isAutoPaused()) return;
 
       const engine = workoutEngineRef.current;
       if (!engine) return;
@@ -570,6 +576,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!activeRoute) {
       setActivePrRide(null);
+      setActivePrMovingStats(null);
       setPrGhostReady(false);
       sceneRef.current?.setGhostRideSamples([]);
       return;
@@ -577,10 +584,12 @@ export const App: React.FC = () => {
     const fastest = selectFastestPrRide(savedRides, activeRoute.id, activeRoute.totalDistanceM);
     setActivePrRide(fastest);
     if (!fastest) {
+      setActivePrMovingStats(null);
       setPrGhostReady(false);
       sceneRef.current?.setGhostRideSamples([]);
       return;
     }
+    setActivePrMovingStats(null);
     setPrGhostReady(false);
     sceneRef.current?.setGhostRideSamples([]);
     let cancelled = false;
@@ -588,20 +597,33 @@ export const App: React.FC = () => {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ride?: { samples?: Array<{ elapsedSec: number; distanceM: number }> } } | null) => {
         if (cancelled) return;
-        const samples = data?.ride?.samples ?? [];
+        const norm = normalizeGhostSamples(data?.ride?.samples ?? []);
         const st = useRideStore.getState();
         const wk = workoutSnapshotRef.current;
         const wkActive = wk.status === 'running' || wk.status === 'paused';
+        const ready = norm.samples.length >= 2;
         sceneRef.current?.setWorldVisibility(
           st.showTraffic,
           st.showOtherRiders,
-          st.showPrGhost && !wkActive && samples.length >= 2,
+          st.showPrGhost && !wkActive && ready,
         );
-        sceneRef.current?.setGhostRideSamples(samples);
-        setPrGhostReady(samples.length >= 2);
+        sceneRef.current?.setGhostRideSamples(norm.samples);
+        setActivePrMovingStats(
+          ready
+            ? {
+                durationSec: norm.movingDurationSec,
+                avgSpeedKmh: norm.avgSpeedKmh,
+                totalDistanceM: norm.totalDistanceM,
+              }
+            : null,
+        );
+        setPrGhostReady(ready);
       })
       .catch(() => {
-        if (!cancelled) setPrGhostReady(false);
+        if (!cancelled) {
+          setActivePrMovingStats(null);
+          setPrGhostReady(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -756,14 +778,28 @@ export const App: React.FC = () => {
     }
   }, [renderEngine, riderProfile]);
 
-  // 3b. 1 Hz Ride Recorder Sampler + 10 s localStorage crash-recovery checkpoint
+  // 3b. 1 Hz Ride Recorder Sampler + 10 s localStorage crash-recovery checkpoint (records only when > 0 W & unpaused)
   const captureRideSample = (): RecordedRideSample | null => {
     const state = useRideStore.getState();
     const route = state.activeRoute;
-    if (!route) return null;
+    if (!route || state.paused || sceneRef.current?.isAutoPaused()) return null;
     const tel = state.telemetry;
-    const now = Date.now();
-    const elapsedSec = Math.max(0, (now - recordingStartMsRef.current) / 1000);
+    const samplePowerW =
+      tel?.powerW ??
+      (bleManager.isTrainerConnected()
+        ? bleManager.getLivePowerW()
+        : bleManager.isTrainerConnecting()
+          ? 0
+          : state.powerW);
+    if (samplePowerW <= 0) return null;
+
+    if (recordedSamplesRef.current.length === 0) {
+      recordingStartMsRef.current = Date.now();
+      recordingActiveSecRef.current = 0;
+    } else {
+      recordingActiveSecRef.current += 1;
+    }
+    const elapsedSec = recordingActiveSecRef.current;
     const routeDist = tel?.distanceM ?? 0;
 
     if (lastSampleRouteDistRef.current !== null) {
@@ -784,13 +820,7 @@ export const App: React.FC = () => {
       elevationM: tel?.elevationM ?? geo.elevationM,
       distanceM: rideDistanceAccRef.current,
       speedMs: tel?.speedMs ?? 0,
-      powerW:
-        tel?.powerW ??
-        (bleManager.isTrainerConnected()
-          ? bleManager.getLivePowerW()
-          : bleManager.isTrainerConnecting()
-            ? 0
-            : state.powerW),
+      powerW: samplePowerW,
       cadenceRpm: tel?.cadenceRpm ?? 0,
       heartRateBpm: tel?.heartRateBpm ?? null,
       grade: tel?.grade ?? 0,
@@ -823,6 +853,26 @@ export const App: React.FC = () => {
     }, 1000);
     return () => window.clearInterval(interval);
   }, [isRecording]);
+
+  // 3c. Auto-start recording when power rises above 0 W (and capture initial sample immediately if armed at 0 W)
+  const liveActivePowerW = trainerConnecting
+    ? 0
+    : trainerConnected
+      ? bleStatus.trainer.powerW
+      : (telemetry?.powerW ?? 0);
+  const autoPaused = !paused && (sceneRef.current?.isAutoPaused() ?? liveActivePowerW <= 0);
+
+  useEffect(() => {
+    if (!activeRoute || paused || autoPaused || liveActivePowerW <= 0 || savingRide || finishedSummary) {
+      return;
+    }
+    if (!isRecording) {
+      handleStartRecording();
+    } else if (recordedSamplesRef.current.length === 0) {
+      captureRideSample();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRoute, paused, autoPaused, liveActivePowerW, savingRide, finishedSummary, isRecording]);
 
   async function refreshSavedRides() {
     try {
@@ -891,17 +941,25 @@ export const App: React.FC = () => {
     if (!activeRoute) return;
     setFinishedSummary(null);
     if (paused) setPaused(false);
-    sceneRef.current?.resetGhostClock();
+    sceneRef.current?.resetGhostClock(true);
     sceneRef.current?.resetRideAverages();
     recordingStartMsRef.current = Date.now();
+    recordingActiveSecRef.current = 0;
     recordingRouteRef.current = { id: activeRoute.id, name: activeRoute.name };
     recordedSamplesRef.current = [];
     rideDistanceAccRef.current = 0;
     lastSampleRouteDistRef.current = null;
     setRecordingElapsedSec(0);
     setRecordingDistM(0);
-    setRideStatusMsg('Exercise started — recording 1 Hz telemetry...');
-    captureRideSample();
+    const waitingForPower = sceneRef.current?.isAutoPaused() ?? true;
+    setRideStatusMsg(
+      waitingForPower
+        ? 'Armed — pedal (> 0 W) to start recording (auto-pauses at 0 W).'
+        : 'Exercise started — recording 1 Hz telemetry (auto-pauses at 0 W)...',
+    );
+    if (!waitingForPower) {
+      captureRideSample();
+    }
     setIsRecording(true);
   }
 
@@ -977,12 +1035,19 @@ export const App: React.FC = () => {
   }
 
   async function handleFinishExercise() {
-    captureRideSample();
+    if (!useRideStore.getState().paused && !sceneRef.current?.isAutoPaused() && recordedSamplesRef.current.length > 0) {
+      captureRideSample();
+    }
     setIsRecording(false);
-    setPaused(true);
     const meta = recordingRouteRef.current;
     const samples = [...recordedSamplesRef.current];
-    if (!meta || samples.length === 0) return;
+    if (!meta || samples.length === 0) {
+      setPaused(false);
+      setRideStatusMsg('No active pedaling recorded (> 0 W) — nothing saved.');
+      activeWorkoutMetaRef.current = { workoutName: null, planSessionId: null };
+      return;
+    }
+    setPaused(true);
     await saveRidePayload(
       {
         routeId: meta.id,
@@ -1078,6 +1143,9 @@ export const App: React.FC = () => {
       const data = (await res.json()) as { route: RoutePackage };
       setActiveRoute(data.route);
       sceneRef.current?.loadRoute(data.route);
+      if (useRideStore.getState().paused && useRideStore.getState().powerW === 0) {
+        setPaused(false);
+      }
       void fetchOsmBuildingsForRoute(data.route.id);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Failed to load route');
@@ -1107,6 +1175,9 @@ export const App: React.FC = () => {
       const data = (await res.json()) as { route: RoutePackage };
       setActiveRoute(data.route);
       sceneRef.current?.loadRoute(data.route);
+      if (useRideStore.getState().paused && useRideStore.getState().powerW === 0) {
+        setPaused(false);
+      }
       void fetchOsmBuildingsForRoute(data.route.id);
 
       const listRes = await fetch('/api/routes');
@@ -1176,6 +1247,9 @@ export const App: React.FC = () => {
     avgSpeedKmh: null,
   };
   const ghostGap = effectiveShowPrGhost ? (sceneRef.current?.getGhostGap() ?? null) : null;
+  const ghostDistanceM = effectiveShowPrGhost
+    ? (sceneRef.current?.getGhostState().distanceM ?? null)
+    : null;
 
   return (
     <div className="viewport-root">
@@ -1370,7 +1444,7 @@ export const App: React.FC = () => {
                   ghostGap.ghostFinished
                     ? `Past PR ride end (${(ghostGap.ghostTotalDistanceM / 1000).toFixed(2)} km)`
                     : activePrRide
-                      ? `Comparing against fastest PR ride (${activePrRide.avgSpeedKmh.toFixed(1)} km/h · ${formatDuration(activePrRide.durationSec)})`
+                      ? `Comparing against fastest PR ride (${(activePrMovingStats?.avgSpeedKmh ?? activePrRide.avgSpeedKmh).toFixed(1)} km/h · ${formatDuration(activePrMovingStats?.durationSec ?? activePrRide.durationSec)} moving)`
                       : 'Comparing against fastest PR ride on this route'
                 }
               >
@@ -1379,7 +1453,7 @@ export const App: React.FC = () => {
                   <span className="ghost-delta-title">PR GHOST</span>
                   {activePrRide && (
                     <span className="ghost-delta-ref">
-                      {activePrRide.avgSpeedKmh.toFixed(1)} km/h
+                      {(activePrMovingStats?.avgSpeedKmh ?? activePrRide.avgSpeedKmh).toFixed(1)} km/h
                     </span>
                   )}
                 </div>
@@ -1412,6 +1486,11 @@ export const App: React.FC = () => {
 
         {telemetry && (
           <div className="surface-strip">
+            {paused ? (
+              <span className="chip chip-paused">PAUSED · Press P to resume</span>
+            ) : autoPaused ? (
+              <span className="chip chip-paused">AUTO-PAUSED · Pedal (&gt; 0 W)</span>
+            ) : null}
             <span className={`chip chip-${telemetry.surface}`}>
               Surface: {telemetry.surface.toUpperCase()}
               {telemetry.surface !== 'asphalt' && trainerConnected && bleStatus.trainer.roadFeelEnabled
@@ -1658,7 +1737,13 @@ export const App: React.FC = () => {
                 onClick={handleStartRecording}
               >
                 <span className="rec-dot" />
-                {isRecording ? `Riding ${formatDuration(recordingElapsedSec)}` : 'Start Exercise'}
+                {isRecording
+                  ? paused
+                    ? `Paused ${formatDuration(recordingElapsedSec)}`
+                    : autoPaused
+                      ? `${recordingElapsedSec > 0 ? 'Paused' : 'Waiting'} ${formatDuration(recordingElapsedSec)} (0 W)`
+                      : `Riding ${formatDuration(recordingElapsedSec)}`
+                  : 'Start Exercise'}
               </button>
               <button
                 type="button"
@@ -1942,7 +2027,7 @@ export const App: React.FC = () => {
                 ? isWorkoutActive
                   ? 'PR Phantom Ghost: On (Hidden in Workout)'
                   : activePrRide
-                    ? `PR Phantom Ghost: On (${activePrRide.avgSpeedKmh.toFixed(1)} km/h · ${formatDuration(activePrRide.durationSec)})`
+                    ? `PR Phantom Ghost: On (${(activePrMovingStats?.avgSpeedKmh ?? activePrRide.avgSpeedKmh).toFixed(1)} km/h · ${formatDuration(activePrMovingStats?.durationSec ?? activePrRide.durationSec)})`
                     : 'PR Phantom Ghost: On (No PR yet)'
                 : 'PR Phantom Ghost: Off'}
             </button>
@@ -2054,6 +2139,7 @@ export const App: React.FC = () => {
           <MiniMapOverlay
             route={activeRoute}
             currentDistanceM={telemetry?.distanceM ?? 0}
+            ghostDistanceM={ghostDistanceM}
             headingRad={telemetry?.headingRad ?? 0}
             windFromDeg={weather.windFromDeg}
             windSpeedMs={weather.windSpeedMs}
@@ -2067,6 +2153,7 @@ export const App: React.FC = () => {
           <ElevationProfile
             route={activeRoute}
             currentDistanceM={telemetry?.distanceM ?? 0}
+            ghostDistanceM={ghostDistanceM}
             onJumpToDistance={(d) => sceneRef.current?.jumpToDistance(d)}
           />
         </div>

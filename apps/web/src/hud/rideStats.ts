@@ -82,6 +82,66 @@ export function getRideAveragesSnapshot(acc: RideAveragesAccumulator): RideAvera
   };
 }
 
+export interface NormalizedGhostRide {
+  samples: GhostSamplePoint[];
+  movingDurationSec: number;
+  totalDistanceM: number;
+  avgSpeedKmh: number;
+}
+
+/**
+ * Strips leading stationary wait-time (so the ghost launches immediately when you start moving)
+ * and collapses any mid-ride stationary pauses where distance did not advance.
+ */
+export function normalizeGhostSamples(raw: readonly GhostSamplePoint[]): NormalizedGhostRide {
+  if (raw.length < 2) {
+    return { samples: [], movingDurationSec: 0, totalDistanceM: 0, avgSpeedKmh: 0 };
+  }
+  const baseDist = raw[0]!.distanceM;
+  let firstMovingIdx = -1;
+  for (let i = 1; i < raw.length; i++) {
+    if (raw[i]!.distanceM - baseDist > 0.05) {
+      firstMovingIdx = i;
+      break;
+    }
+  }
+  if (firstMovingIdx < 0) {
+    return { samples: [], movingDurationSec: 0, totalDistanceM: 0, avgSpeedKmh: 0 };
+  }
+
+  const anchorIdx = firstMovingIdx - 1;
+  const anchorDist = raw[anchorIdx]!.distanceM;
+  const distOffset = anchorDist <= 1.0 ? anchorDist : 0;
+  let accElapsed = 0;
+  let prevRawTime = raw[anchorIdx]!.elapsedSec;
+  let prevRawDist = anchorDist;
+  const out: GhostSamplePoint[] = [{ elapsedSec: 0, distanceM: Math.max(0, anchorDist - distOffset) }];
+
+  for (let i = firstMovingIdx; i < raw.length; i++) {
+    const pt = raw[i]!;
+    const dt = pt.elapsedSec - prevRawTime;
+    const dd = pt.distanceM - prevRawDist;
+    prevRawTime = pt.elapsedSec;
+    if (dd < 0.01) {
+      // Collapse stationary pause interval without advancing elapsed ghost clock
+      continue;
+    }
+    prevRawDist = pt.distanceM;
+    accElapsed += dt > 0 && Number.isFinite(dt) ? dt : 0;
+    const dist = Math.max(out[out.length - 1]!.distanceM, pt.distanceM - distOffset);
+    out.push({ elapsedSec: accElapsed, distanceM: dist });
+  }
+
+  if (out.length < 2) {
+    return { samples: [], movingDurationSec: 0, totalDistanceM: 0, avgSpeedKmh: 0 };
+  }
+  const last = out[out.length - 1]!;
+  const movingDurationSec = last.elapsedSec;
+  const totalDistanceM = last.distanceM;
+  const avgSpeedKmh = movingDurationSec > 0.5 ? (totalDistanceM / movingDurationSec) * 3.6 : 0;
+  return { samples: out, movingDurationSec, totalDistanceM, avgSpeedKmh };
+}
+
 /**
  * Inverse interpolation: returns the elapsed time (seconds) when the ghost first reached `distanceM`.
  * Returns `null` if fewer than 2 samples exist or if `distanceM` is beyond the ghost's recorded distance.

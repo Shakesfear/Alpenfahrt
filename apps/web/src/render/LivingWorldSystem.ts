@@ -850,6 +850,7 @@ export class LivingWorldSystem {
   private ghostRig: ReturnType<typeof createCyclistRig> | null = null;
   private ghostSamples: GhostRideSample[] = [];
   private ghostDistanceM: number | null = null;
+  private ghostCrankPhase = 0;
   private showTraffic = true;
   private showOtherRiders = true;
   private showGhost = true;
@@ -1140,12 +1141,13 @@ export class LivingWorldSystem {
       if (gDist !== null && Math.abs(gDist - riderDistanceM) < 1200) {
         this.ghostRig.group.visible = true;
         this.placeObjectOnRoute(this.ghostRig.group, gDist, 1, 0.25, origin);
+        this.ghostCrankPhase += 9.0 * stepDt;
         this.updateCyclistLegs(
           this.ghostRig.leftThigh,
           this.ghostRig.leftShin,
           this.ghostRig.rightThigh,
           this.ghostRig.rightShin,
-          elapsedSec * 9.0,
+          this.ghostCrankPhase,
         );
         this.ghostRig.frontWheel.rotation.x -= 12 * stepDt;
         this.ghostRig.rearWheel.rotation.x -= 12 * stepDt;

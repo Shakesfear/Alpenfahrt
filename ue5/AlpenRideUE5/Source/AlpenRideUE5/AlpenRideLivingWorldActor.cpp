@@ -68,6 +68,15 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     GhostCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("GhostCyclistComp"));
     GhostCyclistComp->CreateSubobjects(this, Root, TEXT("GhostCyclist"));
 
+    GhostBeaconMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("GhostBeaconMesh"));
+    GhostBeaconMesh->SetupAttachment(Root);
+    GhostBeaconMesh->SetUsingAbsoluteLocation(true);
+    GhostBeaconMesh->SetUsingAbsoluteRotation(true);
+    GhostBeaconMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    GhostBeaconMesh->SetCastShadow(false);
+    GhostBeaconMesh->bAffectDistanceFieldLighting = false;
+    GhostBeaconMesh->SetVisibility(false);
+
     // Glowing 3D Overhead Workout Section Arch (projects on the road ahead during final 15s of an interval)
     WorkoutArchRoot = CreateDefaultSubobject<USceneComponent>(TEXT("WorkoutArchRoot"));
     WorkoutArchRoot->SetupAttachment(Root);
@@ -200,10 +209,24 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         FAlpenRideRiderProfile GhostProfile;
         GhostCyclistComp->SetRiderProfile(GhostProfile);
         GhostCyclistComp->InitializeVisuals(
-            FLinearColor(0.05f, 0.88f, 1.0f),
-            FLinearColor(0.32f, 0.98f, 1.0f),
+            FLinearColor(0.0f, 0.95f, 1.0f),
+            FLinearColor(0.35f, 1.0f, 1.0f),
             false);
         GhostCyclistComp->SetCyclistVisible(false);
+    }
+
+    if (GhostBeaconMesh)
+    {
+        if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+        {
+            GhostBeaconMesh->SetStaticMesh(Cube);
+            if (UMaterialInterface* BeaconMat = MakeColorMat(FLinearColor(0.04f, 1.0f, 1.0f)))
+            {
+                GhostBeaconMesh->SetMaterial(0, BeaconMat);
+            }
+            GhostBeaconMesh->SetWorldScale3D(FVector(0.28f, 0.28f, 0.28f));
+            GhostBeaconMesh->SetVisibility(false);
+        }
     }
 
     // Build 3D Overhead Workout Section Arch geometry
@@ -289,6 +312,8 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     bHasRoute = Route.Stations.Num() >= 2 && RouteTotalDistanceM > 50.0;
     RiderDistanceM = 0.0;
     PacerDistanceM = FMath::Min(42.0, RouteTotalDistanceM * 0.5);
+    SmoothPrGhostDistM = -1.0;
+    SetGhostVisible(false);
     SeedTrafficAroundRider(0.0);
 }
 
@@ -626,6 +651,27 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
         PacerPosture);
 }
 
+void AAlpenRideLivingWorldActor::SetGhostVisible(bool bVisible)
+{
+    if (GhostCyclistComp)
+    {
+        GhostCyclistComp->SetCyclistVisible(bVisible);
+    }
+    if (GhostBeaconMesh && GhostBeaconMesh->IsVisible() != bVisible)
+    {
+        GhostBeaconMesh->SetVisibility(bVisible);
+    }
+    if (bGhostCurrentlyVisible != bVisible)
+    {
+        bGhostCurrentlyVisible = bVisible;
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] PR Ghost %s (ghost=%.1fm, rider=%.1fm, speed=%.1fm/s)"),
+            bVisible ? TEXT("VISIBLE") : TEXT("HIDDEN"),
+            SmoothPrGhostDistM,
+            RiderDistanceM,
+            PrGhostSpeedMs);
+    }
+}
+
 void AAlpenRideLivingWorldActor::UpdatePrGhostCyclist(float DeltaTime)
 {
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
@@ -633,7 +679,7 @@ void AAlpenRideLivingWorldActor::UpdatePrGhostCyclist(float DeltaTime)
 
     if (!bShowPrGhost || TargetPrGhostDistM < 0.0 || TargetPrGhostDistM > RouteTotalDistanceM)
     {
-        GhostCyclistComp->SetCyclistVisible(false);
+        SetGhostVisible(false);
         return;
     }
 
@@ -652,20 +698,20 @@ void AAlpenRideLivingWorldActor::UpdatePrGhostCyclist(float DeltaTime)
     double EleM = 500.0;
     if (!RB->SampleRouteFrame(SmoothPrGhostDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
     {
-        GhostCyclistComp->SetCyclistVisible(false);
+        SetGhostVisible(false);
         return;
     }
 
     const bool bInRange = FMath::Abs(SmoothPrGhostDistM - RiderDistanceM) < 1200.0;
     if (!bInRange)
     {
-        GhostCyclistComp->SetCyclistVisible(false);
+        SetGhostVisible(false);
         return;
     }
 
-    GhostCyclistComp->SetCyclistVisible(true);
-    // Offset slightly left of the player's right-hand cycling line so side-by-side sprints never clip!
-    const float LatCm = 20.0f;
+    SetGhostVisible(true);
+    // Ride cleanly ~92-112 cm left of the player's +80 cm right-hand line so the ghost is easy to spot without clipping
+    const float LatCm = -FMath::Clamp(HalfWCm * 0.14f, 12.0f, 32.0f);
     const FVector BikePos = Pos + Right * LatCm + FVector(0.0, 0.0, 2.0);
     const float GhostGrade = FMath::Clamp(static_cast<float>(Fwd.Z), -0.20f, 0.20f);
     const float GhostCadence = (PrGhostSpeedMs > 1.0f) ? FMath::Clamp(66.0f + PrGhostSpeedMs * 2.2f, 62.0f, 102.0f) : 0.0f;
@@ -682,6 +728,15 @@ void AAlpenRideLivingWorldActor::UpdatePrGhostCyclist(float DeltaTime)
         GhostGrade,
         0.0f,
         GhostPosture);
+
+    if (GhostBeaconMesh)
+    {
+        GhostBeaconTimeSec += DeltaTime;
+        const float BobCm = (PrGhostSpeedMs > 0.1f) ? FMath::Sin(GhostBeaconTimeSec * 4.0f) * 6.0f : 0.0f;
+        GhostBeaconMesh->SetWorldLocationAndRotation(
+            BikePos + FVector(0.0, 0.0, 232.0f + BobCm),
+            FRotator(45.0f, FMath::Fmod(GhostBeaconTimeSec * 85.0f, 360.0f), 45.0f));
+    }
 }
 
 void AAlpenRideLivingWorldActor::UpdateWorkoutArch()

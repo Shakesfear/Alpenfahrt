@@ -355,6 +355,12 @@ body,
   color: #e2e8f0;
 }
 
+.chip-paused {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+
 .chip-cobblestone {
   background: rgba(245, 158, 11, 0.25);
   color: #fde68a;

@@ -83,6 +83,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Ghost")
     TObjectPtr<UAlpenRideCyclistComponent> GhostCyclistComp;
 
+    // Floating glowing cyan diamond beacon above the PR Phantom Ghost helmet so it stands out immediately
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Ghost")
+    TObjectPtr<UStaticMeshComponent> GhostBeaconMesh;
+
     // Glowing 3D Overhead Workout Section Transition Arch (visible in final 15s before each interval)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
     TObjectPtr<USceneComponent> WorkoutArchRoot;
@@ -113,6 +117,7 @@ private:
     void ClearAllTrafficInstances();
     void UpdateTraffic(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
+    void SetGhostVisible(bool bVisible);
     void UpdatePrGhostCyclist(float DeltaTime);
     void UpdateWorkoutArch();
 
@@ -139,7 +144,9 @@ private:
     bool bShowTraffic = true;
     bool bShowOtherRiders = true;
     bool bShowPrGhost = false;
+    bool bGhostCurrentlyVisible = false;
     double TargetPrGhostDistM = -1.0;
     double SmoothPrGhostDistM = -1.0;
     float PrGhostSpeedMs = 0.0f;
+    float GhostBeaconTimeSec = 0.0f;
 };

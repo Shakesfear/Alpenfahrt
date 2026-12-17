@@ -7,6 +7,7 @@ import {
   formatGhostDistance,
   getRideAveragesSnapshot,
   interpolateGhostElapsedAtDistance,
+  normalizeGhostSamples,
   resetRideAverages,
 } from './rideStats.js';
 
@@ -47,6 +48,28 @@ describe('PR Ghost gap calculation', () => {
     { elapsedSec: 12, distanceM: 100 },
     { elapsedSec: 22, distanceM: 200 },
   ];
+
+  it('trims leading stationary wait-time and collapses mid-ride pauses in PR samples', () => {
+    const raw = [
+      { elapsedSec: 0, distanceM: 0 },
+      { elapsedSec: 10, distanceM: 0 },
+      { elapsedSec: 28, distanceM: 0 },
+      { elapsedSec: 29, distanceM: 2 },
+      { elapsedSec: 39, distanceM: 102 },
+      { elapsedSec: 50, distanceM: 102 }, // 11 s mid-ride pause
+      { elapsedSec: 60, distanceM: 202 },
+    ];
+    const norm = normalizeGhostSamples(raw);
+    expect(norm.samples).toEqual([
+      { elapsedSec: 0, distanceM: 0 },
+      { elapsedSec: 1, distanceM: 2 },
+      { elapsedSec: 11, distanceM: 102 },
+      { elapsedSec: 21, distanceM: 202 },
+    ]);
+    expect(norm.movingDurationSec).toBe(21);
+    expect(norm.totalDistanceM).toBe(202);
+    expect(norm.avgSpeedKmh).toBeCloseTo((202 / 21) * 3.6, 4);
+  });
 
   it('handles flat 0 m start lines and inverse distance-to-time interpolation', () => {
     expect(interpolateGhostElapsedAtDistance(samples, 0)).toBe(0);
