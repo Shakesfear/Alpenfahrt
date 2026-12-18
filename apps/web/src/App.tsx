@@ -330,6 +330,59 @@ export const App: React.FC = () => {
     };
   }, [bleManager]);
 
+  // 0b. Persist BLE state transitions (and periodic WebGPU-mode snapshots) to server ble-debug.jsonl
+  const bleLastPostedKeyRef = useRef<string>('');
+  useEffect(() => {
+    const postSnapshot = (hadPrevious: boolean) => {
+      const st = bleManager.getStatus();
+      const dbg = bleManager.getChannelDebug();
+      if (st.trainer.state === 'idle' && st.hrm.state === 'idle' && !hadPrevious) return;
+      void fetch('/api/ble/debug', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          engine: renderEngine,
+          trainer: {
+            state: st.trainer.state,
+            src: st.trainer.activeTelemetrySource,
+            pkts: st.trainer.packetCount,
+            w: st.trainer.powerW,
+            cad: st.trainer.cadenceRpm,
+            err: st.trainer.error,
+          },
+          dbg,
+        }),
+      }).catch(() => {});
+    };
+
+    const channelsKey = bleStatus.trainer.channels.join('+');
+    const key = [
+      bleStatus.trainer.state,
+      bleStatus.trainer.error ?? '',
+      channelsKey,
+      bleStatus.hrm.state,
+      bleStatus.hrm.error ?? '',
+    ].join('|');
+    if (key !== bleLastPostedKeyRef.current) {
+      const hadPrevious = Boolean(bleLastPostedKeyRef.current);
+      bleLastPostedKeyRef.current = key;
+      postSnapshot(hadPrevious);
+    }
+
+    if (renderEngine === 'ue5') return;
+    if (bleStatus.trainer.state !== 'connected' && bleStatus.hrm.state !== 'connected') return;
+    const timer = window.setInterval(() => postSnapshot(true), 3000);
+    return () => window.clearInterval(timer);
+  }, [
+    bleManager,
+    renderEngine,
+    bleStatus.trainer.state,
+    bleStatus.trainer.error,
+    bleStatus.trainer.channels,
+    bleStatus.hrm.state,
+    bleStatus.hrm.error,
+  ]);
+
   // 1. Mount Three.js SceneManager
   useEffect(() => {
     const el = containerRef.current;
@@ -1612,19 +1665,68 @@ export const App: React.FC = () => {
                           ? `${bleStatus.trainer.state} — waiting for Tacx (0 W)`
                           : bleStatus.trainer.state}
                   </div>
+                  {(trainerConnected || bleStatus.trainer.state === 'error') &&
+                    (() => {
+                      const d = bleManager.getChannelDebug();
+                      const fmt = (
+                        label: string,
+                        s: { raw: number; w: number | null },
+                        err?: string,
+                      ) =>
+                        err
+                          ? `${label}:ERR`
+                          : s.raw > 0
+                            ? `${label}:${s.w ?? '-'}W(${s.raw})`
+                            : `${label}:0`;
+                      const parts = [
+                        fmt('CPS', d.cps, d.errs.cps),
+                        fmt('FTMS', d.ftms, d.errs.ftms),
+                        fmt('FE-C', d.fec, d.errs.fec),
+                      ];
+                      if (d.ctrlResp) parts.push(`ctrl:${d.ctrlResp}`);
+                      else if (d.errs.ctrl) parts.push('ctrl:ERR');
+                      return (
+                        <div
+                          className="ble-sub"
+                          style={{
+                            fontSize: 10,
+                            opacity: 0.78,
+                            fontFamily: 'ui-monospace, Consolas, monospace',
+                            wordBreak: 'break-word',
+                          }}
+                          title={JSON.stringify(d)}
+                        >
+                          {parts.join(' · ')}
+                        </div>
+                      );
+                    })()}
                 </div>
               </div>
               {trainerConnected ? (
-                <button
-                  className="btn-ble-disconnect"
-                  onClick={() => {
-                    setPowerW(0);
-                    sceneRef.current?.stopMotion();
-                    bleManager.disconnectTrainer();
-                  }}
-                >
-                  Disconnect
-                </button>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button
+                    className="btn-secondary"
+                    style={{ padding: '4px 7px', fontSize: 10 }}
+                    title="Reset GATT and re-subscribe BLE notifications without re-picking trainer"
+                    onClick={() => {
+                      setPowerW(0);
+                      sceneRef.current?.stopMotion();
+                      void bleManager.reconnectTrainer();
+                    }}
+                  >
+                    Re-sync
+                  </button>
+                  <button
+                    className="btn-ble-disconnect"
+                    onClick={() => {
+                      setPowerW(0);
+                      sceneRef.current?.stopMotion();
+                      bleManager.disconnectTrainer();
+                    }}
+                  >
+                    Disconnect
+                  </button>
+                </div>
               ) : bleStatus.trainer.state === 'connecting' ||
                 bleStatus.trainer.state === 'negotiating' ? (
                 <button

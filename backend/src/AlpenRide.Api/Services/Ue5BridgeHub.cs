@@ -27,12 +27,23 @@ public sealed class Ue5BridgeHub
     private readonly ConcurrentDictionary<string, WebSocket> _psStreamers = new();
 
     private readonly object _cacheLock = new();
+    private readonly object _bleLogLock = new();
+    private readonly string? _bleLogPath;
+    private string? _lastBleFingerprint;
+    private long _lastBleWriteMs;
+    private long _lastBleCheckMs;
+    private bool _bleWasActive;
     private string? _activeControllerId;
     private string? _lastRouteJson;
     private string? _lastRouteId;
     private string? _lastWeatherJson;
     private string? _lastProfileJson;
     private string? _lastUe5Info;
+
+    public Ue5BridgeHub(string? bleLogPath = null)
+    {
+        _bleLogPath = string.IsNullOrWhiteSpace(bleLogPath) ? null : bleLogPath;
+    }
 
     public Ue5BridgeStatus GetStatus()
     {
@@ -108,6 +119,10 @@ public sealed class Ue5BridgeHub
 
                     if (shouldForward)
                     {
+                        if (msgType == "rider_pose")
+                        {
+                            MaybeLogBleFromPose(msg);
+                        }
                         var outbound = NormalizeAndCacheOutboundState(msg, msgType);
                         await BroadcastToMapAsync(_ue5Sockets, outbound, ct);
                     }
@@ -297,6 +312,145 @@ public sealed class Ue5BridgeHub
             activeRouteId = st.ActiveRouteId,
         });
         await BroadcastToMapAsync(_laptopSockets, payload, ct);
+    }
+
+    public void RecordBleDebugJson(string rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(_bleLogPath) || string.IsNullOrWhiteSpace(rawJson)) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+            var line = JsonSerializer.Serialize(new
+            {
+                ts = DateTimeOffset.UtcNow.ToString("O"),
+                src = "http",
+                data = root,
+            });
+            AppendBleLogLine(line);
+        }
+        catch
+        {
+            // Ignore malformed diagnostic payload
+        }
+    }
+
+    public string[] ReadRecentBleDebugLines(int tail = 80)
+    {
+        if (string.IsNullOrWhiteSpace(_bleLogPath) || !File.Exists(_bleLogPath)) return [];
+        int count = Math.Clamp(tail, 1, 500);
+        lock (_bleLogLock)
+        {
+            try
+            {
+                return File.ReadLines(_bleLogPath).TakeLast(count).ToArray();
+            }
+            catch
+            {
+                return [];
+            }
+        }
+    }
+
+    private void MaybeLogBleFromPose(string json)
+    {
+        if (string.IsNullOrWhiteSpace(_bleLogPath)) return;
+        if (!json.Contains("\"bleState\"", StringComparison.Ordinal)) return;
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool isError = json.Contains("\"bleState\":\"error\"", StringComparison.Ordinal);
+        if (!isError && nowMs - Volatile.Read(ref _lastBleCheckMs) < 200) return;
+        Volatile.Write(ref _lastBleCheckMs, nowMs);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var bleState = r.TryGetProperty("bleState", out var bs) ? bs.GetString() ?? "idle" : "idle";
+            var bleSrc = r.TryGetProperty("bleSrc", out var src) ? src.GetString() ?? "none" : "none";
+            var blePowerW = r.TryGetProperty("blePowerW", out var pw) && pw.TryGetDouble(out var pwv) ? Math.Round(pwv) : 0;
+            var bleCad = r.TryGetProperty("bleCadence", out var cd) && cd.TryGetDouble(out var cdv) ? Math.Round(cdv) : 0;
+            var blePkts = r.TryGetProperty("blePkts", out var pk) && pk.TryGetInt32(out var pkv) ? pkv : 0;
+            var paused = r.TryGetProperty("isPaused", out var ip) && ip.ValueKind == JsonValueKind.True;
+            var autoPaused = r.TryGetProperty("isAutoPaused", out var ap) && ap.ValueKind == JsonValueKind.True;
+            var distM = r.TryGetProperty("distanceM", out var dm) && dm.TryGetDouble(out var dmv) ? Math.Round(dmv, 1) : 0;
+            var grade = r.TryGetProperty("grade", out var gr) && gr.TryGetDouble(out var grv) ? Math.Round(grv * 100, 1) : 0;
+            bool hasDbg = r.TryGetProperty("bleDbg", out var dbg) && dbg.ValueKind == JsonValueKind.Object;
+
+            string hrmSt = hasDbg && dbg.TryGetProperty("hrm", out var hm) && hm.TryGetProperty("st", out var hms)
+                ? hms.GetString() ?? "idle"
+                : "idle";
+            bool active = bleState != "idle" || hrmSt != "idle";
+
+            string ch = hasDbg && dbg.TryGetProperty("ch", out var chp) ? chp.GetString() ?? "" : "";
+            string ctrlResp = hasDbg && dbg.TryGetProperty("ctrlResp", out var cr) ? cr.GetString() ?? "" : "";
+            string errs = hasDbg && dbg.TryGetProperty("errs", out var er) ? er.GetRawText() : "";
+            string ftmsHex = hasDbg && dbg.TryGetProperty("ftms", out var f) && f.TryGetProperty("hex", out var fh) ? fh.GetString() ?? "" : "";
+            string cpsHex = hasDbg && dbg.TryGetProperty("cps", out var c) && c.TryGetProperty("hex", out var chx) ? chx.GetString() ?? "" : "";
+            string fecHex = hasDbg && dbg.TryGetProperty("fec", out var fe) && fe.TryGetProperty("hex", out var feh) ? feh.GetString() ?? "" : "";
+
+            string coreKey = $"{bleState}|{bleSrc}|{ch}|{ctrlResp}|{errs}|{hrmSt}|{paused}|{autoPaused}";
+            string fullKey = $"{coreKey}|{blePowerW}|{bleCad}|{blePkts > 0}|{ftmsHex}|{cpsHex}|{fecHex}";
+
+            lock (_bleLogLock)
+            {
+                if (!active && !_bleWasActive) return;
+                bool coreChanged = _lastBleFingerprint == null || !_lastBleFingerprint.StartsWith(coreKey + "|", StringComparison.Ordinal);
+                bool anyChanged = !string.Equals(_lastBleFingerprint, fullKey, StringComparison.Ordinal);
+                long sinceWrite = nowMs - _lastBleWriteMs;
+                if (!coreChanged && !(anyChanged && sinceWrite >= 400) && !(active && sinceWrite >= 15_000))
+                {
+                    return;
+                }
+                _bleWasActive = active;
+                _lastBleFingerprint = fullKey;
+                _lastBleWriteMs = nowMs;
+            }
+
+            var line = JsonSerializer.Serialize(new
+            {
+                ts = DateTimeOffset.UtcNow.ToString("O"),
+                src = "ws",
+                bleState,
+                bleSrc,
+                blePowerW,
+                bleCad,
+                blePkts,
+                paused,
+                autoPaused,
+                distM,
+                gradePct = grade,
+                bleDbg = hasDbg ? (JsonElement?)dbg : null,
+            });
+            AppendBleLogLine(line);
+        }
+        catch
+        {
+            // Never disrupt pose relay
+        }
+    }
+
+    private void AppendBleLogLine(string line)
+    {
+        if (string.IsNullOrWhiteSpace(_bleLogPath)) return;
+        lock (_bleLogLock)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(_bleLogPath);
+                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                if (File.Exists(_bleLogPath) && new FileInfo(_bleLogPath).Length > 2 * 1024 * 1024)
+                {
+                    var prev = _bleLogPath + ".prev";
+                    File.Move(_bleLogPath, prev, overwrite: true);
+                }
+                File.AppendAllText(_bleLogPath, line + Environment.NewLine, Encoding.UTF8);
+            }
+            catch
+            {
+                // Ignore disk errors
+            }
+        }
     }
 
     private static string? TryGetStringProperty(string json, string prop)

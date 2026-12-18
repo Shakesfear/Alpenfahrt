@@ -91,7 +91,10 @@ builder.Services.AddSingleton<TileProxyService>();
 builder.Services.AddSingleton<TerrainTileService>();
 builder.Services.AddSingleton<SwissVectorService>();
 builder.Services.AddSingleton<OsmRoadClassifierService>();
-builder.Services.AddSingleton<Ue5BridgeHub>();
+var bleLogPath = string.Equals(dbPath, ":memory:", StringComparison.OrdinalIgnoreCase)
+    ? null
+    : Path.Combine(dataDir, "ble-debug.jsonl");
+builder.Services.AddSingleton(_ => new Ue5BridgeHub(bleLogPath));
 builder.Services.AddSingleton<TrainingAnalyticsService>();
 builder.Services.AddSingleton<TrainingPlanService>();
 builder.Services.AddSingleton<StravaService>();
@@ -201,6 +204,19 @@ app.MapGet("/api/host-info", () =>
 });
 
 app.MapGet("/api/ue5/status", (Ue5BridgeHub hub) => Results.Json(hub.GetStatus(), AlpenJson.Options));
+
+app.MapPost("/api/ble/debug", async (HttpRequest req, Ue5BridgeHub hub, CancellationToken ct) =>
+{
+    if (req.ContentLength is > 16 * 1024) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    using var reader = new StreamReader(req.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+    var body = await reader.ReadToEndAsync(ct);
+    if (body.Length > 16 * 1024) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    hub.RecordBleDebugJson(body);
+    return Results.NoContent();
+});
+
+app.MapGet("/api/ble/debug", (Ue5BridgeHub hub, int? tail) =>
+    Results.Json(new { lines = hub.ReadRecentBleDebugLines(tail ?? 80) }, AlpenJson.Options));
 
 app.Map("/ws/sim", async (HttpContext ctx, Ue5BridgeHub hub) =>
 {

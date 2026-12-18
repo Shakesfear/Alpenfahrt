@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using AlpenRide.Api.Services;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
@@ -51,6 +52,28 @@ public sealed class Ue5BridgeTests : IClassFixture<WebApplicationFactory<Program
         Assert.Equal("route_loaded", routeDoc.RootElement.GetProperty("type").GetString());
         Assert.Equal("swiss-gotthard-tremola", routeDoc.RootElement.GetProperty("routeId").GetString());
         Assert.True(routeDoc.RootElement.GetProperty("stations").GetArrayLength() > 100);
+    }
+
+    [Fact]
+    public void Ue5BridgeHub_PersistsAndReadsBackBleDebugJsonl()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"alpenride_ble_{Guid.NewGuid():N}");
+        var logPath = Path.Combine(tempDir, "ble-debug.jsonl");
+        try
+        {
+            var hub = new Ue5BridgeHub(logPath);
+            hub.RecordBleDebugJson("{\"trainer\":{\"state\":\"connected\",\"w\":0},\"dbg\":{\"ch\":\"FTMS\"}}");
+            hub.RecordBleDebugJson("not-json");
+            var lines = hub.ReadRecentBleDebugLines(10);
+            Assert.Single(lines);
+            using var doc = JsonDocument.Parse(lines[0]);
+            Assert.Equal("http", doc.RootElement.GetProperty("src").GetString());
+            Assert.Equal("FTMS", doc.RootElement.GetProperty("data").GetProperty("dbg").GetProperty("ch").GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
     }
 
     private static async Task SendTextAsync(WebSocket ws, string text, CancellationToken ct)

@@ -342,4 +342,88 @@ describe('BleDeviceManager ERG Mode & Status', () => {
       }
     }
   });
+
+  it('resets a stale GATT handle without auto-reconnect, subscribes CPS first, records errors, and suppresses idle sim floods', async () => {
+    const mgr = new BleDeviceManager();
+    const order: string[] = [];
+    let disconnects = 0;
+    let connects = 0;
+    const deviceTarget = new EventTarget();
+    const cpsChar = new EventTarget();
+    Object.assign(cpsChar, {
+      startNotifications: async () => {
+        order.push('cps:notify');
+        return cpsChar;
+      },
+      stopNotifications: async () => cpsChar,
+    });
+    const gatt = {
+      connected: true,
+      disconnect: () => {
+        disconnects++;
+        gatt.connected = false;
+        deviceTarget.dispatchEvent(new Event('gattserverdisconnected'));
+      },
+      connect: async () => {
+        connects++;
+        gatt.connected = true;
+        return gatt;
+      },
+      getPrimaryService: async (uuid: string | number) => {
+        order.push(`svc:${String(uuid)}`);
+        if (uuid === 0x1818) {
+          return {
+            getCharacteristic: async () => cpsChar,
+          };
+        }
+        throw new Error('service missing');
+      },
+    };
+    const fakeDevice = Object.assign(deviceTarget, { id: 'tacx-1', name: 'Tacx NEO Bike', gatt });
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'bluetooth');
+    Object.defineProperty(globalThis.navigator, 'bluetooth', {
+      configurable: true,
+      value: { requestDevice: async () => fakeDevice },
+    });
+    try {
+      await mgr.connectTrainer();
+      expect(disconnects).toBe(1);
+      expect(connects).toBe(1);
+      expect(order[0]).toBe(`svc:${0x1818}`);
+      expect(mgr.isTrainerConnected()).toBe(true);
+      const dbg = mgr.getChannelDebug();
+      expect(dbg.wasConn).toBe(true);
+      expect(dbg.ch).toBe('CPS');
+      expect(dbg.errs.cps).toBeUndefined();
+      expect(dbg.errs.ftms).toContain('service missing');
+      expect(dbg.errs.fec).toContain('service missing');
+
+      // Initial simulation target writes once; repeated stationary identical target is suppressed
+      const writes: Uint8Array[] = [];
+      const internal = mgr as unknown as {
+        ftmsControlChar: { writeValueWithoutResponse: (d: Uint8Array) => Promise<void>; properties: { writeWithoutResponse: boolean } };
+        lastSimSentMs: number;
+      };
+      internal.ftmsControlChar = {
+        properties: { writeWithoutResponse: true },
+        writeValueWithoutResponse: async (d: Uint8Array) => {
+          writes.push(d);
+        },
+      };
+      mgr.sendSimulationTarget({ effectiveGrade: 0.02, headwindMs: 0, crr: 0.004, cw: 0.21, surface: 'asphalt', speedMs: 0 });
+      await Promise.resolve();
+      expect(writes).toHaveLength(1);
+      // Even well past the 8 s keepalive, identical stationary target must NOT flood BLE writes
+      internal.lastSimSentMs = performance.now() - 20_000;
+      mgr.sendSimulationTarget({ effectiveGrade: 0.02, headwindMs: 0, crr: 0.004, cw: 0.21, surface: 'asphalt', speedMs: 0 });
+      await Promise.resolve();
+      expect(writes).toHaveLength(1);
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis.navigator, 'bluetooth', origDesc);
+      } else {
+        delete (globalThis.navigator as unknown as { bluetooth?: unknown }).bluetooth;
+      }
+    }
+  });
 });
