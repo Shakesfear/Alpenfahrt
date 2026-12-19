@@ -79,7 +79,7 @@ export function createAlpineAerialFogNode() {
   const outdoorFactor = clamp(
     float(1.0).sub(float(1.0).sub(rayleighT).mul(float(1.0).sub(valleyT))),
     0.0,
-    0.92,
+    0.985,
   );
 
   // 3. Directional Mie forward scattering (warm sun-side halo, cool glacier-blue shadow valleys)
@@ -93,7 +93,7 @@ export function createAlpineAerialFogNode() {
     mix(
       SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor,
       SHARED_AERIAL_UNIFORMS.uAtmoZenithColor,
-      0.34,
+      0.14,
     ),
     smoothstep(600.0, 9000.0, dist),
   );
@@ -157,14 +157,14 @@ const ATMO_FRAG_FOG = /* glsl */ `
   float belowFogTop = clamp((uAtmoFogTopEleM - (fragEleM * 0.65 + camEleM * 0.35)) / 260.0, 0.0, 1.0);
   float valleyT = 1.0 - exp(-atmoDist * uAtmoValleyDensity * belowFogTop * belowFogTop);
 
-  float atmoMix = clamp(1.0 - (1.0 - rayleighT) * (1.0 - valleyT), 0.0, 0.92);
+  float atmoMix = clamp(1.0 - (1.0 - rayleighT) * (1.0 - valleyT), 0.0, 0.985);
 
   float sunCos = clamp(dot(atmoViewDir, normalize(uAtmoSunDir)), 0.0, 1.0);
   float s2 = sunCos * sunCos;
   float mieWide = s2 * s2;
   float mieTight = mieWide * mieWide;
 
-  vec3 distantBlue = mix(uAtmoHorizonColor, mix(uAtmoHorizonColor, uAtmoZenithColor, 0.34), smoothstep(600.0, 9000.0, atmoDist));
+  vec3 distantBlue = mix(uAtmoHorizonColor, mix(uAtmoHorizonColor, uAtmoZenithColor, 0.14), smoothstep(600.0, 9000.0, atmoDist));
   vec3 scatterCol = distantBlue + uAtmoSunColor * (mieWide * 0.24 + mieTight * 0.32) * uAtmoDaylight * (1.0 - valleyT * 0.5);
 
   vec3 outdoorCol = mix(gl_FragColor.rgb, scatterCol, atmoMix);

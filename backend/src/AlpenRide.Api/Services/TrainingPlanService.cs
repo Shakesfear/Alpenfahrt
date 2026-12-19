@@ -141,7 +141,8 @@ public sealed class TrainingPlanService
                 "Recovery" => Math.Round(hoursPerWeek * 0.65, 1),
                 "Adaptation" => Math.Round(hoursPerWeek * 0.75, 1),
                 "Taper" => Math.Round(hoursPerWeek * (weekNum == totalWeeks ? 0.52 : 0.68), 1),
-                _ => Math.Round(Math.Clamp(weekTargetTss / avgTssPerHour, hoursPerWeek * 0.78, hoursPerWeek * 1.04), 1),
+                // Allow ramp-rate-capped weeks to drop below 78% of target hours for low-CTL athletes
+                _ => Math.Round(Math.Clamp(weekTargetTss / avgTssPerHour, Math.Min(3.0, hoursPerWeek * 0.45), hoursPerWeek * 1.04), 1),
             };
 
             var sessions = BuildWeekSessions(
@@ -297,8 +298,12 @@ public sealed class TrainingPlanService
         if (sessionsPerWeek >= 5) activeDays.Add(easyDay1);
         if (sessionsPerWeek >= 6) activeDays.Add(easyDay2);
 
-        // Total available weekly minutes
-        int totalMin = Math.Max(120, (int)Math.Round(weekHours * 60.0));
+        // Scale total weekly minutes softly if individual session clamps diverge substantially from weekTargetTss
+        double estTssPerMin = phase is "Recovery" or "Taper" or "Adaptation" ? 0.85 : 1.02;
+        int tssBoundMin = weekTargetTss > 0
+            ? Math.Max(120, (int)Math.Round(weekTargetTss / estTssPerMin))
+            : int.MaxValue;
+        int totalMin = Math.Max(120, Math.Min((int)Math.Round(weekHours * 60.0), (int)Math.Round(tssBoundMin * 1.15)));
         bool isRecoveryOrTaper = phase is "Recovery" or "Taper" or "Adaptation";
         bool isFinalEventWeek = phase == "Taper" && weekNum == totalWeeks;
 

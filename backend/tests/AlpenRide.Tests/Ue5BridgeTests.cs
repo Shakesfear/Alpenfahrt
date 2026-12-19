@@ -7,11 +7,47 @@ using Xunit;
 
 namespace AlpenRide.Tests;
 
-public sealed class Ue5BridgeTests : IClassFixture<WebApplicationFactory<Program>>
-{
-    private readonly WebApplicationFactory<Program> _factory;
+[CollectionDefinition("AlpenRideApi")]
+public sealed class AlpenRideApiCollection : ICollectionFixture<IsolatedAlpenRideFactory> { }
 
-    public Ue5BridgeTests(WebApplicationFactory<Program> factory)
+public sealed class IsolatedAlpenRideFactory : WebApplicationFactory<Program>, IDisposable
+{
+    private readonly string _tempDir;
+    private readonly string? _prevDbPath;
+    private readonly string? _prevBlePath;
+
+    public IsolatedAlpenRideFactory()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"alpenride_ue5test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _prevDbPath = Environment.GetEnvironmentVariable("CYCLING_DB_PATH");
+        _prevBlePath = Environment.GetEnvironmentVariable("ALPENRIDE_BLE_LOG_PATH");
+        Environment.SetEnvironmentVariable("CYCLING_DB_PATH", Path.Combine(_tempDir, "test.sqlite"));
+        Environment.SetEnvironmentVariable("ALPENRIDE_BLE_LOG_PATH", Path.Combine(_tempDir, "ble-debug.jsonl"));
+    }
+
+    public new void Dispose()
+    {
+        base.Dispose();
+        Environment.SetEnvironmentVariable("CYCLING_DB_PATH", _prevDbPath);
+        Environment.SetEnvironmentVariable("ALPENRIDE_BLE_LOG_PATH", _prevBlePath);
+        try
+        {
+            if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
+        }
+        catch
+        {
+            // ignore Windows file release timing
+        }
+    }
+}
+
+[Collection("AlpenRideApi")]
+public sealed class Ue5BridgeTests
+{
+    private readonly IsolatedAlpenRideFactory _factory;
+
+    public Ue5BridgeTests(IsolatedAlpenRideFactory factory)
     {
         _factory = factory;
     }

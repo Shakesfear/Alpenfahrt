@@ -580,10 +580,14 @@ def upgrade_lush_foliage_materials(mpc):
     wind_p.set_editor_property("collection", mpc)
     wind_p.set_editor_property("parameter_name", "WindCloudParams")
 
+    season_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -720, 580)
+    season_p.set_editor_property("collection", mpc)
+    season_p.set_editor_property("parameter_name", "SeasonParams")
+
     col_hlsl = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -320, -280)
     col_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     col_hlsl.set_editor_property("description", "SwissLushFoliageColorAndSSS")
-    col_hlsl.set_editor_property("inputs", make_custom_inputs(["BaseTex", "Tint", "R", "WP", "UV", "SnowP"]))
+    col_hlsl.set_editor_property("inputs", make_custom_inputs(["BaseTex", "Tint", "R", "WP", "UV", "SnowP", "SeasonP"]))
     col_hlsl.set_editor_property("code", """
 float3 col = BaseTex.rgb * Tint.rgb;
 
@@ -595,12 +599,16 @@ float3 sunlitClover = float3(0.84, 1.14, 0.58);
 float3 instVar = (R < 0.5) ? lerp(deepAlpine, lushEmerald, R * 2.0) : lerp(lushEmerald, sunlitClover, (R - 0.5) * 2.0);
 col *= lerp(instVar, sunlitClover, macroN * 0.26);
 
+// Seasonal hook (Autumn Golden Larch / golden hayfield shift controlled by MPC_AlpenWeather.SeasonParams.y)
+float autumn = saturate(SeasonP.y);
+col = lerp(col, col * float3(1.38, 0.98, 0.36), autumn * (0.35 + macroN * 0.50));
+
 // Gentle UV-based tip brightening (works identically at 300m in Aargau AND 2300m on Albulapass!)
 float relH = saturate(1.0 - UV.y);
 float tipLift = lerp(0.84, 1.16, relH);
 col *= tipLift;
 
-float snowLineZ = SnowP.x;
+float snowLineZ = SnowP.x + SeasonP.z;
 float snowAmt = saturate(SnowP.y);
 float aboveSnow = smoothstep(-2000.0, 14000.0, WP.z - snowLineZ);
 float frostMask = aboveSnow * snowAmt * saturate(0.28 + 0.42 * relH) * 0.68;
@@ -616,6 +624,7 @@ return float4(col, sssBoost);
     must_connect_expr(wpos, "", col_hlsl, "WP")
     must_connect_expr(tc, "", col_hlsl, "UV")
     must_connect_expr(snow_p, "", col_hlsl, "SnowP")
+    must_connect_expr(season_p, "", col_hlsl, "SeasonP")
 
     col_rgb = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, -40, -320)
     col_rgb.set_editor_property("r", True); col_rgb.set_editor_property("g", True)

@@ -349,7 +349,11 @@ public sealed class WeatherService
 
         try
         {
-            var url = $"https://api.open-meteo.com/v1/forecast?latitude={lat.ToString("F4", CultureInfo.InvariantCulture)}&longitude={lon.ToString("F4", CultureInfo.InvariantCulture)}&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m&wind_speed_unit=ms";
+            var url =
+                $"https://api.open-meteo.com/v1/forecast?latitude={lat.ToString("F4", CultureInfo.InvariantCulture)}" +
+                $"&longitude={lon.ToString("F4", CultureInfo.InvariantCulture)}" +
+                "&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,weather_code" +
+                "&hourly=freezing_level_height&forecast_days=1&wind_speed_unit=ms&timezone=Europe%2FZurich";
             using var res = await _http.GetAsync(url, ct);
             res.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
@@ -358,24 +362,48 @@ public sealed class WeatherService
             double precip = cur.GetProperty("precipitation").GetDouble();
             double cloud = cur.GetProperty("cloud_cover").GetDouble() / 100.0;
             double rh = cur.GetProperty("relative_humidity_2m").GetDouble();
-            var nowLocal = DateTime.Now;
+            int wmoCode = cur.TryGetProperty("weather_code", out var wcProp) && wcProp.ValueKind == JsonValueKind.Number
+                ? wcProp.GetInt32()
+                : 0;
+            double seaLevelPressure = cur.TryGetProperty("pressure_msl", out var pmsl) && pmsl.ValueKind == JsonValueKind.Number
+                ? pmsl.GetDouble()
+                : 1013.25;
+
+            double freezingLevelM = Math.Max(0, elevationM + tempC / 0.0065);
+            if (doc.RootElement.TryGetProperty("hourly", out var hourly)
+                && hourly.TryGetProperty("freezing_level_height", out var flArr)
+                && flArr.ValueKind == JsonValueKind.Array
+                && flArr.GetArrayLength() > 0)
+            {
+                var zurichTz = GetZurichTimeZone();
+                var nowZurich = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zurichTz);
+                int idx = Math.Clamp(nowZurich.Hour, 0, flArr.GetArrayLength() - 1);
+                if (flArr[idx].ValueKind == JsonValueKind.Number)
+                {
+                    freezingLevelM = Math.Max(0, flArr[idx].GetDouble());
+                }
+            }
+
+            var tzZurich = GetZurichTimeZone();
+            var localZurich = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tzZurich);
+            bool isFogCode = wmoCode is 45 or 48;
 
             var ws = new WeatherState
             {
                 Preset = "live",
                 TemperatureC = tempC,
                 ReferenceElevationM = elevationM,
-                SeaLevelPressureHpa = Math.Clamp(cur.GetProperty("surface_pressure").GetDouble() + elevationM * 0.11, 940, 1055),
+                SeaLevelPressureHpa = Math.Clamp(seaLevelPressure, 940, 1055),
                 HumidityPct = rh,
                 WindSpeedMs = cur.GetProperty("wind_speed_10m").GetDouble(),
                 WindFromDeg = cur.GetProperty("wind_direction_10m").GetDouble(),
                 PrecipitationMmH = precip,
-                FreezingLevelM = Math.Max(0, elevationM + tempC / 0.0065),
-                FogDensity = rh > 92 ? 0.35 : 0.06,
-                FogTopElevationM = elevationM + 400,
+                FreezingLevelM = freezingLevelM,
+                FogDensity = isFogCode ? 0.55 : rh > 92 ? 0.35 : 0.06,
+                FogTopElevationM = elevationM + (isFogCode ? 280 : 400),
                 CloudCover = cloud,
                 Wetness = precip > 0.1 ? Math.Min(1.0, 0.35 + precip * 0.12) : 0.0,
-                TimeOfDayHours = nowLocal.Hour + nowLocal.Minute / 60.0,
+                TimeOfDayHours = localZurich.Hour + localZurich.Minute / 60.0,
             };
             _db.PutExpiringJson("weather_cache", "grid_key", key, JsonSerializer.Serialize(ws, AlpenJson.Options), CacheTtlMs);
             return (ws, false, "open-meteo-live");
@@ -383,6 +411,16 @@ public sealed class WeatherService
         catch
         {
             return (Presets["alpine_morning"], false, "fallback");
+        }
+    }
+
+    private static TimeZoneInfo GetZurichTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Europe/Zurich"); }
+        catch
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById("W. Europe Standard Time"); }
+            catch { return TimeZoneInfo.Local; }
         }
     }
 }
@@ -398,7 +436,9 @@ public sealed class TileProxyService
     public async Task<(string ContentType, byte[] Data)?> GetTileAsync(
         string layer, int z, int x, int y, CancellationToken ct = default)
     {
-        if (z < 0 || z > 19 || x < 0 || y < 0) return null;
+        if (z < 0 || z > 19) return null;
+        int maxTile = 1 << z;
+        if (x < 0 || y < 0 || x >= maxTile || y >= maxTile) return null;
         string key = $"{layer}:{z}:{x}:{y}";
         var cached = _db.GetMapTile(key);
         if (cached.HasValue) return cached;

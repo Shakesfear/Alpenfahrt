@@ -24,6 +24,7 @@ import {
   smoothstep,
   step,
   texture,
+  transformNormalToView,
   uniform,
   uv,
   vec2,
@@ -34,7 +35,13 @@ import {
   applyAerialPerspectiveToMaterial,
   SHARED_AERIAL_UNIFORMS,
 } from './aerialPerspective.js';
-import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
+import {
+  createInPlaceScannedTexture,
+  isKtx2SupportReady,
+  loadOptionalKtx2Texture,
+  SCANNED_KTX2_URLS,
+  SCANNED_PBR_URLS,
+} from './scannedPbrAssets.js';
 
 export interface WetRoadUniforms {
   uWetness: ReturnType<typeof uniform<number>>;
@@ -51,7 +58,13 @@ export interface RoadMaterialSuite {
   bridgeConcrete: THREE.MeshStandardMaterial;
   guardrailSteel: THREE.MeshStandardMaterial;
   uniforms: WetRoadUniforms;
+  upgradePbrTexturesToKtx2?: () => Promise<number>;
   dispose: () => void;
+}
+
+interface WetRoadTexNodes {
+  albedoNode: ReturnType<typeof texture>;
+  roughNode: ReturnType<typeof texture> | null;
 }
 
 /** Deterministic fast 2D hash in [0, 1) */
@@ -167,8 +180,8 @@ const rainRippleTsl = Fn(([wp, t]: [ReturnType<typeof vec2>, ReturnType<typeof f
 });
 
 /**
- * Unrolled 4-step TSL Parallax Occlusion Mapping (POM) + mortar crevice AO using
- * screen-space dFdx/dFdy cotangent frames (zero vertex tangents required, 100% WebGPU native!).
+ * Unrolled 6-step TSL Parallax Occlusion Mapping (POM) + mortar crevice AO + sun-aligned micro
+ * self-shadowing using screen-space dFdx/dFdy cotangent frames (zero vertex tangents required, 100% WebGPU native!).
  */
 function buildPomUvAndCrevice(heightMap: THREE.DataTexture, pomScale: number) {
   const baseUv = uv();
@@ -190,28 +203,42 @@ function buildPomUvAndCrevice(heightMap: THREE.DataTexture, pomScale: number) {
   const N = normalize(cross(dp1, dp2).add(vec3(0.0, 0.00001, 0.0)));
 
   const vTanZ = max(float(0.22), abs(dot(viewDirW, N)));
+  const detGuard = select(abs(det).greaterThan(0.000001), float(1.0), float(0.0));
   const pDir = vec2(dot(viewDirW, T), dot(viewDirW, B))
     .div(vTanZ)
     .mul(float(pomScale).mul(pomFade))
-    .mul(select(abs(det).greaterThan(0.000001), float(1.0), float(0.0)));
+    .mul(detGuard);
 
-  // Fast branch-free 4-step parallax height march
-  const dUv = pDir.mul(0.25);
+  // Branch-free 6-step parallax march with binary-like height refinement
+  const dUv = pDir.mul(1.0 / 6.0);
   const h0 = texture(heightMap, baseUv).r;
   const uv1 = baseUv.sub(dUv.mul(float(1.0).sub(h0)));
   const h1 = texture(heightMap, uv1).r;
-  const uv2 = uv1.sub(dUv.mul(max(float(0.0), float(0.75).sub(h1))));
+  const uv2 = uv1.sub(dUv.mul(max(float(0.0), float(0.83).sub(h1))));
   const h2 = texture(heightMap, uv2).r;
-  const uv3 = uv2.sub(dUv.mul(max(float(0.0), float(0.50).sub(h2))));
-  const finalH = texture(heightMap, uv3).r;
-  const creviceAo = mix(float(1.0), float(0.68).add(finalH.mul(0.36)), pomFade);
+  const uv3 = uv2.sub(dUv.mul(max(float(0.0), float(0.66).sub(h2))));
+  const h3 = texture(heightMap, uv3).r;
+  const uv4 = uv3.sub(dUv.mul(max(float(0.0), float(0.50).sub(h3))));
+  const h4 = texture(heightMap, uv4).r;
+  const uv5 = uv4.sub(dUv.mul(max(float(0.0), float(0.30).sub(h4))));
+  const finalH = texture(heightMap, uv5).r;
 
-  return { pomUv: uv3, creviceAo };
+  // Soft mortar self-shadowing along live sun direction
+  const sunDir = normalize(SHARED_AERIAL_UNIFORMS.uAtmoSunDir);
+  const sunUvStep = vec2(dot(sunDir, T), dot(sunDir, B)).mul(float(pomScale * 0.42).mul(detGuard));
+  const sunH = texture(heightMap, uv5.add(sunUvStep)).r;
+  const selfShadow = float(1.0).sub(
+    clamp(sunH.sub(finalH).mul(2.4), 0.0, 0.48).mul(pomFade).mul(SHARED_AERIAL_UNIFORMS.uAtmoDaylight),
+  );
+  const creviceAo = mix(float(1.0), float(0.64).add(finalH.mul(0.38)), pomFade).mul(selfShadow);
+
+  return { pomUv: uv5, creviceAo };
 }
 
 /**
- * Native WebGPU / TSL road shader: optical wet darkening, mirror puddles, raindrop ripples,
- * close-up dry mineral glint, and optional 4-step POM cobble/stone relief.
+ * Native WebGPU / TSL road shader: optional world-space aggregate decoupling, wheel-rut & gutter
+ * drainage puddles, optical wet darkening, animated concentric raindrop ripples, close-up dry
+ * mineral glint, analytical anti-aliased Swiss road markings, and optional 6-step POM relief.
  */
 function applyWetRoadTsl(
   material: MeshStandardNodeMaterial,
@@ -222,19 +249,82 @@ function applyWetRoadTsl(
   puddleBias = 1.0,
   pomHeightMap?: THREE.DataTexture,
   pomScale = 0.0,
-): void {
+  worldTileScale = 0.0,
+  withSwissMarkings = false,
+): WetRoadTexNodes {
   const sampleUv = pomHeightMap && pomScale > 0 ? buildPomUvAndCrevice(pomHeightMap, pomScale) : null;
-  const texUv = sampleUv ? sampleUv.pomUv : uv();
-  const baseCol = texture(albedoTex, texUv).rgb;
+  const baseRoadUv = uv();
+  const texUv = sampleUv
+    ? sampleUv.pomUv
+    : worldTileScale > 0
+      ? positionWorld.xz.mul(worldTileScale)
+      : baseRoadUv;
+  const albedoNode = texture(albedoTex);
+  let baseCol = albedoNode.sample(texUv).rgb;
   const creviceMult = sampleUv ? sampleUv.creviceAo : float(1.0);
+
+  // Wheel-rut & gutter drainage mask drives puddle pooling identically across albedo, roughness & normal!
+  const rutMask = clamp(
+    float(1.0).sub(min(abs(baseRoadUv.x.sub(0.30)), abs(baseRoadUv.x.sub(0.70))).mul(7.5)),
+    0.0,
+    1.0,
+  );
+  const gutterMask = max(
+    smoothstep(0.14, 0.02, baseRoadUv.x),
+    smoothstep(0.86, 0.98, baseRoadUv.x),
+  );
+
+  // Subtle tire-wear lane polishing on asphalt
+  if (worldTileScale > 0) {
+    baseCol = baseCol.mul(mix(float(1.0), float(0.88), rutMask));
+  }
+
+  // Analytical anti-aliased Swiss road markings decoupled from road width & station seams!
+  let markingMask = float(0.0);
+  if (withSwissMarkings) {
+    const wearNoise = roadNoiseTsl(positionWorld.xz.mul(2.4)).mul(0.55).add(
+      roadNoiseTsl(positionWorld.xz.mul(9.2)).mul(0.45),
+    );
+    const chip = float(0.76).add(wearNoise.mul(0.28));
+
+    // Terracotta-red Swiss cycling lane accent (Radstreifen) inside right dashed yellow line
+    const bikeLane = smoothstep(0.885, 0.892, baseRoadUv.x).mul(
+      float(1.0).sub(smoothstep(0.950, 0.958, baseRoadUv.x)),
+    );
+    baseCol = mix(baseCol, vec3(0.56, 0.16, 0.14), bikeLane.mul(0.54).mul(chip));
+
+    // Solid white edge lines
+    const edgeL = smoothstep(0.032, 0.036, baseRoadUv.x).mul(float(1.0).sub(smoothstep(0.056, 0.060, baseRoadUv.x)));
+    const edgeR = smoothstep(0.944, 0.948, baseRoadUv.x).mul(float(1.0).sub(smoothstep(0.968, 0.972, baseRoadUv.x)));
+
+    // Dashed centerline (uv.y repeats at 0.1 -> period 1.0 == 10 m, dash = 3.6 m)
+    const centerLineX = float(1.0).sub(smoothstep(0.010, 0.016, abs(baseRoadUv.x.sub(0.50))));
+    const dashCenter = smoothstep(0.04, 0.07, fract(baseRoadUv.y)).mul(
+      float(1.0).sub(smoothstep(0.40, 0.43, fract(baseRoadUv.y))),
+    );
+    const centerLine = centerLineX.mul(dashCenter);
+
+    // Dashed yellow Swiss bike lane divider
+    const bikeYellowX = float(1.0).sub(smoothstep(0.006, 0.011, abs(baseRoadUv.x.sub(0.880))));
+    const dashBike = smoothstep(0.08, 0.14, fract(baseRoadUv.y.mul(4.0))).mul(
+      float(1.0).sub(smoothstep(0.52, 0.58, fract(baseRoadUv.y.mul(4.0)))),
+    );
+    const bikeYellow = bikeYellowX.mul(dashBike);
+
+    const whitePaint = clamp(edgeL.add(edgeR).add(centerLine), 0.0, 1.0).mul(0.90).mul(chip);
+    const yellowPaint = bikeYellow.mul(0.88).mul(chip);
+    baseCol = mix(baseCol, vec3(0.92, 0.93, 0.95), whitePaint);
+    baseCol = mix(baseCol, vec3(0.95, 0.68, 0.06), yellowPaint);
+    markingMask = clamp(whitePaint.add(yellowPaint), 0.0, 1.0);
+  }
 
   const wetNoise = roadNoiseTsl(positionWorld.xz.mul(0.16))
     .mul(0.65)
     .add(roadNoiseTsl(positionWorld.xz.mul(0.55)).mul(0.35));
   const puddleMask = smoothstep(
-    float(0.62).sub(uniforms.uWetness.mul(0.42)),
-    float(0.85).sub(uniforms.uWetness.mul(0.35)),
-    wetNoise,
+    float(0.64).sub(uniforms.uWetness.mul(0.40)),
+    float(0.86).sub(uniforms.uWetness.mul(0.34)),
+    wetNoise.add(rutMask.mul(0.22)).add(gutterMask.mul(0.16)),
   )
     .mul(uniforms.uWetness)
     .mul(puddleBias);
@@ -255,13 +345,15 @@ function applyWetRoadTsl(
   const dampRoadCol = baseCol.mul(creviceMult).mul(mix(float(1.0), float(0.46), dampFactor));
   material.colorNode = mix(dampRoadCol, puddleSky, puddleMask.mul(pFresnel).mul(0.58));
 
-  // Roughness: close-up dry tarmac aggregate glint + wet film + mirror puddles + raindrop ripples
-  const baseR = roughnessTex ? texture(roughnessTex, texUv).r.mul(baseRoughness) : float(baseRoughness);
+  // Roughness: close-up dry tarmac aggregate glint + thermoplastic retroreflective markings + wet film + mirror puddles
+  const roughNode = roughnessTex ? texture(roughnessTex) : null;
+  const baseR = roughNode ? roughNode.sample(texUv).r.mul(baseRoughness) : float(baseRoughness);
   const glintFade = float(1.0).sub(smoothstep(6.0, 22.0, roadCamD));
   const glint = smoothstep(0.955, 1.0, roadHashTsl(floor(positionWorld.xz.mul(22.0))))
     .mul(float(1.0).sub(uniforms.uWetness))
     .mul(glintFade);
-  const wetRough = mix(baseR.sub(glint.mul(0.16)), baseR.mul(0.40), uniforms.uWetness);
+  const dryR = mix(baseR.sub(glint.mul(0.16)), float(0.42), markingMask.mul(0.65));
+  const wetRough = mix(dryR, dryR.mul(0.40), uniforms.uWetness);
   let finalRough = mix(wetRough, float(0.04), puddleMask);
 
   const rainActive = smoothstep(0.05, 0.25, uniforms.uRainIntensity).mul(smoothstep(0.12, 0.25, puddleMask));
@@ -274,13 +366,25 @@ function applyWetRoadTsl(
     0.95,
   );
   material.roughnessNode = finalRough;
+
+  // Perturb road surface normal with animated concentric raindrop ripples so sky/specular reflections shimmer
+  const ripDx = rainRippleTsl(positionWorld.xz.add(vec2(0.03, 0.0)), uniforms.uTime).sub(
+    rainRippleTsl(positionWorld.xz.sub(vec2(0.03, 0.0)), uniforms.uTime),
+  );
+  const ripDz = rainRippleTsl(positionWorld.xz.add(vec2(0.0, 0.03)), uniforms.uTime).sub(
+    rainRippleTsl(positionWorld.xz.sub(vec2(0.0, 0.03)), uniforms.uTime),
+  );
+  const ripStrength = min(float(1.0), uniforms.uRainIntensity.mul(0.22)).mul(rainActive).mul(0.45);
+  const rippleWorldN = normalize(vec3(ripDx.mul(ripStrength), float(1.0), ripDz.mul(ripStrength)));
+  material.normalNode = transformNormalToView(rippleWorldN);
+  return { albedoNode, roughNode };
 }
 
 function buildAsphaltPbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
   withLaneMarkings = true,
-): MeshStandardNodeMaterial {
+): { material: MeshStandardNodeMaterial; nodes: WetRoadTexNodes } {
   const size = 512;
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
@@ -367,7 +471,8 @@ function buildAsphaltPbr(
 
   const albedo = new THREE.CanvasTexture(canvas);
   albedo.colorSpace = THREE.SRGBColorSpace;
-  albedo.wrapS = THREE.ClampToEdgeWrapping;
+  // Pure world-space tiled aggregate (analytical TSL markings handle lane stripes without width stretching!)
+  albedo.wrapS = THREE.RepeatWrapping;
   albedo.wrapT = THREE.RepeatWrapping;
   albedo.anisotropy = 8;
 
@@ -377,22 +482,9 @@ function buildAsphaltPbr(
     asphaltPhoto.crossOrigin = 'anonymous';
     asphaltPhoto.onload = () => {
       ctx.drawImage(asphaltPhoto, 0, 0, size, size);
-      // Lift slightly to sun-bleached Swiss highway tarmac & add subtle wheel-track darkening
-      ctx.fillStyle = 'rgba(175, 178, 182, 0.24)';
+      // Lift slightly to sun-bleached Swiss highway tarmac
+      ctx.fillStyle = 'rgba(175, 178, 182, 0.22)';
       ctx.fillRect(0, 0, size, size);
-      const trackGradL = ctx.createLinearGradient(size * 0.14, 0, size * 0.40, 0);
-      trackGradL.addColorStop(0, 'rgba(0,0,0,0)');
-      trackGradL.addColorStop(0.5, 'rgba(18,20,24,0.16)');
-      trackGradL.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = trackGradL;
-      ctx.fillRect(size * 0.14, 0, size * 0.26, size);
-      const trackGradR = ctx.createLinearGradient(size * 0.58, 0, size * 0.84, 0);
-      trackGradR.addColorStop(0, 'rgba(0,0,0,0)');
-      trackGradR.addColorStop(0.5, 'rgba(18,20,24,0.16)');
-      trackGradR.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = trackGradR;
-      ctx.fillRect(size * 0.58, 0, size * 0.26, size);
-      paintSwissMarkings();
       albedo.needsUpdate = true;
     };
     asphaltPhoto.src = SCANNED_PBR_URLS.asphaltDiff;
@@ -404,23 +496,23 @@ function buildAsphaltPbr(
     ? createInPlaceScannedTexture(SCANNED_PBR_URLS.asphaltNor, {
         size: 512,
         srgb: false,
-        wrapS: THREE.ClampToEdgeWrapping,
+        wrapS: THREE.RepeatWrapping,
         wrapT: THREE.RepeatWrapping,
         fallbackFill: '#8080ff',
       })
     : heightfieldToNormalTexture(height, size, 0.95);
-  normalMap.wrapS = THREE.ClampToEdgeWrapping;
+  normalMap.wrapS = THREE.RepeatWrapping;
 
   const roughnessMap: THREE.Texture = useScannedMaps
     ? createInPlaceScannedTexture(SCANNED_PBR_URLS.asphaltRough, {
         size: 512,
         srgb: false,
-        wrapS: THREE.ClampToEdgeWrapping,
+        wrapS: THREE.RepeatWrapping,
         wrapT: THREE.RepeatWrapping,
         fallbackFill: '#cccccc',
       })
     : grayscaleToDataTexture(rough, size);
-  roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
 
   disposables.push(albedo, normalMap, roughnessMap);
 
@@ -433,15 +525,15 @@ function buildAsphaltPbr(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 1.0);
+  const nodes = applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 1.0, undefined, 0.0, 0.34, withLaneMarkings);
   disposables.push(mat);
-  return mat;
+  return { material: mat, nodes };
 }
 
 function buildCobblestonePbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): MeshStandardNodeMaterial {
+): { material: MeshStandardNodeMaterial; nodes: WetRoadTexNodes } {
   const size = 512;
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
@@ -528,18 +620,49 @@ function buildCobblestonePbr(
   }
   ctx.putImageData(img, 0, 0);
 
-  const albedo = new THREE.CanvasTexture(canvas);
-  albedo.colorSpace = THREE.SRGBColorSpace;
-  albedo.wrapS = THREE.ClampToEdgeWrapping;
-  albedo.wrapT = THREE.RepeatWrapping;
-  albedo.anisotropy = 8;
+  // Stream real CC0 Poly Haven cobblestone_floor_02 PBR maps in browser; fall back to procedural canvas in Node/tests
+  const useScanned =
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    window.location?.protocol?.startsWith('http');
+  const albedo = useScanned
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.cobbleDiff, {
+        size: 512,
+        srgb: true,
+        wrapS: THREE.RepeatWrapping,
+        wrapT: THREE.RepeatWrapping,
+        fallbackFill: '#7f7c74',
+      })
+    : new THREE.CanvasTexture(canvas);
+  if (!useScanned) {
+    albedo.colorSpace = THREE.SRGBColorSpace;
+    albedo.wrapS = THREE.ClampToEdgeWrapping;
+    albedo.wrapT = THREE.RepeatWrapping;
+    albedo.anisotropy = 8;
+  }
 
-  const normalMap = heightfieldToNormalTexture(height, size, 2.4);
-  normalMap.wrapS = THREE.ClampToEdgeWrapping;
-  const roughnessMap = grayscaleToDataTexture(rough, size);
-  roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
+  const normalMap = useScanned
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.cobbleNor, {
+        size: 512,
+        srgb: false,
+        wrapS: THREE.RepeatWrapping,
+        wrapT: THREE.RepeatWrapping,
+        fallbackFill: '#8080ff',
+      })
+    : heightfieldToNormalTexture(height, size, 2.4);
+  if (!useScanned) normalMap.wrapS = THREE.ClampToEdgeWrapping;
+  const roughnessMap = useScanned
+    ? createInPlaceScannedTexture(SCANNED_PBR_URLS.cobbleRough, {
+        size: 512,
+        srgb: false,
+        wrapS: THREE.RepeatWrapping,
+        wrapT: THREE.RepeatWrapping,
+        fallbackFill: '#c8c8c8',
+      })
+    : grayscaleToDataTexture(rough, size);
+  if (!useScanned) roughnessMap.wrapS = THREE.ClampToEdgeWrapping;
   const heightMap = grayscaleToDataTexture(height, size);
-  heightMap.wrapS = THREE.ClampToEdgeWrapping;
+  heightMap.wrapS = useScanned ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
 
   disposables.push(albedo, normalMap, roughnessMap, heightMap);
 
@@ -552,16 +675,16 @@ function buildCobblestonePbr(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  // 4-step TSL Parallax Occlusion Mapping on iconic Gotthard Tremola cobblestones!
-  applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 0.85, heightMap, 0.032);
+  // 6-step binary-refined TSL Parallax Occlusion Mapping + self-shadowing on Via Tremola cobblestones!
+  const nodes = applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 0.85, heightMap, 0.036);
   disposables.push(mat);
-  return mat;
+  return { material: mat, nodes };
 }
 
 function buildGravelPbr(
   uniforms: WetRoadUniforms,
   disposables: Array<{ dispose: () => void }>,
-): MeshStandardNodeMaterial {
+): { material: MeshStandardNodeMaterial; nodes: WetRoadTexNodes } {
   const size = 256;
   const height = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
@@ -606,9 +729,9 @@ function buildGravelPbr(
     roughness: 1.0,
     metalness: 0.0,
   });
-  applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 0.55);
+  const nodes = applyWetRoadTsl(mat, albedo, roughnessMap, 1.0, uniforms, 0.55);
   disposables.push(mat);
-  return mat;
+  return { material: mat, nodes };
 }
 
 function buildSimpleSurfacePbr(
@@ -819,10 +942,16 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
     uTime: uniform(0.0),
   };
 
-  const asphalt = buildAsphaltPbr(uniforms, disposables, true);
-  const asphaltUnmarked = buildAsphaltPbr(uniforms, disposables, false);
-  const cobblestone = buildCobblestonePbr(uniforms, disposables);
-  const gravel = buildGravelPbr(uniforms, disposables);
+  let suiteDisposed = false;
+  let ktx2Started = false;
+  const asphaltBuilt = buildAsphaltPbr(uniforms, disposables, true);
+  const asphaltUnmarkedBuilt = buildAsphaltPbr(uniforms, disposables, false);
+  const cobblestoneBuilt = buildCobblestonePbr(uniforms, disposables);
+  const gravelBuilt = buildGravelPbr(uniforms, disposables);
+  const asphalt = asphaltBuilt.material;
+  const asphaltUnmarked = asphaltUnmarkedBuilt.material;
+  const cobblestone = cobblestoneBuilt.material;
+  const gravel = gravelBuilt.material;
   const concrete = buildSimpleSurfacePbr('concrete', uniforms, disposables);
   const wood = buildSimpleSurfacePbr('wood', uniforms, disposables);
   const sidewalk = buildSidewalkPbr(uniforms, disposables);
@@ -859,7 +988,34 @@ export function createRoadMaterialSuite(): RoadMaterialSuite {
     bridgeConcrete,
     guardrailSteel,
     uniforms,
+    upgradePbrTexturesToKtx2: async () => {
+      if (ktx2Started || suiteDisposed || !isKtx2SupportReady()) return 0;
+      ktx2Started = true;
+      const jobs: ReadonlyArray<[ReturnType<typeof texture> | null, string, boolean]> = [
+        [cobblestoneBuilt.nodes.albedoNode, SCANNED_KTX2_URLS.cobbleDiff, true],
+        [cobblestoneBuilt.nodes.roughNode, SCANNED_KTX2_URLS.cobbleRough, false],
+        [gravelBuilt.nodes.albedoNode, SCANNED_KTX2_URLS.gravelDiff, true],
+        [gravelBuilt.nodes.roughNode, SCANNED_KTX2_URLS.gravelRough, false],
+        [asphaltBuilt.nodes.roughNode, SCANNED_KTX2_URLS.asphaltRough, false],
+        [asphaltUnmarkedBuilt.nodes.roughNode, SCANNED_KTX2_URLS.asphaltRough, false],
+      ];
+      let upgraded = 0;
+      for (const [node, url, srgb] of jobs) {
+        if (!node) continue;
+        const ktxTex = await loadOptionalKtx2Texture(url, srgb);
+        if (!ktxTex) continue;
+        if (suiteDisposed) {
+          ktxTex.dispose();
+          return upgraded;
+        }
+        disposables.push(ktxTex);
+        node.value = ktxTex;
+        upgraded++;
+      }
+      return upgraded;
+    },
     dispose: () => {
+      suiteDisposed = true;
       for (const d of disposables) d.dispose();
     },
   };
@@ -1021,7 +1177,13 @@ export interface NetworkRoadMaterialSuite {
   major: MeshStandardNodeMaterial;
   minor: MeshStandardNodeMaterial;
   uniforms: WetRoadUniforms;
+  upgradePbrTexturesToKtx2?: () => Promise<number>;
   dispose: () => void;
+}
+
+interface WetRoadTexNodes {
+  albedoNode: ReturnType<typeof texture>;
+  roughNode: ReturnType<typeof texture> | null;
 }
 
 function buildNetworkAsphaltMaterial(

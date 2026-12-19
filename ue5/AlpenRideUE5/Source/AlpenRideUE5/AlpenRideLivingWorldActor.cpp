@@ -128,7 +128,8 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
     if (bAssetsBuilt) return;
     bAssetsBuilt = true;
 
-    // Load sculpted multi-material European vehicles (clearcoat paint, tinted reflective glass, alloy wheels, LED lights!)
+    // Load sculpted Swiss fleet meshes directly (note: Blender GLBs under /Game/AlpenRide/Meshes/FleetAndProps/
+    // imported as multi-part StaticMeshes and need joining before replacing SM_Swiss*).
     UStaticMesh* SedanMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSedan.SM_SwissSedan"));
     UStaticMesh* VanMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissVan.SM_SwissVan"));
     UStaticMesh* PostBusMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissPostBus.SM_SwissPostBus"));
@@ -229,7 +230,7 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         }
     }
 
-    // Build 3D Overhead Workout Section Arch geometry
+    // Build 3D Overhead Workout Section Arch geometry (multi-part GLB swiss_cycling_arch needs joining before swap)
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
     {
         UMaterialInterface* PillarMat = MakeColorMat(FLinearColor(0.08f, 0.11f, 0.16f));
@@ -280,6 +281,7 @@ void AAlpenRideLivingWorldActor::BeginPlay()
             {
                 HandleRouteLoaded(Bridge->GetActiveRoute());
             }
+            HandleProfileUpdated(Bridge->GetLatestProfile());
         }
     }
 }
@@ -425,14 +427,20 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
     {
         V.DistanceM += static_cast<double>(V.Direction * V.SpeedMs * DeltaTime);
 
-        // Recycle smoothly into active corridor [-600m .. +1,250m] around cyclist!
+        // Recycle smoothly into active corridor [-600m .. +1,250m] around cyclist (hide instead of piling up at ends)
         if (V.DistanceM < RiderDistanceM - 620.0)
         {
-            V.DistanceM = FMath::Min(RouteTotalDistanceM - 5.0, RiderDistanceM + 950.0 + FMath::Fmod(V.SpeedMs * 31.0, 260.0));
+            const double Candidate = RiderDistanceM + 950.0 + FMath::Fmod(V.SpeedMs * 31.0, 260.0);
+            V.DistanceM = (RouteTotalDistanceM > 100.0 && Candidate > RouteTotalDistanceM - 5.0)
+                ? FMath::Fmod(Candidate, RouteTotalDistanceM - 10.0) + 5.0
+                : Candidate;
         }
         else if (V.DistanceM > RiderDistanceM + 1280.0)
         {
-            V.DistanceM = FMath::Max(5.0, RiderDistanceM - 480.0 - FMath::Fmod(V.SpeedMs * 19.0, 120.0));
+            const double Candidate = RiderDistanceM - 480.0 - FMath::Fmod(V.SpeedMs * 19.0, 120.0);
+            V.DistanceM = (RouteTotalDistanceM > 100.0 && Candidate < 5.0)
+                ? RouteTotalDistanceM - 5.0 - FMath::Fmod(-Candidate, RouteTotalDistanceM - 10.0)
+                : Candidate;
         }
 
         // Stay cleanly clear of cyclist longitudinal overlap on same-lane overtakes
@@ -450,20 +458,24 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
 
         // Only spawn Swiss vehicles on genuine paved multi-lane/cantonal/pass roads (keep narrow agricultural lanes peaceful!)
         const bool bIsPostBus = (V.Style == 3);
+        const bool bPavedSurface = (Surface != TEXT("gravel") && Surface != TEXT("cobblestone"));
         const bool bMajorClass =
             RoadClass == TEXT("motorway") || RoadClass == TEXT("trunk") ||
             RoadClass == TEXT("primary") || RoadClass == TEXT("secondary") ||
             RoadClass == TEXT("tertiary") || RoadClass == TEXT("unclassified");
-        const bool bAllowPassBus = bIsPostBus && EleM > 1100.0 && HalfWCm >= 220.0f;
-        if (!bAllowPassBus && (!bMajorClass || HalfWCm < 255.0f || Surface == TEXT("gravel") || Surface == TEXT("cobblestone")))
+        const bool bAllowPassBus = bIsPostBus && bPavedSurface && EleM > 1100.0 && HalfWCm >= 220.0f;
+        if (!bAllowPassBus && (!bMajorClass || !bPavedSurface || HalfWCm < 255.0f))
         {
             continue;
         }
 
-        // Drive on Swiss right-hand side: oncoming (-1) sits on cyclist's left lane (-0.48*HalfW); overtaking (+1) passes cleanly on center-left (-0.12*HalfW)
+        // Smooth lateral overtake blend across [34m..52m] instead of single-frame snap at 42m
+        const float NormalLane = FMath::Max(65.0f, HalfWCm * 0.32f);
+        const float PassLane = -FMath::Max(95.0f, HalfWCm * 0.34f);
+        const float PassAlpha = 1.0f - FMath::SmoothStep(34.0f, 52.0f, static_cast<float>(FMath::Abs(RelDistM)));
         const float LaneLatCm = (V.Direction < 0.0f)
             ? -FMath::Max(125.0f, HalfWCm * 0.48f)
-            : (FMath::Abs(RelDistM) < 42.0 ? -FMath::Max(95.0f, HalfWCm * 0.34f) : FMath::Max(65.0f, HalfWCm * 0.32f));
+            : FMath::Lerp(NormalLane, PassLane, PassAlpha);
 
         const FVector TravelFwd = (V.Direction >= 0.0f) ? Fwd : -Fwd;
         const FVector TravelRight = (V.Direction >= 0.0f) ? Right : -Right;
@@ -564,8 +576,23 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
     auto ApplyISM = [](UInstancedStaticMeshComponent* Comp, const TArray<FTransform>& Xforms)
     {
         if (!Comp) return;
-        Comp->ClearInstances();
-        if (Xforms.Num() > 0) Comp->AddInstances(Xforms, false);
+        const int32 Existing = Comp->GetInstanceCount();
+        const int32 Needed = Xforms.Num();
+        if (Needed == 0)
+        {
+            if (Existing > 0) Comp->ClearInstances();
+            return;
+        }
+        // Update instance transforms in place when counts match to avoid rebuilding ISM buffers every tick
+        if (Existing == Needed)
+        {
+            Comp->BatchUpdateInstancesTransforms(0, Xforms, false, true, true);
+        }
+        else
+        {
+            Comp->ClearInstances();
+            Comp->AddInstances(Xforms, false);
+        }
     };
 
     ApplyISM(CarBodySilverISM, SilverX);

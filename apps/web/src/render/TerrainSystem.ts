@@ -37,6 +37,19 @@ import {
 } from './quantizedMesh.js';
 import { TileHeightIndex } from './terrainHeightIndex.js';
 import { createSwissTerrainPbrSuite, type SwissTerrainPbrSuite } from './terrainMaterials.js';
+import { isKtx2SupportReady, loadOptionalKtx2Texture, SCANNED_KTX2_URLS } from './scannedPbrAssets.js';
+
+interface TerrainPbrNodes {
+  meadowAlbedo: ReturnType<typeof texture>;
+  meadowNormal: ReturnType<typeof texture>;
+  meadowRough: ReturnType<typeof texture>;
+  forestAlbedo: ReturnType<typeof texture>;
+  forestNormal: ReturnType<typeof texture>;
+  forestRough: ReturnType<typeof texture>;
+  rockAlbedo: ReturnType<typeof texture>;
+  rockNormal: ReturnType<typeof texture>;
+  rockRough: ReturnType<typeof texture>;
+}
 import { safeDispose } from './safeDispose.js';
 
 interface TerrainLayerJson {
@@ -53,6 +66,135 @@ interface LoadedTerrainTile {
   texture: THREE.Texture | null;
   swissMapNode: ReturnType<typeof texture>;
   heightIndex: TileHeightIndex | null;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/**
+ * Generates vertical perimeter edge skirts below a terrain tile's boundary edges
+ * so LOD transitions (`z=14 -> z=13 -> z=11`) never reveal sky cracks along cliff faces.
+ */
+function appendPerimeterEdgeSkirts(
+  positions: Float32Array,
+  uvs: Float32Array,
+  indices: number[] | Uint16Array | Uint32Array,
+  skirtDropM: number,
+  normals?: Float32Array,
+): {
+  positions: Float32Array;
+  uvs: Float32Array;
+  indices: Uint32Array;
+  normals: Float32Array | null;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+} {
+  const vCount = positions.length / 3;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < vCount; i++) {
+    const px = positions[i * 3]!;
+    const pz = positions[i * 3 + 2]!;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (pz < minZ) minZ = pz;
+    if (pz > maxZ) maxZ = pz;
+  }
+
+  const eps = Math.max(0.5, Math.min(maxX - minX, maxZ - minZ) * 0.008);
+  const isOnBorder = (idx: number): boolean => {
+    const px = positions[idx * 3]!;
+    const pz = positions[idx * 3 + 2]!;
+    return (
+      Math.abs(px - minX) <= eps ||
+      Math.abs(px - maxX) <= eps ||
+      Math.abs(pz - minZ) <= eps ||
+      Math.abs(pz - maxZ) <= eps
+    );
+  };
+
+  // Count directed edges so boundary edges (count == 1, no twin reverse edge) are detected cleanly
+  const edgeCounts = new Map<string, { a: number; b: number; count: number }>();
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const tri = [indices[i]!, indices[i + 1]!, indices[i + 2]!];
+    for (let e = 0; e < 3; e++) {
+      const a = tri[e]!;
+      const b = tri[(e + 1) % 3]!;
+      const lo = a < b ? a : b;
+      const hi = a < b ? b : a;
+      const k = `${lo}_${hi}`;
+      const existing = edgeCounts.get(k);
+      if (existing) existing.count++;
+      else edgeCounts.set(k, { a, b, count: 1 });
+    }
+  }
+
+  const skirtEdges: Array<[number, number]> = [];
+  for (const edge of edgeCounts.values()) {
+    if (edge.count === 1 && isOnBorder(edge.a) && isOnBorder(edge.b)) {
+      skirtEdges.push([edge.a, edge.b]);
+    }
+  }
+
+  if (skirtEdges.length === 0) {
+    return {
+      positions,
+      uvs,
+      indices: indices instanceof Uint32Array ? indices : Uint32Array.from(indices),
+      normals: normals ?? null,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    };
+  }
+
+  const extraVerts = skirtEdges.length * 4;
+  const outPos = new Float32Array((vCount + extraVerts) * 3);
+  outPos.set(positions);
+  const outUvs = new Float32Array((vCount + extraVerts) * 2);
+  outUvs.set(uvs);
+  const outNormals = normals ? new Float32Array((vCount + extraVerts) * 3) : null;
+  if (outNormals && normals) outNormals.set(normals);
+  const outIdx = new Uint32Array(indices.length + skirtEdges.length * 6);
+  outIdx.set(indices);
+
+  let vc = vCount;
+  let ic = indices.length;
+  for (const [a, b] of skirtEdges) {
+    const ax = positions[a * 3]!;
+    const ay = positions[a * 3 + 1]!;
+    const az = positions[a * 3 + 2]!;
+    const bx = positions[b * 3]!;
+    const by = positions[b * 3 + 1]!;
+    const bz = positions[b * 3 + 2]!;
+    const au = uvs[a * 2]!;
+    const av = uvs[a * 2 + 1]!;
+    const bu = uvs[b * 2]!;
+    const bv = uvs[b * 2 + 1]!;
+
+    // Duplicate top pair + dropped bottom pair so skirt normal stays flat/outward without bending terrain shading
+    outPos.set([ax, ay, az, bx, by, bz, ax, ay - skirtDropM, az, bx, by - skirtDropM, bz], vc * 3);
+    outUvs.set([au, av, bu, bv, au, av, bu, bv], vc * 2);
+    if (outNormals) {
+      const ex = bx - ax;
+      const ez = bz - az;
+      const len = Math.hypot(ex, ez) || 1;
+      const nx = -ez / len;
+      const nz = ex / len;
+      outNormals.set([nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz], vc * 3);
+    }
+    outIdx.set([vc, vc + 2, vc + 1, vc + 1, vc + 2, vc + 3], ic);
+    vc += 4;
+    ic += 6;
+  }
+
+  return { positions: outPos, uvs: outUvs, indices: outIdx, normals: outNormals, minX, maxX, minZ, maxZ };
 }
 
 export interface TerrainStatus {
@@ -102,14 +244,15 @@ const terrNoiseTsl = Fn(([p]: [ReturnType<typeof vec2>]) => {
 });
 
 const terrFbmTsl = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
+  // Match SkyAtmosphere.ts rotated skyFbm exactly so projected cloud shadows align with overhead clouds
   const p0 = pIn;
-  const v0 = terrNoiseTsl(p0).mul(0.5);
-  const p1 = p0.mul(2.07).add(vec2(13.4, 29.1));
-  const v1 = terrNoiseTsl(p1).mul(0.25);
-  const p2 = p1.mul(2.07).add(vec2(13.4, 29.1));
-  const v2 = terrNoiseTsl(p2).mul(0.125);
-  const p3 = p2.mul(2.07).add(vec2(13.4, 29.1));
-  const v3 = terrNoiseTsl(p3).mul(0.0625);
+  const v0 = terrNoiseTsl(p0).mul(0.52);
+  const p1 = vec2(p0.x.mul(0.8).add(p0.y.mul(0.6)), p0.x.mul(-0.6).add(p0.y.mul(0.8))).mul(2.04).add(vec2(17.1, 31.7));
+  const v1 = terrNoiseTsl(p1).mul(0.26);
+  const p2 = vec2(p1.x.mul(0.8).add(p1.y.mul(0.6)), p1.x.mul(-0.6).add(p1.y.mul(0.8))).mul(2.04).add(vec2(17.1, 31.7));
+  const v2 = terrNoiseTsl(p2).mul(0.13);
+  const p3 = vec2(p2.x.mul(0.8).add(p2.y.mul(0.6)), p2.x.mul(-0.6).add(p2.y.mul(0.8))).mul(2.04).add(vec2(17.1, 31.7));
+  const v3 = terrNoiseTsl(p3).mul(0.065);
   return v0.add(v1).add(v2).add(v3);
 });
 
@@ -122,7 +265,7 @@ const terrFbmTsl = Fn(([pIn]: [ReturnType<typeof vec2>]) => {
  */
 function createAlpineTerrainMaterial(
   uniforms: TerrainTslUniforms,
-  pbrSuite: SwissTerrainPbrSuite,
+  pbrNodes: TerrainPbrNodes,
   placeholderTex: THREE.Texture,
   tier: 'core' | 'near' | 'far',
   isNear: boolean,
@@ -163,29 +306,40 @@ function createAlpineTerrainMaterial(
   let groundColor = baseCol;
   let pbrBiomeNorm = vec3(0.0, 0.0, 1.0);
   let pbrHeight = float(0.5);
+  let groundRoughSample = float(0.90);
 
   if (isNear) {
     const mCol = mix(
-      texture(pbrSuite.meadowAlbedo, uvFine).rgb,
-      texture(pbrSuite.meadowAlbedo, uvCoarse).rgb,
+      pbrNodes.meadowAlbedo.sample(uvFine).rgb,
+      pbrNodes.meadowAlbedo.sample(uvCoarse).rgb,
       0.38,
     );
-    const mNrmA = texture(pbrSuite.meadowNormal, uvFine);
-    const mNrmB = texture(pbrSuite.meadowNormal, uvCoarse);
+    const mNrmA = pbrNodes.meadowNormal.sample(uvFine);
+    const mNrmB = pbrNodes.meadowNormal.sample(uvCoarse);
     const meadowN = normalize(mix(mNrmA.rgb, mNrmB.rgb, 0.35).mul(2.0).sub(1.0));
-
-    const fCol = mix(
-      texture(pbrSuite.forestAlbedo, uvFine.mul(1.15)).rgb,
-      texture(pbrSuite.forestAlbedo, uvCoarse.mul(1.1)).rgb,
+    const meadowR = mix(
+      pbrNodes.meadowRough.sample(uvFine).r,
+      pbrNodes.meadowRough.sample(uvCoarse).r,
       0.35,
     );
-    const fNrmA = texture(pbrSuite.forestNormal, uvFine.mul(1.15));
-    const forestN = normalize(fNrmA.rgb.mul(2.0).sub(1.0));
 
-    const fWeight = clamp(forestFloorW.add(fNrmA.a.sub(mNrmA.a).mul(0.25)), 0.0, 1.0);
+    const fCol = mix(
+      pbrNodes.forestAlbedo.sample(uvFine.mul(1.15)).rgb,
+      pbrNodes.forestAlbedo.sample(uvCoarse.mul(1.1)).rgb,
+      0.35,
+    );
+    const fNrmA = pbrNodes.forestNormal.sample(uvFine.mul(1.15));
+    const forestN = normalize(fNrmA.rgb.mul(2.0).sub(1.0));
+    const forestR = pbrNodes.forestRough.sample(uvFine.mul(1.15)).r;
+
+    // Derive micro-height proxy from albedo luminance (JPEG normal maps have no alpha channel!)
+    const mH = clamp(dot(mCol, vec3(0.299, 0.587, 0.114)).mul(1.6), 0.0, 1.0);
+    const fH = clamp(dot(fCol, vec3(0.299, 0.587, 0.114)).mul(1.8), 0.0, 1.0);
+    const fWeight = clamp(forestFloorW.add(fH.sub(mH).mul(0.22)), 0.0, 1.0);
     const groundTex = mix(mCol, fCol, fWeight);
     pbrBiomeNorm = normalize(mix(meadowN, forestN, fWeight));
-    pbrHeight = mix(mNrmA.a, fNrmA.a, fWeight);
+    pbrHeight = mix(mH, fH, fWeight);
+    groundRoughSample = mix(meadowR, forestR, fWeight);
 
     const vegMask = clamp(meadowW.add(forestFloorW), 0.0, 1.0);
     const macroTint = baseCol.div(max(vec3(0.18), vec3(baseLum)));
@@ -212,30 +366,34 @@ function createAlpineTerrainMaterial(
   const rUvZ = vec2(positionWorld.x.mul(0.11), positionWorld.y.mul(0.14));
   const rUvY = pXZ.mul(0.12);
 
-  const rkCol = texture(pbrSuite.rockAlbedo, rUvX).rgb.mul(blendW.x)
-    .add(texture(pbrSuite.rockAlbedo, rUvY).rgb.mul(blendW.y))
-    .add(texture(pbrSuite.rockAlbedo, rUvZ).rgb.mul(blendW.z));
-  const rkNrm = texture(pbrSuite.rockNormal, rUvX).mul(blendW.x)
-    .add(texture(pbrSuite.rockNormal, rUvY).mul(blendW.y))
-    .add(texture(pbrSuite.rockNormal, rUvZ).mul(blendW.z));
+  const rkCol = pbrNodes.rockAlbedo.sample(rUvX).rgb.mul(blendW.x)
+    .add(pbrNodes.rockAlbedo.sample(rUvY).rgb.mul(blendW.y))
+    .add(pbrNodes.rockAlbedo.sample(rUvZ).rgb.mul(blendW.z));
+  const rkNrm = pbrNodes.rockNormal.sample(rUvX).mul(blendW.x)
+    .add(pbrNodes.rockNormal.sample(rUvY).mul(blendW.y))
+    .add(pbrNodes.rockNormal.sample(rUvZ).mul(blendW.z));
 
   // High-frequency close-range granite fracture & scree micro-detail (sharpens road cuts within 0..180m!)
   const rMicroX = vec2(positionWorld.z.mul(0.52), positionWorld.y.mul(0.58));
   const rMicroZ = vec2(positionWorld.x.mul(0.52), positionWorld.y.mul(0.58));
   const rMicroY = pXZ.mul(0.54);
-  const rkMicroCol = texture(pbrSuite.rockAlbedo, rMicroX).rgb.mul(blendW.x)
-    .add(texture(pbrSuite.rockAlbedo, rMicroY).rgb.mul(blendW.y))
-    .add(texture(pbrSuite.rockAlbedo, rMicroZ).rgb.mul(blendW.z));
-  const rkMicroNrm = texture(pbrSuite.rockNormal, rMicroX).mul(blendW.x)
-    .add(texture(pbrSuite.rockNormal, rMicroY).mul(blendW.y))
-    .add(texture(pbrSuite.rockNormal, rMicroZ).mul(blendW.z));
-  const rockDetailBlend = nearFade.mul(isNear ? 0.58 : 0.0);
+  const rkMicroCol = pbrNodes.rockAlbedo.sample(rMicroX).rgb.mul(blendW.x)
+    .add(pbrNodes.rockAlbedo.sample(rMicroY).rgb.mul(blendW.y))
+    .add(pbrNodes.rockAlbedo.sample(rMicroZ).rgb.mul(blendW.z));
+  const rkMicroNrm = pbrNodes.rockNormal.sample(rMicroX).mul(blendW.x)
+    .add(pbrNodes.rockNormal.sample(rMicroY).mul(blendW.y))
+    .add(pbrNodes.rockNormal.sample(rMicroZ).mul(blendW.z));
+  const rkRough = pbrNodes.rockRough.sample(rUvX).r.mul(blendW.x)
+    .add(pbrNodes.rockRough.sample(rUvY).r.mul(blendW.y))
+    .add(pbrNodes.rockRough.sample(rUvZ).r.mul(blendW.z));
+  const rockDetailBlend = nearFade.mul(isNear ? 0.58 : 0.22);
   const rkColCombined = mix(rkCol, rkCol.mul(rkMicroCol.mul(1.38)), rockDetailBlend);
   const triRockNrm = normalize(
     mix(rkNrm.rgb, rkMicroNrm.rgb, rockDetailBlend.mul(0.65)).mul(2.0).sub(1.0),
   );
-  const rockStrataVal = mix(rkNrm.a, rkMicroNrm.a, rockDetailBlend.mul(0.5));
-  const rockCreviceAo = mix(float(1.0), float(0.66).add(rockStrataVal.mul(0.44)), rockDetailBlend);
+  // Real crevice AO derived from scanned rock albedo luminance & normal slope instead of JPEG .a == 1.0
+  const rockStrataVal = clamp(dot(rkColCombined, vec3(0.299, 0.587, 0.114)).mul(1.45), 0.0, 1.0);
+  const rockCreviceAo = mix(float(1.0), float(0.60).add(rockStrataVal.mul(0.42)), rockDetailBlend);
 
   const macroRock = float(0.76).add(
     terrFbmTsl(vec2(pXZ.x.add(pXZ.y).mul(0.018), positionWorld.y.mul(0.055))).mul(0.44),
@@ -247,7 +405,7 @@ function createAlpineTerrainMaterial(
   const hSlope = clamp(slopeMask.mul(1.15).add(rockStrataVal.sub(pbrHeight).mul(0.22).mul(slopeMask)), 0.0, 1.0);
   const rockBlended = mix(groundColor, granite, hSlope.mul(0.92));
 
-  // 3. Dynamic alpine snowline + sparkle
+  // 3. Dynamic alpine snowline + crisp hash micro-glints (replaces uniform sin/noise blocks)
   const snowNoise = terrFbmTsl(pXZ.mul(0.015)).sub(0.5).mul(180.0);
   const snowAltMask = smoothstep(
     uniforms.uSnowlineM.sub(140.0),
@@ -255,7 +413,7 @@ function createAlpineTerrainMaterial(
     absEle.add(snowNoise),
   );
   const snowMask = snowAltMask.mul(smoothstep(0.58, 0.82, wn.y));
-  const snowSparkle = step(0.93, terrNoiseTsl(pXZ.mul(6.5).add(vec2(positionWorld.y.mul(2.0))))).mul(ultraNear);
+  const snowSparkle = step(0.968, terrHashTsl(floor(positionWorld.xz.mul(7.0)).add(vec2(floor(positionWorld.y.mul(3.5)))))).mul(ultraNear);
   const alpineSnow = vec3(0.92, 0.95, 0.99)
     .mul(float(0.93).add(fineBlade.mul(0.07)))
     .add(vec3(0.35, 0.38, 0.42).mul(snowSparkle).mul(uniforms.uCloudDaylight));
@@ -287,9 +445,9 @@ function createAlpineTerrainMaterial(
   );
   mat.normalNode = transformNormalToView(worldPerturbed);
 
-  // Dynamic roughness
-  const groundRough = mix(float(0.94), float(0.78), pbrHeight).mul(mix(float(1.0), float(0.92), forestFloorW));
-  const rockRough = mix(float(0.88), float(0.62), rockStrataVal);
+  // Dynamic roughness from real scanned rough.jpg textures (dry alpine granite stays matte ~0.78..0.96!)
+  const groundRough = clamp(groundRoughSample, 0.72, 0.98).mul(mix(float(1.0), float(0.95), forestFloorW));
+  const rockRough = clamp(rkRough, 0.72, 0.96);
   let rough = mix(groundRough, rockRough, slopeMask.mul(0.88));
   rough = mix(rough, float(0.66).sub(snowSparkle.mul(0.42)), snowMask);
   rough = mix(rough, float(0.30), uniforms.uWetness.mul(float(1.0).sub(snowMask)).mul(0.72));
@@ -309,6 +467,9 @@ export class TerrainSystem {
   private readonly pendingKeys = new Set<string>();
   private readonly failedKeys = new Set<string>();
   private readonly pbrSuite: SwissTerrainPbrSuite;
+  private readonly pbrNodes: TerrainPbrNodes;
+  private readonly ktx2Textures: THREE.CompressedTexture[] = [];
+  private ktx2UpgradeStarted = false;
   private readonly placeholderTex: THREE.DataTexture;
   private readonly uniforms: TerrainTslUniforms;
 
@@ -321,11 +482,24 @@ export class TerrainSystem {
   private activeRouteOrigin: { east: number; north: number; elevation: number } | null = null;
   private carver: RouteCorridorCarver | null = null;
   private heightRevision = 0;
+  private loadGeneration = 0;
+  private abortController = new AbortController();
   private disposed = false;
 
   constructor() {
     this.group.name = 'SwisstopoTerrainGroup';
     this.pbrSuite = createSwissTerrainPbrSuite(256);
+    this.pbrNodes = {
+      meadowAlbedo: texture(this.pbrSuite.meadowAlbedo),
+      meadowNormal: texture(this.pbrSuite.meadowNormal),
+      meadowRough: texture(this.pbrSuite.meadowRough),
+      forestAlbedo: texture(this.pbrSuite.forestAlbedo),
+      forestNormal: texture(this.pbrSuite.forestNormal),
+      forestRough: texture(this.pbrSuite.forestRough),
+      rockAlbedo: texture(this.pbrSuite.rockAlbedo),
+      rockNormal: texture(this.pbrSuite.rockNormal),
+      rockRough: texture(this.pbrSuite.rockRough),
+    };
     this.placeholderTex = new THREE.DataTexture(new Uint8Array([92, 110, 84, 255]), 1, 1, THREE.RGBAFormat);
     this.placeholderTex.colorSpace = THREE.SRGBColorSpace;
     this.placeholderTex.magFilter = THREE.LinearFilter;
@@ -354,19 +528,20 @@ export class TerrainSystem {
    * Returns `null` if no core/near terrain tile currently covers `(worldX, worldZ)`.
    */
   public sampleHeightAt(worldX: number, worldZ: number): number | null {
-    // 1. Prefer ultra-high-res z=14 core corridor tiles
+    // Fast bbox pre-reject before querying tile height index (preferring highest-zoom z=14 core tiles).
     for (const tile of this.loadedTiles.values()) {
       if (tile.z !== CORE_ZOOM || !tile.heightIndex) continue;
       const mx = worldX - tile.mesh.position.x;
       const mz = worldZ - tile.mesh.position.z;
+      if (mx < tile.minX || mx > tile.maxX || mz < tile.minZ || mz > tile.maxZ) continue;
       const h = tile.heightIndex.sample(mx, mz);
       if (h !== null) return h + tile.mesh.position.y;
     }
-    // 2. Fall back to z=13 near tiles
     for (const tile of this.loadedTiles.values()) {
       if (tile.z !== NEAR_ZOOM || !tile.heightIndex) continue;
       const mx = worldX - tile.mesh.position.x;
       const mz = worldZ - tile.mesh.position.z;
+      if (mx < tile.minX || mx > tile.maxX || mz < tile.minZ || mz > tile.maxZ) continue;
       const h = tile.heightIndex.sample(mx, mz);
       if (h !== null) return h + tile.mesh.position.y;
     }
@@ -437,13 +612,19 @@ export class TerrainSystem {
       return;
     }
 
+    const gen = this.loadGeneration;
+    const signal = this.abortController.signal;
     void this.ensureLayerInitialized().then(() => {
-      if (this.disposed || !this.tileUrlTemplate) return;
+      if (this.disposed || this.loadGeneration !== gen || !this.tileUrlTemplate) return;
       this.syncTileRings(lat, lon, origin);
     });
+    void signal;
   }
 
   public clear(): void {
+    this.loadGeneration++;
+    this.abortController.abort();
+    this.abortController = new AbortController();
     for (const tile of this.loadedTiles.values()) {
       this.disposeTile(tile);
     }
@@ -454,9 +635,44 @@ export class TerrainSystem {
     this.heightRevision++;
   }
 
+  /**
+   * Atomically upgrades all 9 terrain PBR TextureNodes to hardware-compressed 1024x1024 KTX2 UASTC
+   * textures once `initKtx2TextureSupport()` has run (zero shader recompile, JPG fallback retained).
+   */
+  public async upgradePbrTexturesToKtx2(): Promise<number> {
+    if (this.ktx2UpgradeStarted || this.disposed || !isKtx2SupportReady()) return 0;
+    this.ktx2UpgradeStarted = true;
+    const jobs: ReadonlyArray<[keyof TerrainPbrNodes, string, boolean]> = [
+      ['meadowAlbedo', SCANNED_KTX2_URLS.meadowDiff, true],
+      ['meadowNormal', SCANNED_KTX2_URLS.meadowNor, false],
+      ['meadowRough', SCANNED_KTX2_URLS.meadowRough, false],
+      ['forestAlbedo', SCANNED_KTX2_URLS.forestDiff, true],
+      ['forestNormal', SCANNED_KTX2_URLS.forestNor, false],
+      ['forestRough', SCANNED_KTX2_URLS.forestRough, false],
+      ['rockAlbedo', SCANNED_KTX2_URLS.rockDiff, true],
+      ['rockNormal', SCANNED_KTX2_URLS.rockNor, false],
+      ['rockRough', SCANNED_KTX2_URLS.rockRough, false],
+    ];
+    let upgraded = 0;
+    for (const [key, url, srgb] of jobs) {
+      const ktxTex = await loadOptionalKtx2Texture(url, srgb);
+      if (!ktxTex) continue;
+      if (this.disposed) {
+        ktxTex.dispose();
+        return upgraded;
+      }
+      this.ktx2Textures.push(ktxTex);
+      this.pbrNodes[key].value = ktxTex;
+      upgraded++;
+    }
+    return upgraded;
+  }
+
   public dispose(): void {
     this.disposed = true;
     this.clear();
+    for (const kt of this.ktx2Textures) kt.dispose();
+    this.ktx2Textures.length = 0;
     this.pbrSuite.dispose();
     this.placeholderTex.dispose();
   }
@@ -582,6 +798,8 @@ export class TerrainSystem {
     tier: 'core' | 'near' | 'far',
   ): Promise<void> {
     const key = `${z}/${x}/${y}`;
+    const gen = this.loadGeneration;
+    const signal = this.abortController.signal;
     this.pendingKeys.add(key);
     const isNear = tier !== 'far';
 
@@ -596,8 +814,10 @@ export class TerrainSystem {
           tier,
           isNear,
           origin,
+          gen,
+          signal,
         );
-        if (loadedFromCSharp) return;
+        if (loadedFromCSharp || this.loadGeneration !== gen || this.disposed) return;
       }
 
       if (!this.tileUrlTemplate) return;
@@ -608,17 +828,19 @@ export class TerrainSystem {
         .replaceAll('{version}', this.tileVersion);
 
       const res = await fetch(url, {
+        signal,
         headers: {
           Accept: 'application/vnd.quantized-mesh,application/octet-stream;q=0.9,*/*;q=0.01',
         },
       });
+      if (this.disposed || this.loadGeneration !== gen) return;
       if (!res.ok) {
         this.failedKeys.add(key);
         return;
       }
 
       const buf = await res.arrayBuffer();
-      if (this.disposed) return;
+      if (this.disposed || this.loadGeneration !== gen) return;
 
       const decoded = parseQuantizedMesh(buf);
       const bounds = geodeticTileBounds(x, y, z);
@@ -695,20 +917,20 @@ export class TerrainSystem {
         positions[i * 3 + 2] = localScratch.z;
       }
 
+      const skirtDropM = tier === 'core' ? 4.5 : tier === 'near' ? 14.0 : 52.0;
+      const baseHeightIndex = isNear ? new TileHeightIndex(positions, finalIndices, tier === 'core' ? 32 : 24) : null;
+      const skirted = appendPerimeterEdgeSkirts(positions, uvs, finalIndices, skirtDropM);
+
       const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-      if (Array.isArray(finalIndices)) {
-        geometry.setIndex(finalIndices);
-      } else {
-        geometry.setIndex(new THREE.BufferAttribute(finalIndices, 1));
-      }
+      geometry.setAttribute('position', new THREE.BufferAttribute(skirted.positions, 3));
+      geometry.setAttribute('uv', new THREE.BufferAttribute(skirted.uvs, 2));
+      geometry.setIndex(new THREE.BufferAttribute(skirted.indices, 1));
       geometry.computeVertexNormals();
       geometry.computeBoundingSphere();
 
       const { material, swissMapNode } = createAlpineTerrainMaterial(
         this.uniforms,
-        this.pbrSuite,
+        this.pbrNodes,
         this.placeholderTex,
         tier,
         isNear,
@@ -730,18 +952,26 @@ export class TerrainSystem {
         mesh,
         texture: null,
         swissMapNode,
-        heightIndex: isNear ? new TileHeightIndex(positions, finalIndices, tier === 'core' ? 32 : 24) : null,
+        heightIndex: baseHeightIndex,
+        minX: skirted.minX,
+        maxX: skirted.maxX,
+        minZ: skirted.minZ,
+        maxZ: skirted.maxZ,
       };
       this.loadedTiles.set(key, tileRecord);
       if (isNear) {
         this.heightRevision++;
       }
 
-      void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy);
+      void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy, gen);
     } catch {
-      this.failedKeys.add(key);
+      if (this.loadGeneration === gen && !signal.aborted) {
+        this.failedKeys.add(key);
+      }
     } finally {
-      this.pendingKeys.delete(key);
+      if (this.loadGeneration === gen) {
+        this.pendingKeys.delete(key);
+      }
     }
   }
 
@@ -757,15 +987,18 @@ export class TerrainSystem {
     tier: 'core' | 'near' | 'far',
     isNear: boolean,
     origin: FloatingOrigin,
+    gen: number,
+    signal: AbortSignal,
   ): Promise<boolean> {
     if (!this.activeRouteId || !this.activeRouteOrigin) return false;
     try {
       const url = `/api/routes/${encodeURIComponent(this.activeRouteId)}/terrain/${z}/${x}/${y}.mesh?tier=${tier}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal });
+      if (this.disposed || this.loadGeneration !== gen) return false;
       if (!res.ok) return false;
 
       const buf = await res.arrayBuffer();
-      if (this.disposed || buf.byteLength < 32) return false;
+      if (this.disposed || this.loadGeneration !== gen || buf.byteLength < 32) return false;
 
       const dv = new DataView(buf);
       const magic = dv.getUint32(0, true);
@@ -788,16 +1021,22 @@ export class TerrainSystem {
       byteOff += vertCount * 2 * 4;
       const indices = new Uint32Array(buf, byteOff, indexCount);
 
+      const skirtDropM = tier === 'core' ? 4.5 : tier === 'near' ? 14.0 : 52.0;
+      const baseHeightIndex = isNear ? new TileHeightIndex(positions, indices, tier === 'core' ? 32 : 24) : null;
+      const skirted = appendPerimeterEdgeSkirts(positions, uvs, indices, skirtDropM, normals);
+
       const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-      geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      geometry.setAttribute('position', new THREE.BufferAttribute(skirted.positions, 3));
+      if (skirted.normals) {
+        geometry.setAttribute('normal', new THREE.BufferAttribute(skirted.normals, 3));
+      }
+      geometry.setAttribute('uv', new THREE.BufferAttribute(skirted.uvs, 2));
+      geometry.setIndex(new THREE.BufferAttribute(skirted.indices, 1));
       geometry.computeBoundingSphere();
 
       const { material, swissMapNode } = createAlpineTerrainMaterial(
         this.uniforms,
-        this.pbrSuite,
+        this.pbrNodes,
         this.placeholderTex,
         tier,
         isNear,
@@ -828,14 +1067,18 @@ export class TerrainSystem {
         mesh,
         texture: null,
         swissMapNode,
-        heightIndex: isNear ? new TileHeightIndex(positions, indices, tier === 'core' ? 32 : 24) : null,
+        heightIndex: baseHeightIndex,
+        minX: skirted.minX,
+        maxX: skirted.maxX,
+        minZ: skirted.minZ,
+        maxZ: skirted.maxZ,
       };
       this.loadedTiles.set(key, tileRecord);
       if (isNear) {
         this.heightRevision++;
       }
 
-      void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy);
+      void this.attachSwissImageTexture(tileRecord, bounds, imgZoom, minTx, maxTx, minTy, maxTy, gen);
       return true;
     } catch {
       return false;
@@ -850,6 +1093,7 @@ export class TerrainSystem {
     maxTx: number,
     minTy: number,
     maxTy: number,
+    gen: number,
   ): Promise<void> {
     // Exact tile span matching vertex UV spanTx/spanTy (fixes flat grey/beige edge clamping!)
     const cols = maxTx - minTx + 1;
@@ -879,7 +1123,7 @@ export class TerrainSystem {
         loads.push(
           loadCorsImage(imgUrl)
             .then((img) => {
-              if (!this.disposed && this.loadedTiles.has(tile.key)) {
+              if (!this.disposed && this.loadGeneration === gen && this.loadedTiles.has(tile.key)) {
                 ctx.drawImage(img, gx * tilePx, gy * tilePx, tilePx, tilePx);
               }
             })
@@ -889,7 +1133,7 @@ export class TerrainSystem {
     }
 
     await Promise.all(loads);
-    if (this.disposed || !this.loadedTiles.has(tile.key)) return;
+    if (this.disposed || this.loadGeneration !== gen || !this.loadedTiles.has(tile.key)) return;
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;

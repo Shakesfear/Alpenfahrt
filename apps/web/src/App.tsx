@@ -24,7 +24,12 @@ import { formatGapSeconds, formatGhostDistance, normalizeGhostSamples } from './
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
 import { SceneManager } from './render/SceneManager.js';
-import type { RiderProfile } from './store/riderProfile.js';
+import {
+  clearRideCheckpoint,
+  loadRideCheckpoint,
+  saveRideCheckpoint,
+} from './store/rideCheckpointStore.js';
+import { computeHrZones, type RiderProfile } from './store/riderProfile.js';
 import {
   Ue5BridgeClient,
   type Ue5ResolutionPreset,
@@ -78,8 +83,6 @@ interface SavedRideSummary {
   avgHeartRateBpm: number | null;
   sampleCount: number;
 }
-
-const RIDE_CHECKPOINT_KEY = 'alpenride_active_ride_checkpoint';
 
 function formatDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec));
@@ -153,13 +156,13 @@ function interpolateLatLonAtDistance(
   };
 }
 
-function hrZoneColor(bpm: number | null): string {
+function hrZoneColor(bpm: number | null, profile: RiderProfile): string {
   if (bpm === null || bpm <= 0) return '#94a3b8';
-  if (bpm >= 172) return '#f43f5e';
-  if (bpm >= 156) return '#fb923c';
-  if (bpm >= 138) return '#facc15';
-  if (bpm >= 118) return '#4ade80';
-  return '#38bdf8';
+  const zones = computeHrZones(profile);
+  for (const z of zones) {
+    if (z.maxBpm === null || bpm <= z.maxBpm) return z.color;
+  }
+  return zones[zones.length - 1]?.color ?? '#f43f5e';
 }
 
 export const App: React.FC = () => {
@@ -207,7 +210,7 @@ export const App: React.FC = () => {
   const [ue5ResPreset, setUe5ResPreset] = useState<Ue5ResolutionPreset>(() => {
     try {
       const saved = localStorage.getItem('alpenride_ue5_res_preset');
-      if (saved === 'auto' || saved === '5120x1440' || saved === '2560x1440' || saved === '1920x1080') {
+      if (saved === 'auto' || saved === '3840x2160' || saved === '5120x1440' || saved === '2560x1440' || saved === '1920x1080') {
         return saved;
       }
     } catch {
@@ -315,9 +318,39 @@ export const App: React.FC = () => {
     updateSimulationSnapshot,
   } = useRideStore();
 
-  // 0. Subscribe to live Web Bluetooth trainer & HRM state
+  // 0. Subscribe to live Web Bluetooth trainer & HRM state (throttled to ~10 Hz, immediate on state/error changes)
   useEffect(() => {
-    const unsub = bleManager.subscribe(setBleStatus);
+    let lastEmitMs = 0;
+    let lastStateKey = '';
+    let pending: BleStatusEvent | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const flush = (status: BleStatusEvent) => {
+      lastEmitMs = performance.now();
+      pending = null;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      setBleStatus(status);
+    };
+
+    const unsub = bleManager.subscribe((status) => {
+      const stateKey = `${status.trainer.state}|${status.trainer.error ?? ''}|${status.trainer.channels.join(',')}|${status.hrm.state}|${status.hrm.error ?? ''}`;
+      const now = performance.now();
+      if (stateKey !== lastStateKey || now - lastEmitMs >= 100) {
+        lastStateKey = stateKey;
+        flush(status);
+        return;
+      }
+      pending = status;
+      if (timer === null) {
+        timer = setTimeout(() => {
+          timer = null;
+          if (pending) flush(pending);
+        }, Math.max(16, 100 - (now - lastEmitMs)));
+      }
+    });
     const onPageHide = () => {
       // Release Windows/Chrome GATT locks cleanly on tab reload so Tacx reconnects with live packets
       bleManager.disconnectTrainer();
@@ -325,6 +358,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('pagehide', onPageHide);
     return () => {
+      if (timer !== null) clearTimeout(timer);
       window.removeEventListener('pagehide', onPageHide);
       unsub();
     };
@@ -417,7 +451,7 @@ export const App: React.FC = () => {
     };
   }, [bleManager, updateSimulationSnapshot]);
 
-  // 2. Load bundled Swiss routes & weather presets from @swiss-cycling/api
+  // 2. Load bundled Swiss routes, weather presets, profile & training state from AlpenRide.Api
   useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
@@ -487,23 +521,9 @@ export const App: React.FC = () => {
           }
         }
 
-        try {
-          const rawCp = localStorage.getItem(RIDE_CHECKPOINT_KEY);
-          if (rawCp) {
-            const parsed = JSON.parse(rawCp) as {
-              routeId: string;
-              routeName: string;
-              startedAtUnixMs: number;
-              samples: RecordedRideSample[];
-            };
-            if (Array.isArray(parsed.samples) && parsed.samples.length >= 2) {
-              setRecoverableRide(parsed);
-            } else {
-              localStorage.removeItem(RIDE_CHECKPOINT_KEY);
-            }
-          }
-        } catch {
-          // ignore invalid localStorage checkpoint
+        const cp = await loadRideCheckpoint<RecordedRideSample>();
+        if (!cancelled && cp) {
+          setRecoverableRide(cp);
         }
 
         const preferred =
@@ -766,6 +786,8 @@ export const App: React.FC = () => {
     };
     window.addEventListener('resize', onResize);
 
+    let lastBleDbgKey = '';
+    let lastBleDbgSentMs = 0;
     sceneRef.current?.setPoseListener((pose, nowMs, force) => {
       const cur = useRideStore.getState();
       const wk = workoutSnapshotRef.current;
@@ -777,6 +799,13 @@ export const App: React.FC = () => {
       const ghost = sceneRef.current?.getGhostState() ?? { distanceM: null, speedMs: 0 };
       const ghostVisible = cur.showPrGhost && !wkActive && ghost.distanceM !== null;
       const bleTr = bleManager.getStatus().trainer;
+      const bleStateKey = `${bleTr.state}|${bleTr.activeTelemetrySource}|${bleTr.channels.join(',')}|${bleTr.error ?? ''}`;
+      const includeBleDbg =
+        force || bleStateKey !== lastBleDbgKey || nowMs - lastBleDbgSentMs > 5000;
+      if (includeBleDbg) {
+        lastBleDbgKey = bleStateKey;
+        lastBleDbgSentMs = nowMs;
+      }
       client.sendRiderPose(
         {
           type: 'rider_pose',
@@ -801,7 +830,7 @@ export const App: React.FC = () => {
           bleSrc: bleTr.activeTelemetrySource,
           isPaused: cur.paused,
           isAutoPaused: sceneRef.current?.isAutoPaused() ?? true,
-          bleDbg: bleManager.getChannelDebug(),
+          ...(includeBleDbg ? { bleDbg: bleManager.getChannelDebug() } : {}),
         },
         nowMs,
         force,
@@ -912,19 +941,12 @@ export const App: React.FC = () => {
     const interval = window.setInterval(() => {
       const sample = captureRideSample();
       if (sample && recordedSamplesRef.current.length % 10 === 0 && recordingRouteRef.current) {
-        try {
-          localStorage.setItem(
-            RIDE_CHECKPOINT_KEY,
-            JSON.stringify({
-              routeId: recordingRouteRef.current.id,
-              routeName: recordingRouteRef.current.name,
-              startedAtUnixMs: recordingStartMsRef.current,
-              samples: recordedSamplesRef.current,
-            }),
-          );
-        } catch {
-          // ignore storage quota errors
-        }
+        void saveRideCheckpoint({
+          routeId: recordingRouteRef.current.id,
+          routeName: recordingRouteRef.current.name,
+          startedAtUnixMs: recordingStartMsRef.current,
+          samples: recordedSamplesRef.current,
+        });
       }
     }, 1000);
     return () => window.clearInterval(interval);
@@ -1071,7 +1093,7 @@ export const App: React.FC = () => {
         };
         autoUploadQueued?: boolean;
       };
-      localStorage.removeItem(RIDE_CHECKPOINT_KEY);
+      void clearRideCheckpoint();
       setRecoverableRide(null);
       await refreshSavedRides();
 
@@ -1149,10 +1171,26 @@ export const App: React.FC = () => {
     }
   }
 
-  // 4. Keyboard controls (W/S virtual power, Space brake, C camera, P pause)
+  // 4. Keyboard controls (W/S virtual power, Space brake, C camera, P pause, Escape closes modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === 'Escape') {
+        setShowRiderModal(false);
+        setShowWorkoutLibrary(false);
+        setShowTrainingPlan(false);
+        setFinishedSummary(null);
+        return;
+      }
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === ' ' && target instanceof HTMLButtonElement) return;
       if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
         setPowerW(useRideStore.getState().powerW + 25);
       } else if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') {
@@ -1231,6 +1269,11 @@ export const App: React.FC = () => {
   }
 
   async function handleGpxUpload(file: File) {
+    const MAX_GPX_BYTES = 25 * 1024 * 1024;
+    if (file.size > MAX_GPX_BYTES) {
+      setImportError('GPX file exceeds the 25 MB limit.');
+      return;
+    }
     setLoadingRoute(true);
     setImportError(null);
     try {
@@ -1427,15 +1470,23 @@ export const App: React.FC = () => {
 
           <div
             className={`metric-card ${hrmConnected ? 'hr-live' : 'hr-clickable'}`}
+            role={!hrmConnected && bleStatus.supported ? 'button' : undefined}
+            tabIndex={!hrmConnected && bleStatus.supported ? 0 : undefined}
             onClick={() => {
               if (!hrmConnected && bleStatus.supported) void bleManager.connectHrm();
+            }}
+            onKeyDown={(e) => {
+              if (!hrmConnected && bleStatus.supported && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                void bleManager.connectHrm();
+              }
             }}
             title={hrmConnected ? `${bleStatus.hrm.deviceName ?? 'HRM'}` : 'Click to pair BLE Heart Rate Monitor'}
           >
             <div className="metric-label">
               <span className={hrmConnected ? 'heart-dot pulsing' : 'heart-dot'}>♥</span> HR
             </div>
-            <div className="metric-value" style={{ color: hrZoneColor(displayedHr) }}>
+            <div className="metric-value" style={{ color: hrZoneColor(displayedHr, riderProfile) }}>
               {displayedHr !== null && displayedHr > 0 ? displayedHr : '--'}
               <span className="metric-unit">bpm</span>
             </div>
@@ -1616,7 +1667,11 @@ export const App: React.FC = () => {
 
       {/* Top Right: Collapsible BLE Devices, Route, GPX & Weather Drawer */}
       <div className="hud-top-right">
-        <button className="drawer-toggle glass-panel" onClick={() => setDrawerOpen((v) => !v)}>
+        <button
+          className="drawer-toggle glass-panel"
+          aria-expanded={drawerOpen}
+          onClick={() => setDrawerOpen((v) => !v)}
+        >
           {drawerOpen ? 'Hide Controls' : 'Sensors & Routes'}
         </button>
 
@@ -1990,7 +2045,7 @@ export const App: React.FC = () => {
                   className="btn-ride-del"
                   title="Discard unsaved checkpoint"
                   onClick={() => {
-                    localStorage.removeItem(RIDE_CHECKPOINT_KEY);
+                    void clearRideCheckpoint();
                     setRecoverableRide(null);
                   }}
                 >
@@ -2209,11 +2264,12 @@ export const App: React.FC = () => {
 
             {renderEngine === 'ue5' && (
               <>
-                <div className="section-title">UE5 Stream Resolution (AV1 / H.264)</div>
-                <div className="segmented segmented-4">
+                <div className="section-title">UE5 Stream Resolution (AV1 / H.265 / H.264)</div>
+                <div className="segmented" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
                   {(
                     [
                       { key: 'auto', label: 'Auto' },
+                      { key: '3840x2160', label: '4K' },
                       { key: '5120x1440', label: '32:9' },
                       { key: '2560x1440', label: '1440p' },
                       { key: '1920x1080', label: '1080p' },

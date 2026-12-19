@@ -11,7 +11,8 @@ public sealed record LanCertificateBundle(
     string PfxPath,
     string CerPath,
     string Hostname,
-    IReadOnlyList<string> LanIpv4Addresses);
+    IReadOnlyList<string> LanIpv4Addresses,
+    string Sha256Fingerprint);
 
 /// <summary>
 /// Automatically generates and persists a self-signed X.509 v3 TLS certificate covering
@@ -21,7 +22,26 @@ public sealed record LanCertificateBundle(
 /// </summary>
 public static class LanCertificateService
 {
-    private const string PfxPassword = "alpenride-local-lan";
+    private static string LoadOrCreatePfxPassword(string certDir)
+    {
+        var envPwd = Environment.GetEnvironmentVariable("ALPENRIDE_CERT_PASSWORD");
+        if (!string.IsNullOrWhiteSpace(envPwd)) return envPwd;
+        var pwdPath = Path.Combine(certDir, "alpenride-lan.pwd");
+        if (File.Exists(pwdPath))
+        {
+            var existing = File.ReadAllText(pwdPath).Trim();
+            if (existing.Length >= 16) return existing;
+        }
+        var generated = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        File.WriteAllText(pwdPath, generated);
+        return generated;
+    }
+
+    private static string ComputeSha256Fingerprint(X509Certificate2 cert)
+    {
+        var hash = SHA256.HashData(cert.RawData);
+        return string.Join(":", hash.Select(b => b.ToString("X2")));
+    }
 
     public static List<string> GetLocalLanIpv4Addresses()
     {
@@ -59,6 +79,7 @@ public static class LanCertificateService
         var pfxPath = Path.Combine(certDir, "alpenride-lan.pfx");
         var cerPath = Path.Combine(certDir, "alpenride-lan.cer");
         var metaPath = Path.Combine(certDir, "alpenride-lan.san.txt");
+        var pfxPassword = LoadOrCreatePfxPassword(certDir);
 
         var hostname = Dns.GetHostName();
         var lanIps = GetLocalLanIpv4Addresses();
@@ -73,11 +94,12 @@ public static class LanCertificateService
                 {
                     var existing = X509CertificateLoader.LoadPkcs12FromFile(
                         pfxPath,
-                        PfxPassword,
+                        pfxPassword,
                         X509KeyStorageFlags.Exportable);
                     if (existing.NotAfter > DateTimeOffset.UtcNow.AddDays(30))
                     {
-                        return new LanCertificateBundle(existing, pfxPath, cerPath, hostname, lanIps);
+                        return new LanCertificateBundle(
+                            existing, pfxPath, cerPath, hostname, lanIps, ComputeSha256Fingerprint(existing));
                     }
                     existing.Dispose();
                 }
@@ -134,8 +156,8 @@ public static class LanCertificateService
         req.CertificateExtensions.Add(san.Build());
 
         var now = DateTimeOffset.UtcNow;
-        using var created = req.CreateSelfSigned(now.AddDays(-1), now.AddYears(5));
-        var pfxBytes = created.Export(X509ContentType.Pfx, PfxPassword);
+        using var created = req.CreateSelfSigned(now.AddDays(-1), now.AddYears(2));
+        var pfxBytes = created.Export(X509ContentType.Pfx, pfxPassword);
         var cerBytes = created.Export(X509ContentType.Cert);
 
         File.WriteAllBytes(pfxPath, pfxBytes);
@@ -144,9 +166,10 @@ public static class LanCertificateService
 
         var loaded = X509CertificateLoader.LoadPkcs12FromFile(
             pfxPath,
-            PfxPassword,
+            pfxPassword,
             X509KeyStorageFlags.Exportable);
 
-        return new LanCertificateBundle(loaded, pfxPath, cerPath, hostname, lanIps);
+        return new LanCertificateBundle(
+            loaded, pfxPath, cerPath, hostname, lanIps, ComputeSha256Fingerprint(loaded));
     }
 }

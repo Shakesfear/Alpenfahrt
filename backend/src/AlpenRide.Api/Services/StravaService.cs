@@ -30,6 +30,7 @@ public sealed class StravaService
     private readonly AppDatabase _db;
     private readonly HttpClient _http;
     private readonly ConcurrentDictionary<string, long> _pendingOAuthStates = new();
+    private readonly SemaphoreSlim _tokenRefreshLock = new(1, 1);
     private readonly object _syncLock = new();
     private StravaSyncStateDto _syncState = new();
 
@@ -104,12 +105,12 @@ public sealed class StravaService
 
     public async Task<StravaStatusDto> ExchangeAuthorizationCodeAsync(string code, string? state, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(state))
+        // Always require a valid server-issued OAuth CSRF state token
+        if (string.IsNullOrWhiteSpace(state)
+            || !_pendingOAuthStates.TryRemove(state, out var exp)
+            || exp < DateTimeOffset.UtcNow.ToUnixTimeSeconds())
         {
-            if (!_pendingOAuthStates.TryRemove(state, out var exp) || exp < DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            {
-                throw new InvalidOperationException("Invalid or expired Strava OAuth state token. Please try connecting again.");
-            }
+            throw new InvalidOperationException("Invalid, missing, or expired Strava OAuth state token. Please try connecting again.");
         }
 
         var auth = _db.GetStravaAuth();
@@ -197,42 +198,64 @@ public sealed class StravaService
 
     public async Task<string> EnsureFreshAccessTokenAsync(CancellationToken ct)
     {
-        var auth = _db.GetStravaAuth();
-        if (string.IsNullOrWhiteSpace(auth.RefreshToken))
-            throw new InvalidOperationException("Strava account is not connected.");
-
-        long nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (!string.IsNullOrWhiteSpace(auth.AccessToken) && auth.ExpiresAtUnixSec > nowSec + 300)
+        await _tokenRefreshLock.WaitAsync(ct);
+        try
         {
+            var auth = _db.GetStravaAuth();
+            if (string.IsNullOrWhiteSpace(auth.RefreshToken))
+                throw new InvalidOperationException("Strava account is not connected.");
+
+            long nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (!string.IsNullOrWhiteSpace(auth.AccessToken) && auth.ExpiresAtUnixSec > nowSec + 300)
+            {
+                return auth.AccessToken;
+            }
+
+            using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = auth.ClientId,
+                ["client_secret"] = auth.ClientSecret,
+                ["grant_type"] = "refresh_token",
+                ["refresh_token"] = auth.RefreshToken,
+            });
+
+            using var resp = await _http.PostAsync(StravaTokenEndpoint, form, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"Strava token refresh failed ({(int)resp.StatusCode}): {body}");
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            auth.AccessToken = root.GetProperty("access_token").GetString() ?? string.Empty;
+            if (root.TryGetProperty("refresh_token", out var rt) && !string.IsNullOrWhiteSpace(rt.GetString()))
+                auth.RefreshToken = rt.GetString()!;
+            auth.ExpiresAtUnixSec = root.TryGetProperty("expires_at", out var ea) ? ea.GetInt64() : nowSec + 21000;
+            _db.SaveStravaAuth(auth);
             return auth.AccessToken;
         }
-
-        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        finally
         {
-            ["client_id"] = auth.ClientId,
-            ["client_secret"] = auth.ClientSecret,
-            ["grant_type"] = "refresh_token",
-            ["refresh_token"] = auth.RefreshToken,
-        });
-
-        using var resp = await _http.PostAsync(StravaTokenEndpoint, form, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        if (!resp.IsSuccessStatusCode)
-            throw new InvalidOperationException($"Strava token refresh failed ({(int)resp.StatusCode}): {body}");
-
-        using var doc = JsonDocument.Parse(body);
-        var root = doc.RootElement;
-        auth.AccessToken = root.GetProperty("access_token").GetString() ?? string.Empty;
-        if (root.TryGetProperty("refresh_token", out var rt) && !string.IsNullOrWhiteSpace(rt.GetString()))
-            auth.RefreshToken = rt.GetString()!;
-        auth.ExpiresAtUnixSec = root.TryGetProperty("expires_at", out var ea) ? ea.GetInt64() : nowSec + 21000;
-        _db.SaveStravaAuth(auth);
-        return auth.AccessToken;
+            _tokenRefreshLock.Release();
+        }
     }
 
     public StravaSyncStateDto GetSyncStatus()
     {
-        lock (_syncLock) return _syncState;
+        lock (_syncLock)
+        {
+            return new StravaSyncStateDto
+            {
+                Running = _syncState.Running,
+                Phase = _syncState.Phase,
+                TotalActivitiesFound = _syncState.TotalActivitiesFound,
+                SummariesSaved = _syncState.SummariesSaved,
+                StreamsFetched = _syncState.StreamsFetched,
+                StreamsSkippedCached = _syncState.StreamsSkippedCached,
+                HitRateLimitGuard = _syncState.HitRateLimitGuard,
+                Error = _syncState.Error,
+                CompletedAtUnixMs = _syncState.CompletedAtUnixMs,
+            };
+        }
     }
 
     /// <summary>
@@ -381,6 +404,11 @@ public sealed class StravaService
                     fetchedStreams++;
                     UpdateSync(s => s.StreamsFetched++);
                 }
+                else if ((int)sResp.StatusCode == 429)
+                {
+                    UpdateSync(s => s.HitRateLimitGuard = true);
+                    break;
+                }
                 else if ((int)sResp.StatusCode == 404)
                 {
                     ride.HasStreams = true;
@@ -388,8 +416,14 @@ public sealed class StravaService
                 }
             }
 
-            auth.LastSyncAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            _db.SaveStravaAuth(auth);
+            // Persist sync metadata & rate limits onto the latest DB record so concurrent token refresh/disconnect is not clobbered
+            var latestAuth = _db.GetStravaAuth();
+            latestAuth.RateLimitShortUsage = auth.RateLimitShortUsage;
+            latestAuth.RateLimitShortCap = auth.RateLimitShortCap;
+            latestAuth.RateLimitDailyUsage = auth.RateLimitDailyUsage;
+            latestAuth.RateLimitDailyCap = auth.RateLimitDailyCap;
+            latestAuth.LastSyncAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _db.SaveStravaAuth(latestAuth);
 
             UpdateSync(s =>
             {

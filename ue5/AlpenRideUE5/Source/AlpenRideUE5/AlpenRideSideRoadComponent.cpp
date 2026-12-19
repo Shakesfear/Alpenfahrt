@@ -221,12 +221,19 @@ void UAlpenRideSideRoadComponent::BuildGeometry(const FVector& RefPos, UMaterial
         }
     }
 
-    if (Verts.Num() == LastSideRoadVertCount && !bMovedFar)
+    // Track a lightweight vertex-height checksum so settle passes never drop refined terrain Z values
+    double ZChecksum = 0.0;
+    for (int32 i = 0; i < Verts.Num(); i += FMath::Max(1, Verts.Num() / 64))
+    {
+        ZChecksum += Verts[i].Z;
+    }
+    if (Verts.Num() == LastSideRoadVertCount && !bMovedFar && FMath::Abs(ZChecksum - LastSideRoadZChecksum) < 1.0)
     {
         return;
     }
 
     LastSideRoadVertCount = Verts.Num();
+    LastSideRoadZChecksum = ZChecksum;
     SideRoadsMesh->ClearAllMeshSections();
 
     if (Verts.Num() > 0)

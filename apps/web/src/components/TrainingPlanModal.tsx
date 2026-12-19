@@ -676,18 +676,19 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
   // Listen for Strava OAuth popup postMessage completion
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
       const data = ev.data as { type?: string; ok?: boolean; message?: string; status?: StravaStatusDto } | null;
       if (!data || data.type !== 'alpenride_strava_connected') return;
       if (data.status) {
         setStravaStatus(data.status);
-        onStravaStatusChanged?.(data.status);
+        onStravaStatusChangedRef.current?.(data.status);
       }
       setBannerMsg(data.message ?? (data.ok ? 'Strava connected!' : 'Strava connection failed.'));
       void refreshAll();
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
-  }, [onStravaStatusChanged, refreshAll]);
+  }, [refreshAll]);
 
   // Poll Strava sync progress while active
   useEffect(() => {
@@ -699,7 +700,7 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
         const d = (await resp.json()) as { sync: StravaSyncStateDto; status: StravaStatusDto };
         setStravaSync(d.sync);
         setStravaStatus(d.status);
-        onStravaStatusChanged?.(d.status);
+        onStravaStatusChangedRef.current?.(d.status);
         if (!d.sync.running) {
           window.clearInterval(timer);
           await refreshAll();
@@ -714,7 +715,7 @@ export const TrainingPlanModal: React.FC<TrainingPlanModalProps> = ({
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [stravaSync?.running, onStravaStatusChanged, refreshAll]);
+  }, [stravaSync?.running, refreshAll]);
 
   const handleBulkActivityImport = async (files: FileList | null) => {
     if (!files || files.length === 0) return;

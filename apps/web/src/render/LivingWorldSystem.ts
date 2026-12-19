@@ -181,6 +181,7 @@ function createPostAutoLiveryTexture(
 }
 
 function createPostAutoDisplayTexture(
+  routeLabel: string,
   disposables: Array<{ dispose: () => void }>,
 ): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
@@ -190,12 +191,13 @@ function createPostAutoDisplayTexture(
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
+  const cleanLabel = routeLabel.toUpperCase().replace(/[^A-Z0-9 .\-/]/g, '').slice(0, 18) || 'ALPEN PASS';
   ctx.fillStyle = '#090d16';
   ctx.fillRect(0, 0, 256, 48);
   ctx.fillStyle = '#fbbf24';
-  ctx.font = 'bold 24px monospace';
+  ctx.font = 'bold 21px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('110 GOTTHARD PASS', 128, 32);
+  ctx.fillText(cleanLabel, 128, 31);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -493,6 +495,7 @@ function createSwissVehicleRig(
   bodyHex: number,
   canton: string,
   plateNum: string,
+  routeLabel: string,
   disposables: Array<{ dispose: () => void }>,
 ): {
   group: THREE.Group;
@@ -596,7 +599,7 @@ function createSwissVehicleRig(
     const frontGlassGeom = new THREE.PlaneGeometry(2.14, 1.38);
     const rearGlassGeom = new THREE.PlaneGeometry(2.08, 1.15);
     const dispGeom = new THREE.PlaneGeometry(1.55, 0.26);
-    const dispTex = createPostAutoDisplayTexture(disposables);
+    const dispTex = createPostAutoDisplayTexture(routeLabel, disposables);
     const dispMat = dispTex
       ? new THREE.MeshStandardMaterial({
           map: dispTex,
@@ -957,6 +960,7 @@ export class LivingWorldSystem {
         spec.color,
         spec.canton,
         spec.plate,
+        route.name,
         this.disposables,
       );
       this.group.add(vRig.group);
@@ -1182,12 +1186,23 @@ export class LivingWorldSystem {
       v.group.visible = visibleRange;
       if (!visibleRange) continue;
 
+      // Smooth hairpin speed easing + realistic suspension body roll through tight Alpine curves
+      const curveFactor = Math.max(0.45, 1 - Math.min(0.55, Math.abs(st.curvature) * 18));
+      const effSpeed = v.speedMs * curveFactor;
+      if (v.direction === -1) {
+        // Compensate step delta for tight hairpin braking without backward jump
+        v.distanceM += (v.speedMs - effSpeed) * stepDt;
+      }
+      const bodyRoll = THREE.MathUtils.clamp(st.curvature * effSpeed * (v.isBus ? 0.65 : 0.45), -0.06, 0.06);
+
       const laneOff = -Math.max(1.55, st.roadWidthM * 0.27);
-      this.placeObjectOnRoute(v.group, v.distanceM, v.direction, laneOff, origin);
-      const spin = (v.speedMs / (v.isBus ? 0.49 : 0.35)) * stepDt;
+      this.placeObjectOnRoute(v.group, v.distanceM, v.direction, laneOff, origin, bodyRoll);
+      const spin = (effSpeed / (v.isBus ? 0.49 : 0.35)) * stepDt;
       for (const w of v.wheels) w.rotation.x -= spin;
       v.headlightMat.emissiveIntensity = 0.7 + nightBoost * 4.5;
-      v.taillightMat.emissiveIntensity = 0.7 + nightBoost * 3.6;
+      // Brake lights brighten naturally on steep descents or tight hairpins!
+      const braking = st.grade * v.direction < -0.045 || curveFactor < 0.75 ? 2.4 : 0;
+      v.taillightMat.emissiveIntensity = 0.7 + nightBoost * 3.6 + braking;
     }
 
     // 4. Update Soaring Alpine Choughs / Mountain Eagles (daytime only)

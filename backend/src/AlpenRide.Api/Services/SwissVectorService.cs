@@ -36,6 +36,20 @@ public sealed class SwissVectorService
 
     public void InvalidateRoute(string routeId) => _bundleCache.TryRemove(routeId, out _);
 
+    private static void SetBounded<T>(ConcurrentDictionary<string, T> cache, string key, T value, int maxEntries)
+    {
+        if (cache.Count >= maxEntries)
+        {
+            int removeCount = Math.Max(1, maxEntries / 4);
+            foreach (var k in cache.Keys)
+            {
+                if (removeCount-- <= 0) break;
+                cache.TryRemove(k, out _);
+            }
+        }
+        cache[key] = value;
+    }
+
     public async Task<IReadOnlyList<ProcessedRoadPolyline>> GetRoadPolylinesForRouteAsync(
         RoutePackage route,
         CancellationToken ct)
@@ -57,14 +71,19 @@ public sealed class SwissVectorService
 
         var orderedTiles = await LoadOrderedTilesForRouteAsync(route, ct);
         var bundle = SwissVectorTileProcessor.PackRouteVectorBundle(orderedTiles);
-        _bundleCache[routeId] = bundle;
+        SetBounded(_bundleCache, routeId, bundle, 6);
         return bundle;
     }
 
     public sealed record Ue5TreePlacement(double Lat, double Lon, double Ele, int Sp, double S, double Yaw, ushort Flags = 0);
     public sealed record Ue5FoliagePlacement(double Lat, double Lon, double Ele, int K, double S, double Yaw);
     public sealed record Ue5SideRoad(double W, List<double[]> Pts);
-    public sealed record Ue5WaterPoly(string Kind, List<double[]> Ring);
+    public sealed record Ue5WaterPoly(
+        string Kind,
+        List<double[]> Ring,
+        List<List<double[]>>? Holes = null,
+        double FlowEast = 0.0,
+        double FlowNorth = 0.0);
     public sealed record Ue5ScenePayload(
         string RouteId,
         List<Ue5TreePlacement> Trees,
@@ -214,10 +233,38 @@ public sealed class SwissVectorService
             }
 
             double waterEle = centerSt.ElevationM;
+            double flowEast = 0.0;
+            double flowNorth = 0.0;
+            bool isFlowing = wp.WaterClass is "river" or "canal" or "stream";
             if (validEles.Count > 0)
             {
+                if (isFlowing && count >= 2)
+                {
+                    // Estimate monotonic downstream tangent from highest -> lowest sampled interior DTM2 point.
+                    double maxEle = double.MinValue, minEle = double.MaxValue;
+                    int hiIdx = -1, loIdx = -1;
+                    for (int k = 0; k < count; k++)
+                    {
+                        int qIdx = start + k;
+                        if (qIdx >= waterEles.Length || double.IsNaN(waterEles[qIdx]) || waterEles[qIdx] <= 150.0 || waterEles[qIdx] >= 4600.0)
+                            continue;
+                        if (waterEles[qIdx] > maxEle) { maxEle = waterEles[qIdx]; hiIdx = qIdx; }
+                        if (waterEles[qIdx] < minEle) { minEle = waterEles[qIdx]; loIdx = qIdx; }
+                    }
+                    if (hiIdx >= 0 && loIdx >= 0 && hiIdx != loIdx && (maxEle - minEle) > 0.15)
+                    {
+                        double dE = eleQueries[loIdx].East - eleQueries[hiIdx].East;
+                        double dN = eleQueries[loIdx].North - eleQueries[hiIdx].North;
+                        double len = Math.Sqrt(dE * dE + dN * dN);
+                        if (len > 1.0)
+                        {
+                            flowEast = Math.Round(dE / len, 4);
+                            flowNorth = Math.Round(dN / len, 4);
+                        }
+                    }
+                }
+
                 validEles.Sort();
-                bool isFlowing = wp.WaterClass is "river" or "canal" or "stream";
                 if (isFlowing)
                 {
                     // Rivers slope downhill across tiles: use median interior elevation
@@ -241,9 +288,32 @@ public sealed class SwissVectorService
                 var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pt.East, pt.North, waterEle);
                 ring.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(waterEle, 2)]);
             }
+
+            // Preserve island inner rings (e.g. Ufenau, Lützelau, gravel bars) so lakes never bury islands!
+            List<List<double[]>>? holesOut = null;
+            if (wp.HolesLV95.Count > 0)
+            {
+                holesOut = new List<List<double[]>>(wp.HolesLV95.Count);
+                foreach (var holeLV in wp.HolesLV95)
+                {
+                    if (holeLV.Count < 3) continue;
+                    var simpHole = SimplifyClosedRingRdp(holeLV, toleranceM: 1.2, maxVertices: 120);
+                    if (simpHole.Count < 3) continue;
+                    var hRing = new List<double[]>(simpHole.Count);
+                    for (int h = 0; h < simpHole.Count; h++)
+                    {
+                        var pt = simpHole[h];
+                        var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(pt.East, pt.North, waterEle);
+                        hRing.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(waterEle, 2)]);
+                    }
+                    if (hRing.Count >= 3) holesOut.Add(hRing);
+                }
+                if (holesOut.Count == 0) holesOut = null;
+            }
+
             if (ring.Count >= 3)
             {
-                resultPolys.Add(new Ue5WaterPoly(wp.WaterClass, ring));
+                resultPolys.Add(new Ue5WaterPoly(wp.WaterClass, ring, holesOut, flowEast, flowNorth));
             }
         }
 
@@ -477,7 +547,7 @@ public sealed class SwissVectorService
         {
             var grid = new float[DemGridN * DemGridN];
             Buffer.BlockCopy(raw, 0, grid, 0, raw.Length);
-            _demGridCache[key] = grid;
+            SetBounded(_demGridCache, key, grid, 384);
             return grid;
         }
 
@@ -500,7 +570,17 @@ public sealed class SwissVectorService
             var (eles, hits, fetched, fallback) = await _eleSvc.SampleElevationsAsync(pts, ct, bypassCache: false);
             if (hits + fetched == 0 || fallback > DemGridN) return null;
             var grid = new float[DemGridN * DemGridN];
-            float lastGood = 500.0f;
+            float lastGood = float.NaN;
+            int invalidCount = 0;
+            for (int i = 0; i < grid.Length; i++)
+            {
+                if (!double.IsNaN(eles[i]) && eles[i] > 150.0 && eles[i] < 4700.0)
+                {
+                    lastGood = (float)eles[i];
+                    break;
+                }
+            }
+            if (float.IsNaN(lastGood)) return null;
             for (int i = 0; i < grid.Length; i++)
             {
                 if (!double.IsNaN(eles[i]) && eles[i] > 150.0 && eles[i] < 4700.0)
@@ -510,13 +590,17 @@ public sealed class SwissVectorService
                 }
                 else
                 {
+                    invalidCount++;
                     grid[i] = lastGood;
                 }
             }
-            var bytes = new byte[grid.Length * 4];
-            Buffer.BlockCopy(grid, 0, bytes, 0, bytes.Length);
-            _db.PutTileDem(key, bytes);
-            _demGridCache[key] = grid;
+            if (invalidCount == 0)
+            {
+                var bytes = new byte[grid.Length * 4];
+                Buffer.BlockCopy(grid, 0, bytes, 0, bytes.Length);
+                _db.PutTileDem(key, bytes);
+            }
+            SetBounded(_demGridCache, key, grid, 384);
             return grid;
         }
         catch
@@ -885,13 +969,27 @@ public sealed class SwissVectorService
             return true;
         }
 
-        // Spatial route-corridor check (subsampled every ~15m) so no foliage ever overlaps any route hairpin
-        int guideStep = Math.Max(1, route.Stations.Count / 600);
-        var guides = new List<(double East, double North, double Ele, double HalfW)>(640);
+        // Dense spatial-grid route-corridor check (<=25 m spacing, up to 12k guides) so hairpins on 150 km+ routes
+        // stay clear of foliage, side roads, and lakes in O(1) lookup time.
+        const double GuideCellM = 100.0;
+        int guideStep = Math.Max(1, route.Stations.Count / 12000);
+        var guides = new List<(double East, double North, double Ele, double HalfW)>(
+            Math.Min(12000, route.Stations.Count));
+        var guideGrid = new Dictionary<long, List<int>>();
+        static long GuideKey(int gx, int gy) => ((long)gx << 32) ^ (uint)gy;
+
         for (int i = 0; i < route.Stations.Count; i += guideStep)
         {
             var s = route.Stations[i];
+            int idx = guides.Count;
             guides.Add((s.East, s.North, s.ElevationM, Math.Max(3.2, s.RoadWidthM * 0.5)));
+            long key = GuideKey((int)Math.Floor(s.East / GuideCellM), (int)Math.Floor(s.North / GuideCellM));
+            if (!guideGrid.TryGetValue(key, out var bucket))
+            {
+                bucket = new List<int>(4);
+                guideGrid[key] = bucket;
+            }
+            bucket.Add(idx);
         }
 
         bool NearAnyRouteStation(double east, double north, double minClearM, out double nearestEle, out double nearestDistM)
@@ -899,18 +997,45 @@ public sealed class SwissVectorService
             double bestD2 = double.MaxValue;
             double bestEle = route.Stations[0].ElevationM;
             bool tooClose = false;
-            for (int g = 0; g < guides.Count; g++)
+            int cx = (int)Math.Floor(east / GuideCellM);
+            int cy = (int)Math.Floor(north / GuideCellM);
+            int rad = Math.Max(1, (int)Math.Ceiling(Math.Max(minClearM + 20.0, 200.0) / GuideCellM));
+            for (int ox = -rad; ox <= rad; ox++)
             {
-                double dx = east - guides[g].East;
-                double dy = north - guides[g].North;
-                double d2 = dx * dx + dy * dy;
-                if (d2 < bestD2)
+                for (int oy = -rad; oy <= rad; oy++)
                 {
-                    bestD2 = d2;
-                    bestEle = guides[g].Ele;
+                    if (!guideGrid.TryGetValue(GuideKey(cx + ox, cy + oy), out var bucket)) continue;
+                    for (int bi = 0; bi < bucket.Count; bi++)
+                    {
+                        var g = guides[bucket[bi]];
+                        double dx = east - g.East;
+                        double dy = north - g.North;
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 < bestD2)
+                        {
+                            bestD2 = d2;
+                            bestEle = g.Ele;
+                        }
+                        double clear = g.HalfW + minClearM;
+                        if (d2 < clear * clear) tooClose = true;
+                    }
                 }
-                double clear = guides[g].HalfW + minClearM;
-                if (d2 < clear * clear) tooClose = true;
+            }
+            if (bestD2 == double.MaxValue)
+            {
+                // Fallback scan only if far outside the 200m local grid
+                for (int gIdx = 0; gIdx < guides.Count; gIdx += Math.Max(1, guides.Count / 400))
+                {
+                    var g = guides[gIdx];
+                    double dx = east - g.East;
+                    double dy = north - g.North;
+                    double d2 = dx * dx + dy * dy;
+                    if (d2 < bestD2)
+                    {
+                        bestD2 = d2;
+                        bestEle = g.Ele;
+                    }
+                }
             }
             nearestEle = bestEle;
             nearestDistM = Math.Sqrt(bestD2);
@@ -1184,7 +1309,7 @@ public sealed class SwissVectorService
 
         if (raw == null || raw.Length == 0) return null;
         var tile = SwissVectorTileProcessor.ProcessTile(raw, x, y);
-        _tileCache[key] = tile;
+        SetBounded(_tileCache, key, tile, 384);
         return tile;
     }
 

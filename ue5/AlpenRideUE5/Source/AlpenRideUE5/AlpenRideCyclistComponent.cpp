@@ -513,6 +513,8 @@ void UAlpenRideCyclistComponent::CreateSubobjects(AActor* Owner, USceneComponent
         M->bUseAsyncCooking = false;
         M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         M->SetCastShadow(true);
+        // Prevent procedural dynamic bike/rider meshes from entering HW Ray Tracing TLAS (avoids IsEvicted ensure!)
+        M->bVisibleInRayTracing = false;
         return M;
     };
 

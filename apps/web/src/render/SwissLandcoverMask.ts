@@ -100,6 +100,8 @@ export class SwissLandcoverMask {
   private readonly tileMasks = new Map<string, Uint8Array>();
   private readonly waterPolygons: WaterPolygonLV95[] = [];
   private readonly roadPolylines: RoadNetworkPolyline[] = [];
+  private loadGeneration = 0;
+  private abortController = new AbortController();
 
   public getLoadedTileCount(): number {
     return this.tileMasks.size;
@@ -114,6 +116,13 @@ export class SwissLandcoverMask {
   }
 
   public clear(): void {
+    this.loadGeneration++;
+    this.abortController.abort();
+    this.abortController = new AbortController();
+    this.resetData();
+  }
+
+  private resetData(): void {
     this.tileMasks.clear();
     this.waterPolygons.length = 0;
     this.roadPolylines.length = 0;
@@ -134,7 +143,7 @@ export class SwissLandcoverMask {
     let offset = 16;
     const maskByteLen = MASK_SIZE * MASK_SIZE;
 
-    this.clear();
+    this.resetData();
 
     // Section 1: 256x256 landcover bitmasks
     for (let t = 0; t < tileCount; t++) {
@@ -240,19 +249,26 @@ export class SwissLandcoverMask {
    * Prefers the compiled C# backend `ARV1` binary vector pack for single-request streaming.
    */
   public async loadForRoute(route: RoutePackage): Promise<number> {
-    this.clear();
+    this.resetData();
+    const gen = this.loadGeneration;
+    const signal = this.abortController.signal;
     if (!route.isSwiss || route.stations.length === 0) return 0;
 
     // Phase B3: Single-request compiled C# MVT vector bundle (SQLite cached server-side)
     try {
-      const res = await fetch(`/api/routes/${encodeURIComponent(route.id)}/vector-pack.bin`);
+      const res = await fetch(`/api/routes/${encodeURIComponent(route.id)}/vector-pack.bin`, {
+        signal,
+      });
+      if (this.loadGeneration !== gen || signal.aborted) return 0;
       if (res.ok) {
         const buf = await res.arrayBuffer();
+        if (this.loadGeneration !== gen || signal.aborted) return 0;
         if (this.loadFromArv1Buffer(buf) && this.tileMasks.size > 0) {
           return this.tileMasks.size;
         }
       }
     } catch {
+      if (this.loadGeneration !== gen || signal.aborted) return 0;
       // Fallback to direct browser MVT fetch below
     }
 
@@ -303,9 +319,9 @@ export class SwissLandcoverMask {
       ...Array.from(neighborTiles.entries()),
     ].slice(0, 44);
     await Promise.all(
-      list.map(([key, { x, y }], idx) => this.fetchAndRasterizeTile(key, x, y, idx)),
+      list.map(([key, { x, y }], idx) => this.fetchAndRasterizeTile(key, x, y, idx, gen, signal)),
     );
-    return this.tileMasks.size;
+    return this.loadGeneration === gen ? this.tileMasks.size : 0;
   }
 
   /**
@@ -328,14 +344,17 @@ export class SwissLandcoverMask {
     x: number,
     y: number,
     shardIdx: number,
+    gen: number,
+    signal: AbortSignal,
   ): Promise<void> {
     const shard = shardIdx % 5;
     const url = `https://vectortiles${shard}.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/${MVT_ZOOM}/${x}/${y}.pbf`;
 
     try {
-      const res = await fetch(url);
-      if (!res.ok) return;
+      const res = await fetch(url, { signal });
+      if (this.loadGeneration !== gen || signal.aborted || !res.ok) return;
       const buf = await res.arrayBuffer();
+      if (this.loadGeneration !== gen || signal.aborted) return;
       const vt = new VectorTile(new Pbf(new Uint8Array(buf)));
 
       const mask = new Uint8Array(MASK_SIZE * MASK_SIZE);

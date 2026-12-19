@@ -480,19 +480,48 @@ export class ComputeForestSystem {
     const octV = clamp(px.sub(pz).mul(0.5).add(0.5), 0.0, 0.999);
 
     const gridF = float(IMPOSTOR_GRID_DIM);
-    const colIdx = floor(octU.mul(gridF));
-    const rowIdx = floor(octV.mul(gridF));
-
-    const localUv = uv();
-    const atlasUv = vec2(
-      colIdx.add(localUv.x.mul(0.96).add(0.02)).div(gridF),
-      rowIdx.add(localUv.y.mul(0.96).add(0.02)).div(gridF),
-    );
-    const vAtlasUv = varying(atlasUv, isBroadleaf ? 'vOakImpUv' : 'vPineImpUv');
+    const maxCell = float(IMPOSTOR_GRID_DIM - 1);
+    // Offset by -0.5 so texel cell centers align cleanly for smooth 4-view bilinear octahedral blending
+    const contX = clamp(octU.mul(gridF).sub(0.5), 0.0, maxCell);
+    const contY = clamp(octV.mul(gridF).sub(0.5), 0.0, maxCell);
+    const vOctCoord = varying(vec2(contX, contY), isBroadleaf ? 'vOakImpCoord' : 'vPineImpCoord');
+    const vLocalUv = varying(uv(), isBroadleaf ? 'vOakImpLocalUv' : 'vPineImpLocalUv');
     const vTint = varying(instRT.w, isBroadleaf ? 'vOakImpTint' : 'vPineImpTint');
 
-    const texNode = texture(this.placeholderTex, vAtlasUv);
-    const impSample = texNode;
+    const c0x = floor(vOctCoord.x);
+    const c0y = floor(vOctCoord.y);
+    const c1x = min(c0x.add(1.0), maxCell);
+    const c1y = min(c0y.add(1.0), maxCell);
+    const tx = smoothstep(0.0, 1.0, fract(vOctCoord.x));
+    const ty = smoothstep(0.0, 1.0, fract(vOctCoord.y));
+
+    const padUv = vLocalUv.mul(0.96).add(0.02);
+    const uv00 = vec2(c0x.add(padUv.x).div(gridF), c0y.add(padUv.y).div(gridF));
+    const uv10 = vec2(c1x.add(padUv.x).div(gridF), c0y.add(padUv.y).div(gridF));
+    const uv01 = vec2(c0x.add(padUv.x).div(gridF), c1y.add(padUv.y).div(gridF));
+    const uv11 = vec2(c1x.add(padUv.x).div(gridF), c1y.add(padUv.y).div(gridF));
+
+    const texNode = texture(this.placeholderTex);
+    const s00 = texNode.sample(uv00);
+    const s10 = texNode.sample(uv10);
+    const s01 = texNode.sample(uv01);
+    const s11 = texNode.sample(uv11);
+
+    const w00 = float(1.0).sub(tx).mul(float(1.0).sub(ty));
+    const w10 = tx.mul(float(1.0).sub(ty));
+    const w01 = float(1.0).sub(tx).mul(ty);
+    const w11 = tx.mul(ty);
+
+    const wa00 = s00.a.mul(w00);
+    const wa10 = s10.a.mul(w10);
+    const wa01 = s01.a.mul(w01);
+    const wa11 = s11.a.mul(w11);
+    const blendedAlpha = wa00.add(wa10).add(wa01).add(wa11);
+    const blendedRgb = s00.rgb.mul(wa00)
+      .add(s10.rgb.mul(wa10))
+      .add(s01.rgb.mul(wa01))
+      .add(s11.rgb.mul(wa11))
+      .div(max(blendedAlpha, float(0.001)));
 
     // Distance-compensated mipmap alpha preservation so distant foliage stays lush and never thins to bare trunks!
     const fragDist = length(positionWorld.sub(this.uCamPos));
@@ -501,8 +530,8 @@ export class ComputeForestSystem {
     // Rich, deep authentic Swiss woodland greens (calibrated for linear baked impostors -> zero pale washout!)
     const tintDark = isBroadleaf ? vec3(0.46, 0.62, 0.34) : vec3(0.36, 0.52, 0.36);
     const tintSun = isBroadleaf ? vec3(0.88, 1.00, 0.58) : vec3(0.72, 0.88, 0.60);
-    mat.colorNode = impSample.rgb.mul(mix(tintDark, tintSun, vTint));
-    mat.opacityNode = clamp(impSample.a.mul(alphaBoost), 0.0, 1.0);
+    mat.colorNode = blendedRgb.mul(mix(tintDark, tintSun, vTint));
+    mat.opacityNode = clamp(blendedAlpha.mul(alphaBoost), 0.0, 1.0);
 
     // Subtle sunlit ridge foliage translucency
     const viewDir = normalize(positionWorld.sub(this.uCamPos).add(vec3(0.0, 0.0001, 0.0)));

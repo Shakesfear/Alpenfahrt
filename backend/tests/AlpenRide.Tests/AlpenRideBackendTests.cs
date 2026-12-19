@@ -250,15 +250,25 @@ public sealed class AlpenRideBackendTests
         var fitBytes = await fitRes.Content.ReadAsByteArrayAsync();
         Assert.True(fitBytes.Length > 40);
         Assert.Equal(".FIT", Encoding.ASCII.GetString(fitBytes, 8, 4));
-        Assert.True(fitRes.Headers.TryGetValues("X-Server-Fit-Path", out var savedPathVals));
-        var savedServerPath = savedPathVals.Single();
-        Assert.StartsWith(tempDownloads, savedServerPath, StringComparison.OrdinalIgnoreCase);
-        Assert.True(File.Exists(savedServerPath));
-        Assert.Equal(fitBytes, File.ReadAllBytes(savedServerPath));
+        // GET export.fit must stay pure (no hidden server Downloads write or local path header leak)
+        Assert.False(fitRes.Headers.Contains("X-Server-Fit-Path"));
+        Assert.False(Directory.Exists(tempDownloads));
 
-        // Downloading the same ride twice keeps a single deterministic file in server Downloads
-        var fitRes2 = await client.GetAsync($"/api/rides/{savedId}/export.fit");
-        fitRes2.EnsureSuccessStatusCode();
+        // Explicit POST save-to-downloads writes the workstation copy deterministically without leaking full path
+        var saveDlRes = await client.PostAsync($"/api/rides/{savedId}/save-to-downloads", null);
+        saveDlRes.EnsureSuccessStatusCode();
+        var saveDlJson = await saveDlRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(saveDlJson.GetProperty("saved").GetBoolean());
+        var savedFileName = saveDlJson.GetProperty("fileName").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(savedFileName));
+        Assert.Equal(savedFileName, Path.GetFileName(savedFileName));
+        var savedFiles = Directory.GetFiles(tempDownloads, "*.fit");
+        Assert.Single(savedFiles);
+        Assert.Equal(fitBytes, File.ReadAllBytes(savedFiles[0]));
+
+        // Saving the same ride twice keeps a single deterministic file in server Downloads
+        var saveDlRes2 = await client.PostAsync($"/api/rides/{savedId}/save-to-downloads", null);
+        saveDlRes2.EnsureSuccessStatusCode();
         Assert.Single(Directory.GetFiles(tempDownloads, "*.fit"));
 
         var gpxXml = await client.GetStringAsync($"/api/rides/{savedId}/export.gpx");

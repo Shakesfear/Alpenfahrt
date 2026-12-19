@@ -1,4 +1,5 @@
 #include "AlpenRideBridgeSubsystem.h"
+#include "AlpenRideMathHelpers.h"
 #include "IWebSocket.h"
 #include "WebSocketsModule.h"
 #include "HttpModule.h"
@@ -12,6 +13,7 @@
 #include "TimerManager.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "HAL/IConsoleManager.h"
 
 namespace
 {
@@ -86,6 +88,10 @@ void UAlpenRideBridgeSubsystem::Deinitialize()
     }
     if (Socket.IsValid())
     {
+        Socket->OnConnected().Clear();
+        Socket->OnConnectionError().Clear();
+        Socket->OnClosed().Clear();
+        Socket->OnMessage().Clear();
         Socket->Close();
         Socket.Reset();
     }
@@ -250,9 +256,31 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
     {
         int32 ReqW = FMath::RoundToInt(Root->GetNumberField(TEXT("width")));
         int32 ReqH = FMath::RoundToInt(Root->GetNumberField(TEXT("height")));
-        // Clamp to safe NVENC AV1 / WebRTC bounds (1280x720 up to 5120x1440, multiples of 8)
-        ReqW = FMath::Clamp(ReqW, 1280, 5120) & ~7;
-        ReqH = FMath::Clamp(ReqH, 720, 1440) & ~7;
+        // Respect NVENC hardware max width (H.264 caps at 4096px; AV1/H.265 support up to 5120px) and allow 4K height (2160px).
+        int32 MaxWidth = 5120;
+        if (IConsoleVariable* CodecVar = IConsoleManager::Get().FindConsoleVariable(TEXT("PixelStreaming2.Encoder.Codec")))
+        {
+            if (CodecVar->GetString().Equals(TEXT("H264"), ESearchCase::IgnoreCase))
+            {
+                MaxWidth = 4096;
+            }
+        }
+        const int32 MaxHeight = 2160;
+        if (ReqW > MaxWidth)
+        {
+            const double Scale = static_cast<double>(MaxWidth) / static_cast<double>(FMath::Max(1, ReqW));
+            ReqW = MaxWidth;
+            ReqH = FMath::RoundToInt(static_cast<double>(ReqH) * Scale);
+        }
+        if (ReqH > MaxHeight)
+        {
+            const double Scale = static_cast<double>(MaxHeight) / static_cast<double>(FMath::Max(1, ReqH));
+            ReqH = MaxHeight;
+            ReqW = FMath::RoundToInt(static_cast<double>(ReqW) * Scale);
+        }
+        // Align to 16px macroblocks for NVENC H.264/AV1 stability
+        ReqW = FMath::Clamp(ReqW, 1280, MaxWidth) & ~15;
+        ReqH = FMath::Clamp(ReqH, 720, MaxHeight) & ~15;
         if (ReqW >= 1280 && ReqH >= 720 && (ReqW != LastViewportWidth || ReqH != LastViewportHeight))
         {
             LastViewportWidth = ReqW;
@@ -261,8 +289,8 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             {
                 const FString Cmd = FString::Printf(TEXT("r.SetRes %dx%d"), ReqW, ReqH);
                 GEngine->Exec(GetWorld(), *Cmd);
-                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Resized stream viewport to %dx%d (aspect %.2f:1)"),
-                    ReqW, ReqH, static_cast<float>(ReqW) / static_cast<float>(ReqH));
+                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Resized stream viewport to %dx%d (aspect %.2f:1, maxW=%d)"),
+                    ReqW, ReqH, static_cast<float>(ReqW) / static_cast<float>(ReqH), MaxWidth);
             }
         }
     }
@@ -321,12 +349,10 @@ void UAlpenRideBridgeSubsystem::FetchRouteByIdHttp(const FString& RouteId)
     InFlightRouteId = RouteId;
     const uint64 Gen = ++RouteFetchGeneration;
 
-    FString ApiBase = FPlatformMisc::GetEnvironmentVariable(TEXT("ALPENRIDE_API_URL"));
-    if (ApiBase.IsEmpty())
-    {
-        ApiBase = TEXT("http://127.0.0.1:3001");
-    }
-    const FString Url = FString::Printf(TEXT("%s/api/routes/%s/ue5-route"), *ApiBase, *RouteId);
+    const FString Url = FString::Printf(
+        TEXT("%s/api/routes/%s/ue5-route"),
+        *AlpenRideMath::GetApiBaseUrl(),
+        *AlpenRideMath::UrlEncodePathSegment(RouteId));
 
     TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
     Req->SetURL(Url);

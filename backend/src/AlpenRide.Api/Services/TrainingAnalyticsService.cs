@@ -122,9 +122,11 @@ public sealed class TrainingAnalyticsService
     public static double[] ResamplePowerToOneHz(IReadOnlyList<RideSample> samples)
     {
         if (samples.Count == 0) return Array.Empty<double>();
-        int totalSec = Math.Clamp((int)Math.Ceiling(samples[^1].ElapsedSec) + 1, samples.Count, 86400);
-        // Fast path when already ~1 Hz
-        if (Math.Abs(totalSec - samples.Count) <= Math.Max(15, samples.Count * 0.08))
+        // Compute true wall-clock duration without clamping up to samples.Count so >1 Hz recordings resample accurately
+        int rawSpanSec = (int)Math.Ceiling(Math.Max(0.0, samples[^1].ElapsedSec)) + 1;
+        int totalSec = Math.Clamp(rawSpanSec, 1, 86400);
+        // Fast path only when sample count matches elapsed duration at ~1 Hz
+        if (Math.Abs(totalSec - samples.Count) <= Math.Max(15, totalSec * 0.08))
         {
             var arr = new double[samples.Count];
             for (int i = 0; i < samples.Count; i++) arr[i] = Math.Max(0, samples[i].PowerW);

@@ -138,6 +138,8 @@ export class ComputeGrassSystem {
   private readonly uWindStrength = uniform(2.0);
   private readonly uWindDir = uniform(new THREE.Vector2(1, 0));
   private readonly uMaxDist = uniform(58.0);
+  private readonly uSnowlineM = uniform(2800.0);
+  private readonly uOriginEleM = uniform(1200.0);
   private readonly uActiveGrassCount = uniform(24_576);
   private readonly uActiveFernCount = uniform(4_096);
 
@@ -308,8 +310,12 @@ export class ComputeGrassSystem {
         ? float(0.76).add(r3.mul(0.58))
         : select(avgForest.greaterThan(1.5), float(0.65).add(r3.mul(0.45)), float(0.75).add(r3.mul(0.62)));
 
-      const valid = inBounds.and(isBiomeMatch).and(inCone).and(distFade.greaterThan(0.02));
-      const finalScale = select(valid, baseScale.mul(distFade), float(0.0));
+      // Live freezing-level snowline fade so summer grass tufts don't poke through alpine snow!
+      const absEleM = this.uOriginEleM.add(wy);
+      const snowFade = float(1.0).sub(smoothstep(this.uSnowlineM.sub(120.0), this.uSnowlineM.add(40.0), absEleM));
+
+      const valid = inBounds.and(isBiomeMatch).and(inCone).and(distFade.greaterThan(0.02)).and(snowFade.greaterThan(0.05));
+      const finalScale = select(valid, baseScale.mul(distFade).mul(snowFade), float(0.0));
 
       // Multi-wave turbulent Alpine wind gust computed directly on the GPU
       const gustPhase = this.uTime.mul(float(1.85).add(this.uWindStrength.mul(0.22)))
@@ -366,9 +372,14 @@ export class ComputeGrassSystem {
     const rz = lx.mul(sy).add(lz.mul(cy));
 
     const tipFlex = smoothstep(0.04, 0.34, positionLocal.y);
-    const worldX = instPS.x.add(rx).add(instRT.y.mul(tipFlex));
+    // Rider wheel-parting deflection so grass bends smoothly away from bike tires within 1.4m
+    const toInstXZ = vec2(instPS.x.sub(this.uRiderPos.x), instPS.z.sub(this.uRiderPos.z));
+    const rDist = length(toInstXZ);
+    const pushAmt = float(1.0).sub(smoothstep(0.15, 1.45, rDist)).mul(0.32).mul(tipFlex);
+    const pushDir = toInstXZ.div(max(rDist, float(0.05)));
+    const worldX = instPS.x.add(rx).add(instRT.y.mul(tipFlex)).add(pushDir.x.mul(pushAmt));
     const worldY = instPS.y.add(ly);
-    const worldZ = instPS.z.add(rz).add(instRT.z.mul(tipFlex));
+    const worldZ = instPS.z.add(rz).add(instRT.z.mul(tipFlex)).add(pushDir.y.mul(pushAmt));
 
     mat.positionNode = vec3(worldX, worldY, worldZ);
 
@@ -396,6 +407,11 @@ export class ComputeGrassSystem {
       .mul(SHARED_AERIAL_UNIFORMS.uAtmoDaylight);
 
     return mat;
+  }
+
+  public setSnowline(originEleM: number, freezingLevelM: number): void {
+    this.uOriginEleM.value = originEleM;
+    this.uSnowlineM.value = freezingLevelM + 100;
   }
 
   public setQuality(quality: GraphicsQuality): void {

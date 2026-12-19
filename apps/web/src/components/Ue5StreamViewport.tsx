@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Ue5StreamStats } from '../stream/Ue5BridgeClient.js';
 
 interface Ue5StreamViewportProps {
@@ -15,6 +15,7 @@ export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
   onSwitchToWebGpu,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [audioMuted, setAudioMuted] = useState(true);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -38,11 +39,29 @@ export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
         className="ue5-stream-video"
         autoPlay
         playsInline
-        muted
+        muted={audioMuted}
       />
+      {hasVideo && (
+        <button
+          type="button"
+          className="btn-secondary"
+          aria-label={audioMuted ? 'Unmute UE5 stream audio' : 'Mute UE5 stream audio'}
+          onClick={() => setAudioMuted((m) => !m)}
+          style={{
+            position: 'absolute',
+            bottom: 16,
+            left: 16,
+            zIndex: 20,
+            padding: '6px 10px',
+            fontSize: 12,
+          }}
+        >
+          {audioMuted ? 'Stream Audio: Muted' : 'Stream Audio: On'}
+        </button>
+      )}
       {!hasVideo && (
         <div className="ue5-waiting-card glass-panel">
-          <div className="ue5-waiting-title">UE5 RTX 5090 Workstation Stream</div>
+          <div className="ue5-waiting-title">UE5 Workstation Stream</div>
           <div className="ue5-waiting-sub">
             Waiting for Unreal Engine 5.9 Pixel Streaming 2 on workstation...
           </div>
@@ -67,7 +86,7 @@ export const Ue5StreamViewport: React.FC<Ue5StreamViewportProps> = ({
             </div>
           </div>
           <div className="ue5-launch-hint">
-            On your RTX 5090 workstation, run: <code>.\start-ue5-workstation.ps1</code>
+            On your workstation, run: <code>.\start-ue5-workstation.ps1</code>
           </div>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn-primary" onClick={onReconnect}>

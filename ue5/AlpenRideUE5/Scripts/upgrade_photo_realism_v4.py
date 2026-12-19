@@ -28,6 +28,11 @@ DEST_MAT = "/Game/AlpenRide/Materials"
 DEST_INST = "/Game/AlpenRide/Materials/FoliageInstances"
 DEST_MESH = "/Game/AlpenRide/Meshes"
 
+# Multiplier for legacy additive emissive sky-bounce fills on opaque shaders.
+# 0.0 = physically accurate dark crevices/interiors under Hardware Ray-Traced Lumen GI.
+# Set to 1.0 only if baking fallback materials exclusively for Software Lumen / low-end GPUs.
+SKY_BOUNCE_FILL = 0.0
+
 
 def must_connect_expr(src, src_pin, dst, dst_pin):
     if not mat_lib.connect_material_expressions(src, src_pin, dst, dst_pin):
@@ -207,13 +212,14 @@ def make_solid_pbr(name, rgb, rough=0.45, metal=0.0, spec=0.5, emissive=None, cl
         e = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -360, -40)
         e.set_editor_property("constant", unreal.LinearColor(emissive[0], emissive[1], emissive[2], 1.0))
         must_connect_prop(e, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    elif mpc is not None and sky_bounce > 0.0:
+    elif mpc is not None and sky_bounce > 0.0 and SKY_BOUNCE_FILL > 0.0:
+        eff_bounce = sky_bounce * SKY_BOUNCE_FILL
         sp = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -560, -80)
         sp.set_editor_property("collection", mpc); sp.set_editor_property("parameter_name", "SnowParams")
         em = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, -100)
         em.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
         em.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
-        em.set_editor_property("code", f"return C.rgb * float3(0.85, 0.95, 1.12) * {sky_bounce:.3f} * (1.0 - saturate(SnowP.w));")
+        em.set_editor_property("code", f"return C.rgb * float3(0.85, 0.95, 1.12) * {eff_bounce:.3f} * (1.0 - saturate(SnowP.w));")
         must_connect_expr(c, "", em, "C"); must_connect_expr(sp, "", em, "SnowP")
         must_connect_prop(em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
@@ -273,13 +279,13 @@ return float4(col, r);
     m.set_editor_property("r", metal)
     must_connect_prop(m, "", unreal.MaterialProperty.MP_METALLIC)
 
-    if mpc is not None:
+    if mpc is not None and SKY_BOUNCE_FILL > 0.0:
         sp = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -520, -380)
         sp.set_editor_property("collection", mpc); sp.set_editor_property("parameter_name", "SnowParams")
         em = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, -380)
         em.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
         em.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
-        em.set_editor_property("code", "return C.rgb * float3(0.09, 0.105, 0.125) * (1.0 - saturate(SnowP.w));")
+        em.set_editor_property("code", f"return C.rgb * float3(0.09, 0.105, 0.125) * {SKY_BOUNCE_FILL:.3f} * (1.0 - saturate(SnowP.w));")
         must_connect_expr(col_p, "", em, "C"); must_connect_expr(sp, "", em, "SnowP")
         must_connect_prop(em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
@@ -297,185 +303,134 @@ return float4(col, r);
 
 
 # ==============================================================================
-# 1. UPGRADE M_SwissAlpineWater (ZERO MOIRE + SEAMLESS FRESNEL SKY REFLECTION!)
+# 1. UPGRADE M_SwissAlpineWater (SingleLayerWater + Gerstner Waves + Flow Maps!)
 # ==============================================================================
 def upgrade_alpine_water_v4(mpc):
     mat, path = get_or_create_material("M_SwissAlpineWater")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
-    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-    mat.set_editor_property("tangent_space_normal", False)
-
-    # Use real tileable 4K organic normal map sampled across 3 non-aligned irrational-ratio rotated layers!
-    rip_nor = unreal.load_asset("/Game/AlpenRide/Textures/rock_face_03/T_Normal")
-    fine_nor = unreal.load_asset("/Game/AlpenRide/Textures/white_stucco/T_Normal")
+    slw_model = getattr(unreal.MaterialShadingModel, "MSM_SINGLE_LAYER_WATER", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    # Procedural analytical wave gradient normals are tangent-space (+Z up on flat water meshes).
+    mat.set_editor_property("tangent_space_normal", True)
 
     wpos = mat_lib.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -1100, -260)
     cpos = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCameraPositionWS, -1100, -120)
     time_n = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTime, -1100, 20)
-    wind_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1100, 160)
+    vcol = mat_lib.create_material_expression(mat, unreal.MaterialExpressionVertexColor, -1100, 140)
+    wind_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1100, 280)
     wind_p.set_editor_property("collection", mpc)
     wind_p.set_editor_property("parameter_name", "WindCloudParams")
-    snow_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1100, 300)
-    snow_p.set_editor_property("collection", mpc)
-    snow_p.set_editor_property("parameter_name", "SnowParams")
 
-    # 3 non-aligned rotated drifting UV sets (irrational scale ratios eliminate ALL periodic moire bands!)
-    uv_gen = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -820, 100)
-    uv_gen.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    uv_gen.set_editor_property("inputs", make_custom_inputs(["WP", "T", "WindP"]))
-    uv_gen.set_editor_property("code", """
-float spd = clamp(WindP.x, 1.0, 14.0) * 0.012 + 0.018;
-// Layer 1: broad wind swell (~12m tile, rotated 29 deg)
-float2 p1 = WP.xy * 0.00083;
-float2 uv1 = float2(p1.x * 0.8746 - p1.y * 0.4848, p1.x * 0.4848 + p1.y * 0.8746) + float2(T * spd * 0.65, T * spd * 0.28);
-// Layer 2: mid chop (~4.7m tile, rotated -57 deg)
-float2 p2 = WP.xy * 0.00213;
-float2 uv2 = float2(p2.x * 0.5446 + p2.y * 0.8387, -p2.x * 0.8387 + p2.y * 0.5446) + float2(-T * spd * 0.52, T * spd * 0.74);
-return float4(uv1.x, uv1.y, uv2.x, uv2.y);
-""")
-    must_connect_expr(wpos, "", uv_gen, "WP")
-    must_connect_expr(time_n, "", uv_gen, "T")
-    must_connect_expr(wind_p, "", uv_gen, "WindP")
-
-    uv1_m = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, -600, 40)
-    uv1_m.set_editor_property("r", True); uv1_m.set_editor_property("g", True)
-    uv1_m.set_editor_property("b", False); uv1_m.set_editor_property("a", False)
-    must_connect_expr(uv_gen, "", uv1_m, "")
-
-    uv2_m = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, -600, 200)
-    uv2_m.set_editor_property("r", False); uv2_m.set_editor_property("g", False)
-    uv2_m.set_editor_property("b", True); uv2_m.set_editor_property("a", True)
-    must_connect_expr(uv_gen, "", uv2_m, "")
-
-    uv3_gen = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -600, 360)
-    uv3_gen.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT2)
-    uv3_gen.set_editor_property("inputs", make_custom_inputs(["WP", "T", "WindP"]))
-    uv3_gen.set_editor_property("code", """
-float spd = clamp(WindP.x, 1.0, 14.0) * 0.018 + 0.025;
-// Layer 3: fine capillary shimmer (~1.8m tile, rotated 113 deg)
-float2 p3 = WP.xy * 0.00547;
-return float2(-p3.x * 0.3907 - p3.y * 0.9205, p3.x * 0.9205 - p3.y * 0.3907) + float2(T * spd * 0.85, -T * spd * 0.42);
-""")
-    must_connect_expr(wpos, "", uv3_gen, "WP")
-    must_connect_expr(time_n, "", uv3_gen, "T")
-    must_connect_expr(wind_p, "", uv3_gen, "WindP")
-
-    s_n1 = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, 40)
-    s_n1.texture = rip_nor; s_n1.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
-    must_connect_expr(uv1_m, "", s_n1, "UVs")
-
-    s_n2 = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, 220)
-    s_n2.texture = rip_nor; s_n2.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
-    must_connect_expr(uv2_m, "", s_n2, "UVs")
-
-    s_n3 = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -380, 400)
-    s_n3.texture = fine_nor if fine_nor else rip_nor; s_n3.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
-    must_connect_expr(uv3_gen, "", s_n3, "UVs")
-
-    # Distance-damped organic water normal (0% diagonal sine-wave striping at all distances!)
-    w_nor = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -100, 220)
+    # Pure dual-direction analytical Gerstner / rotated harmonic capillary normals (ZERO rock/stucco texture artifacts!)
+    w_nor = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -240, 180)
     w_nor.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    w_nor.set_editor_property("description", "SwissOrganicWaterNormalV4")
-    w_nor.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "N1", "N2", "N3", "WindP"]))
+    w_nor.set_editor_property("description", "SwissSingleLayerWaterGerstnerNormal")
+    w_nor.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "T", "WindP", "VC"]))
     w_nor.set_editor_property("code", """
 float distM = length(WP - CP) * 0.01;
-float windAmp = clamp(0.055 + WindP.x * 0.008, 0.055, 0.16);
-// Smoothly attenuate high-frequency capillary ripples beyond 90m and mid swells beyond 1200m so horizon never aliases!
-float fineFade = saturate((180.0 - distM) / 140.0);
-float midFade  = saturate((1250.0 - distM) / 1000.0);
+float windSpd = clamp(WindP.x, 1.0, 16.0);
+float windDir = WindP.y;
+float isRiver = saturate(VC.b);
+float2 flowDir = VC.rg * 2.0 - 1.0;
+float flowLen = length(flowDir);
+float2 driftDir = (isRiver > 0.5 && flowLen > 0.1) ? (flowDir / flowLen) : float2(sin(windDir), -cos(windDir));
+float2 orthoDir = float2(-driftDir.y, driftDir.x);
+
+float2 pM = WP.xy * 0.01;
+float flowSpd = lerp(0.55 + windSpd * 0.12, 2.8 + windSpd * 0.10, isRiver);
+float2 pFlow = pM - driftDir * (T * flowSpd);
+
+// 4 irrational-ratio non-collinear wave trains eliminate periodic banding & moire
+float2 d1 = normalize(driftDir * 0.85 + orthoDir * 0.52);
+float2 d2 = normalize(driftDir * -0.46 + orthoDir * 0.89);
+float2 d3 = normalize(driftDir * 0.28 - orthoDir * 0.96);
+float2 d4 = normalize(driftDir * 0.94 - orthoDir * 0.34);
+
+float ph1 = dot(pFlow, d1) * 0.82 + T * 1.15;
+float ph2 = dot(pFlow, d2) * 1.73 - T * 1.62;
+float ph3 = dot(pFlow, d3) * 3.41 + T * 2.38;
+float ph4 = dot(pFlow, d4) * 6.97 - T * 3.11;
+
+float fineFade  = saturate((160.0 - distM) / 130.0);
+float midFade   = saturate((950.0 - distM) / 720.0);
 float broadFade = saturate((2800.0 - distM) / 2200.0);
-float2 xy = N1.xy * (0.48 * broadFade) + N2.xy * (0.38 * midFade) + N3.xy * (0.28 * fineFade);
-xy *= windAmp;
-return normalize(float3(xy.x, xy.y, 1.0));
+
+float amp = clamp(0.035 + windSpd * 0.0085, 0.035, 0.145) * lerp(1.0, 1.55, isRiver);
+float2 grad = d1 * (cos(ph1) * 0.42 * broadFade)
+            + d2 * (cos(ph2) * 0.30 * midFade)
+            + d3 * (cos(ph3) * 0.18 * fineFade)
+            + d4 * (cos(ph4) * 0.10 * fineFade);
+grad *= amp;
+return normalize(float3(-grad.x, -grad.y, 1.0));
 """)
     must_connect_expr(wpos, "", w_nor, "WP")
     must_connect_expr(cpos, "", w_nor, "CP")
-    must_connect_expr(s_n1, "", w_nor, "N1")
-    must_connect_expr(s_n2, "", w_nor, "N2")
-    must_connect_expr(s_n3, "", w_nor, "N3")
+    must_connect_expr(time_n, "", w_nor, "T")
     must_connect_expr(wind_p, "", w_nor, "WindP")
+    must_connect_expr(vcol, "", w_nor, "VC")
     must_connect_prop(w_nor, "", unreal.MaterialProperty.MP_NORMAL)
 
-    # Base Color + Roughness + Continuous Grazing Sky/Sunset/Moon Reflection Emissive Fallback
-    w_col = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -100, -220)
+    # Beer-Lambert SingleLayerWater surface reflectance + river rapid whitewater foam mask!
+    w_col = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -240, -180)
     w_col.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    w_col.set_editor_property("description", "SwissAlpineWaterColorRoughV4")
-    w_col.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "WindP", "SnowP"]))
+    w_col.set_editor_property("description", "SwissAlpineSLWColorRough")
+    w_col.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "T", "WindP", "VC"]))
     w_col.set_editor_property("code", """
 float distM = length(WP - CP) * 0.01;
-float3 V = normalize(CP - WP);
-float fres = pow(1.0 - saturate(V.z), 3.4);
-float sunElev = WindP.w;
-float nightGlow = saturate(SnowP.w);
-float golden = saturate(1.0 - abs(sunElev - 6.5) / 11.0) * (1.0 - nightGlow);
+float isRiver = saturate(VC.b);
+float2 pM = WP.xy * 0.01;
+float2 flowDir = VC.rg * 2.0 - 1.0;
+float flowLen = length(flowDir);
+float2 drift = (flowLen > 0.1 ? (flowDir / flowLen) : float2(0.7, 0.7)) * (T * 2.4);
+float2 pf = pM - drift;
+float fWave = sin(pf.x * 1.4 + sin(pf.y * 0.9) * 1.5) * cos(pf.y * 1.8 - pf.x * 0.6);
+float foam = smoothstep(0.45, 0.85, fWave * 0.5 + 0.5) * isRiver * saturate((260.0 - distM) / 180.0) * 0.62;
 
-float3 deepAlpine = float3(0.018, 0.088, 0.132);  // Deep Swiss lake blue-teal
-float3 midTurq    = float3(0.038, 0.168, 0.198);  // Glacial mineral turquoise
-float varN = 0.5 + 0.5 * sin(WP.x * 0.00023 + sin(WP.y * 0.00019) * 1.8) * cos(WP.y * 0.00027);
-float3 waterCol = lerp(deepAlpine, midTurq, varN * 0.55);
-
-float3 daySkyRefl    = float3(0.46, 0.62, 0.78);
-float3 goldenSkyRefl = float3(0.82, 0.50, 0.28);
-float3 nightSkyRefl  = float3(0.03, 0.05, 0.11);
-float3 skyRefl = lerp(daySkyRefl, goldenSkyRefl, golden * 0.85);
-skyRefl = lerp(skyRefl, nightSkyRefl, nightGlow);
-
-float3 col = lerp(waterCol, skyRefl, fres * 0.52);
-// Smoothly raise effective roughness slightly with distance for natural distant sheen without sparkle noise
-float rough = lerp(0.048, 0.115, saturate(distM / 1800.0));
-return float4(col, rough);
+float3 baseWater = lerp(float3(0.025, 0.065, 0.085), float3(0.86, 0.92, 0.96), foam);
+float rough = lerp(lerp(0.032, 0.095, saturate(distM / 1800.0)), 0.58, foam);
+return float4(baseWater, rough);
 """)
     must_connect_expr(wpos, "", w_col, "WP")
     must_connect_expr(cpos, "", w_col, "CP")
+    must_connect_expr(time_n, "", w_col, "T")
     must_connect_expr(wind_p, "", w_col, "WindP")
-    must_connect_expr(snow_p, "", w_col, "SnowP")
+    must_connect_expr(vcol, "", w_col, "VC")
 
-    out_c = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 160, -260)
+    out_c = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 100, -220)
     out_c.set_editor_property("r", True); out_c.set_editor_property("g", True)
     out_c.set_editor_property("b", True); out_c.set_editor_property("a", False)
     must_connect_expr(w_col, "", out_c, "")
     must_connect_prop(out_c, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
-    out_r = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 160, -100)
+    out_r = mat_lib.create_material_expression(mat, unreal.MaterialExpressionComponentMask, 100, -60)
     out_r.set_editor_property("r", False); out_r.set_editor_property("g", False)
     out_r.set_editor_property("b", False); out_r.set_editor_property("a", True)
     must_connect_expr(w_col, "", out_r, "")
     must_connect_prop(out_r, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
-    spec = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant, 160, 20)
-    spec.set_editor_property("r", 0.94)
+    spec = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant, 100, 40)
+    spec.set_editor_property("r", 0.52) # Physical water IOR 1.33 -> F0 ~= 0.02 -> UE Specular ~0.25..0.52
     must_connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 
-    # Subtle continuous sky/sunset Fresnel bounce on distant grazing water (prevents dark horizon cutoff in Golden Hour!)
-    w_em = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -100, -440)
-    w_em.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    w_em.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "WindP", "SnowP"]))
-    w_em.set_editor_property("code", """
-float distM = length(WP - CP) * 0.01;
-float3 V = normalize(CP - WP);
-float fres = pow(1.0 - saturate(V.z), 4.0);
-float farMask = smoothstep(220.0, 1600.0, distM);
-float nightGlow = saturate(SnowP.w);
-float sunElev = WindP.w;
-float golden = saturate(1.0 - abs(sunElev - 6.5) / 11.0) * (1.0 - nightGlow);
-float cloud = saturate(WindP.z);
-
-float3 dayHorizon = lerp(float3(0.24, 0.34, 0.44), float3(0.32, 0.36, 0.40), cloud * 0.6);
-float3 goldHorizon = float3(0.46, 0.25, 0.13);
-float3 nightHorizon = float3(0.018, 0.032, 0.068);
-float3 refl = lerp(dayHorizon, goldHorizon, golden * 0.88);
-refl = lerp(refl, nightHorizon, nightGlow);
-return refl * fres * lerp(0.18, 0.58, farMask);
-""")
-    must_connect_expr(wpos, "", w_em, "WP")
-    must_connect_expr(cpos, "", w_em, "CP")
-    must_connect_expr(wind_p, "", w_em, "WindP")
-    must_connect_expr(snow_p, "", w_em, "SnowP")
-    must_connect_prop(w_em, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # Physical Beer-Lambert glacial Alpine water absorption & scattering (SingleLayerWater!)
+    if hasattr(unreal, "MaterialExpressionSingleLayerWaterMaterialOutput"):
+        slw_out = mat_lib.create_material_expression(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 220, 180)
+        scat = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -20, 260)
+        scat.set_editor_property("constant", unreal.LinearColor(0.00028, 0.00062, 0.00072, 1.0))
+        abs_c = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -20, 380)
+        abs_c.set_editor_property("constant", unreal.LinearColor(0.0042, 0.00105, 0.00048, 1.0))
+        phase_g = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant, -20, 500)
+        phase_g.set_editor_property("r", 0.28)
+        must_connect_expr(scat, "", slw_out, "ScatteringCoefficients")
+        must_connect_expr(abs_c, "", slw_out, "AbsorptionCoefficients")
+        must_connect_expr(phase_g, "", slw_out, "PhaseG")
+        mat.set_editor_property("shading_model", slw_model)
+    else:
+        unreal.log_warning("[AlpenV4] SingleLayerWaterMaterialOutput unavailable in this UE build; using standard lit fallback.")
+        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
 
     mat_lib.recompile_material(mat)
     eal.save_asset(path, only_if_is_dirty=False)
-    unreal.log(f"[AlpenV4] Upgraded moire-free reflective water shader: {path}")
+    unreal.log(f"[AlpenV4] Upgraded physical SingleLayerWater glacial/river shader: {path}")
 
 
 # ==============================================================================
@@ -485,7 +440,8 @@ def upgrade_terrain_v4(mpc):
     mat, path = get_or_create_material("M_SwissTerrainDetail")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-    mat.set_editor_property("tangent_space_normal", False)
+    # Normal maps sampled below are tangent-space, so keep tangent_space_normal enabled!
+    mat.set_editor_property("tangent_space_normal", True)
 
     fn_sample = unreal.load_asset("/CesiumForUnreal/Materials/MaterialFunctions/MF_CesiumSampleRasterOverlay")
     fb_grass = unreal.load_asset("/Game/AlpenRide/Textures/leafy_grass/T_Diff")
@@ -540,10 +496,17 @@ def upgrade_terrain_v4(mpc):
     uv_gen.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
     uv_gen.set_editor_property("inputs", make_custom_inputs(["WP", "WN"]))
     uv_gen.set_editor_property("code", """
+// Stochastic jittered cell offset breaks repeating meadow/rock tiling across broad Alpine slopes!
+float2 cell = floor(WP.xy / 3800.0);
+float2 rndOff = float2(
+    frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453),
+    frac(sin(dot(cell + 17.3, float2(269.5, 183.3))) * 43758.5453)
+) * 0.37;
 float3 an = abs(WN);
-float2 rockUV = (an.x > an.y) ? float2(WP.y, WP.z) : float2(WP.x, WP.z);
-rockUV *= 0.00125;
-float2 grassUV = WP.xy * 0.0024;
+float2 rockUV = ((an.x > an.y) ? float2(WP.y, WP.z) : float2(WP.x, WP.z)) * 0.00125 + rndOff * 0.15;
+// Rotate grass UV by 17 deg so horizontal/vertical grid seams never align with orthophoto pixels
+float2 gRot = float2(WP.x * 0.9563 - WP.y * 0.2924, WP.x * 0.2924 + WP.y * 0.9563);
+float2 grassUV = gRot * 0.0024 + rndOff;
 return float4(rockUV.x, rockUV.y, grassUV.x, grassUV.y);
 """)
     must_connect_expr(wpos, "", uv_gen, "WP")
@@ -611,11 +574,12 @@ float maxC = max(rawOrtho.r, max(rawOrtho.g, rawOrtho.b));
 float minC = min(rawOrtho.r, min(rawOrtho.g, rawOrtho.b));
 float chroma = maxC - minC;
 
-// Decode Official swisstopo GIS Landcover PNG (Overlay1)
+// Decode Official swisstopo GIS Landcover PNG (Overlay1) with subtle edge noise breakup (eliminates 10-40m stair-steps!)
+float edgeBreakup = (frac(sin(dot(floor(WP.xy / 350.0), float2(91.7, 241.3))) * 43758.5453) - 0.5) * 0.22;
 float hasGis = smoothstep(0.45, 0.65, LandcoverCol.a);
-float gisForest    = saturate(LandcoverCol.r) * hasGis;
+float gisForest    = smoothstep(0.18, 0.82, saturate(LandcoverCol.r + edgeBreakup)) * hasGis;
 float gisUrbanRoad = saturate(LandcoverCol.g) * hasGis;
-float gisRockScree = smoothstep(0.74, 0.92, LandcoverCol.b) * hasGis;
+float gisRockScree = smoothstep(0.70, 0.92, LandcoverCol.b + edgeBreakup * 0.5) * hasGis;
 float gisWater     = smoothstep(0.28, 0.44, LandcoverCol.b) * smoothstep(0.74, 0.58, LandcoverCol.b) * hasGis;
 float gisWaterEdge = smoothstep(0.06, 0.28, LandcoverCol.b) * smoothstep(0.68, 0.40, LandcoverCol.b) * hasGis;
 float gisOpenField = hasGis * saturate(1.0 - max(gisForest, max(gisUrbanRoad, max(gisRockScree, gisWater))));
@@ -681,8 +645,8 @@ float3 sageTurfTint = lerp(float3(0.30, 0.50, 0.19), float3(0.40, 0.59, 0.23), n
 float3 richNear = lerp(soilTex * float3(0.50, 0.49, 0.46), grassTex * sageTurfTint, vegMask);
 detailed = lerp(detailed, lerp(detailed, richNear, 0.48), nearFade * (1.0 - urbanMask * 0.92));
 
-// 4. Steep Alpine Granite Cliffs & GIS Rock/Scree (smooth slope threshold 0.12..0.28 for crisp Gotthard/Susten rock!)
-float cliffFade = saturate((650.0 - distM) / 400.0);
+// 4. Steep Alpine Granite Cliffs & GIS Rock/Scree extended out to 8 km panoramas!
+float cliffFade = saturate((8000.0 - distM) / 3500.0);
 float cliffMask = saturate(max(smoothstep(0.12, 0.28, slope + (n1 - 0.5) * 0.04), gisRockScree * 0.88)) * cliffFade;
 float3 orthoTint = lerp(float3(0.52, 0.53, 0.52), rawOrtho / max(orthoLum, 0.15), 0.26);
 float3 alpineCliff = pow(max(RockCol, 0.001), 1.08) * strata * orthoTint * 0.94;
@@ -694,7 +658,7 @@ float baseRough = lerp(0.90, 0.74, clamp(nearDet * 0.5, 0.0, 1.0) * nearFade);
 baseRough = lerp(baseRough, 0.34, wetShore * 0.75);
 float finalRough = lerp(baseRough, 0.78, cliffMask);
 
-// 5. Live Swiss Winter Mountain Snowline (MPC_AlpenWeather.SnowParams)
+// 5. Live Swiss Winter Mountain Snowline (MPC_AlpenWeather.SnowParams) + blue-noise-style hash micro-glints
 float snowLineZ = SnowParams.x;
 float snowAmount = saturate(SnowParams.y);
 float wetness = saturate(SnowParams.z);
@@ -704,10 +668,12 @@ float altSnow = smoothstep(-2500.0, 12500.0, altAboveSnowCm);
 float slopeSnow = smoothstep(0.44, 0.08, slope + nMacro * 0.05);
 float snowMask = saturate(altSnow * slopeSnow * snowAmount);
 
-float snowSparkle = 0.93 + 0.07 * sin(WP.x * 0.14) * cos(WP.y * 0.14);
-float3 snowCol = float3(0.86, 0.90, 0.96) * snowSparkle;
+float3 sCell = floor(WP / 14.0);
+float sHash = frac(sin(dot(sCell, float3(127.1, 311.7, 74.7))) * 43758.5453);
+float glint = step(0.965, sHash) * saturate((85.0 - distM) / 65.0) * 0.35;
+float3 snowCol = float3(0.86, 0.90, 0.96) + float3(0.45, 0.48, 0.55) * glint;
 finalCol = lerp(finalCol, snowCol, snowMask);
-finalRough = lerp(finalRough, 0.40, snowMask);
+finalRough = lerp(finalRough, 0.40 - glint * 0.25, snowMask);
 
 finalCol *= lerp(1.0, 0.68, wetness * (1.0 - snowMask));
 finalRough = lerp(finalRough, 0.24, wetness * (1.0 - snowMask));
@@ -737,21 +703,21 @@ return float4(finalCol, finalRough);
     must_connect_expr(albedo_hlsl, "", rough_a, "")
     must_connect_prop(rough_a, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
-    # Daylight-gated cool-sky hemisphere GI fill (ELIMINATES pitch-black urban shadows in Stafa & steep alpine valleys; 0 at night!)
-    sky_fill = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 160, -440)
-    sky_fill.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    sky_fill.set_editor_property("description", "TerrainSkyHemisphereBounceV4")
-    sky_fill.set_editor_property("inputs", make_custom_inputs(["BaseCol", "WN", "SnowP"]))
-    sky_fill.set_editor_property("code", """
+    # Optional fallback sky-hemisphere GI fill (0.0 under Hardware Ray-Traced Lumen so shadow valleys keep real contrast)
+    if SKY_BOUNCE_FILL > 0.0:
+        sky_fill = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 160, -440)
+        sky_fill.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        sky_fill.set_editor_property("description", "TerrainSkyHemisphereBounceV4")
+        sky_fill.set_editor_property("inputs", make_custom_inputs(["BaseCol", "WN", "SnowP"]))
+        sky_fill.set_editor_property("code", f"""
 float daylight = 1.0 - saturate(SnowP.w);
 float skyVis = lerp(0.55, 1.0, saturate(WN.z));
-// Soft cool-sky indirect floor prevents Cesium dynamic tilesets (which lack precomputed Distance Fields) from crushing to RGB(0,0,0) in shadow!
-return BaseCol.rgb * float3(0.088, 0.104, 0.125) * daylight * skyVis;
+return BaseCol.rgb * float3(0.088, 0.104, 0.125) * {SKY_BOUNCE_FILL:.3f} * daylight * skyVis;
 """)
-    must_connect_expr(col_rgb, "", sky_fill, "BaseCol")
-    must_connect_expr(wnor, "", sky_fill, "WN")
-    must_connect_expr(snow_param, "", sky_fill, "SnowP")
-    must_connect_prop(sky_fill, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        must_connect_expr(col_rgb, "", sky_fill, "BaseCol")
+        must_connect_expr(wnor, "", sky_fill, "WN")
+        must_connect_expr(snow_param, "", sky_fill, "SnowP")
+        must_connect_prop(sky_fill, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     nor_hlsl = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, 560)
     nor_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
@@ -759,23 +725,21 @@ return BaseCol.rgb * float3(0.088, 0.104, 0.125) * daylight * skyVis;
     nor_hlsl.set_editor_property("code", """
 float distM = length(WP - CP) * 0.01;
 float slope = 1.0 - saturate(WN.z);
-float cliffFade = saturate((550.0 - distM) / 340.0);
+float cliffFade = saturate((8000.0 - distM) / 3500.0);
 float cliffMask = smoothstep(0.12, 0.28, slope) * cliffFade;
 float nearFade = saturate((190.0 - distM) / 135.0);
 float macroFade = saturate((2400.0 - distM) / 1500.0);
 
-float3 an = abs(WN);
-float3 rockWS;
-if (an.x > an.y)
-{
-    float s = (WN.x >= 0.0) ? 1.0 : -1.0;
-    rockWS = normalize(WN + float3(0.0, RockNor.x * s, RockNor.y) * 1.65);
-}
-else
-{
-    float s = (WN.y >= 0.0) ? 1.0 : -1.0;
-    rockWS = normalize(WN + float3(RockNor.x * s, 0.0, RockNor.y) * 1.65);
-}
+// Smooth triplanar power-4 weighting replaces hard X/Y cliff normal switching seams!
+float3 bw = pow(abs(WN), 4.0);
+bw /= max(bw.x + bw.y + bw.z, 0.0001);
+float sx = (WN.x >= 0.0) ? 1.0 : -1.0;
+float sy = (WN.y >= 0.0) ? 1.0 : -1.0;
+float3 nX = float3(0.0, RockNor.x * sx, RockNor.y);
+float3 nY = float3(RockNor.x * sy, 0.0, RockNor.y);
+float3 nZ = float3(RockNor.x, RockNor.y, 0.0);
+float rockAmp = lerp(0.55, 1.65, saturate((900.0 - distM) / 650.0));
+float3 rockWS = normalize(WN + (nX * bw.x + nY * bw.y + nZ * bw.z) * rockAmp);
 
 float2 groundN = (GrassNor.xy * 0.72 + SoilNor.xy * 0.28) * (1.28 * nearFade) + MacroNor.xy * (0.85 * macroFade);
 float3 groundWS = normalize(WN + float3(groundN.x, groundN.y, 0.0));
@@ -1125,25 +1089,36 @@ return float4(baseCol, rough);
 
     em_hlsl = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -120, 140)
     em_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    em_hlsl.set_editor_property("inputs", make_custom_inputs(["WP", "WN", "SnowP", "FacadeRGB"]))
-    em_hlsl.set_editor_property("code", """
+    em_hlsl.set_editor_property("inputs", make_custom_inputs(["WP", "WN", "SnowP", "RegionP", "FacadeRGB"]))
+    em_hlsl.set_editor_property("code", f"""
 float nightGlow = saturate(SnowP.w);
 float daylight = 1.0 - nightGlow;
 float isWall = smoothstep(0.36, 0.16, abs(WN.z));
-float3 skyFill = FacadeRGB * float3(0.135, 0.148, 0.168) * daylight * isWall;
-if (nightGlow < 0.01 || WN.z > 0.34 || length(fwidth(WN.xy)) > 0.012) return skyFill;
+float3 skyFill = FacadeRGB * float3(0.135, 0.148, 0.168) * {SKY_BOUNCE_FILL:.3f} * daylight * isWall;
+if (nightGlow < 0.01 || WN.z > 0.34) return skyFill;
 
-float uCoord = (abs(WN.x) > abs(WN.y)) ? WP.y : WP.x;
-float vCoord = WP.z;
 float2 bCell = floor(WP.xy / 1800.0);
-float seed = frac(sin(dot(bCell, float2(127.1, 311.7))) * 43758.5453);
-if (seed > 0.50 && seed < 0.68) return skyFill; // Barns stay dark at night!
-float storyH = (seed > 0.68) ? 305.0 : 325.0;
-float bayW   = (seed > 0.68) ? 380.0 : 285.0;
+float seed  = frac(sin(dot(bCell, float2(127.1, 311.7))) * 43758.5453);
+float seed2 = frac(sin(dot(bCell + 19.3, float2(269.5, 183.3))) * 43758.5453);
+float seed3 = frac(sin(dot(bCell + 41.7, float2(419.2, 371.9))) * 43758.5453);
+float absEleM = RegionP.x + WP.z * 0.01;
+bool isAlpineZone = (absEleM > 820.0);
+bool isHighAlpine = (absEleM > 1420.0);
+int arch = 0;
+if (isHighAlpine || (isAlpineZone && seed > 0.32)) arch = 3;
+else if (seed > 0.68) arch = 1;
+else if (seed > 0.50 && seed < 0.68) arch = 2;
+if (arch == 2) return skyFill; // Barns stay dark at night!
+
+// Match daytime window grid math exactly (including seed3 offset, dynamic storyH/bayW!)
+float uCoord = ((abs(WN.x) > abs(WN.y)) ? WP.y : WP.x) + seed3 * 240.0;
+float vCoord = WP.z;
+float storyH = (arch == 1) ? 305.0 : (isHighAlpine ? 305.0 : (315.0 + seed2 * 35.0));
+float bayW   = (arch == 1) ? 380.0 : (265.0 + seed3 * 55.0);
 float2 winIdx = floor(float2(uCoord / bayW, vCoord / storyH));
 float fu = frac(uCoord / bayW);
 float fv = frac(vCoord / storyH);
-bool inWin = (seed > 0.68)
+bool inWin = (arch == 1)
     ? (fu > 0.08 && fu < 0.92 && fv > 0.24 && fv < 0.86)
     : (fu > 0.29 && fu < 0.71 && fv > 0.28 && fv < 0.76);
 if (!inWin) return skyFill;
@@ -1155,20 +1130,24 @@ return skyFill + warmCol * lerp(0.60, 1.05, fv) * nightGlow * 2.1;
     must_connect_expr(wpos, "", em_hlsl, "WP")
     must_connect_expr(wnor, "", em_hlsl, "WN")
     must_connect_expr(snow_p, "", em_hlsl, "SnowP")
+    must_connect_expr(region_p, "", em_hlsl, "RegionP")
     must_connect_expr(b_col, "", em_hlsl, "FacadeRGB")
     must_connect_prop(em_hlsl, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     bnor = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, 560)
     bnor.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    bnor.set_editor_property("inputs", make_custom_inputs(["WN", "StuccoN", "RoofN", "StoneN"]))
+    bnor.set_editor_property("inputs", make_custom_inputs(["WN", "StuccoN", "RoofN", "StoneN", "Rough"]))
     bnor.set_editor_property("code", """
 if (WN.z > 0.34) return normalize(float3(RoofN.xy * 1.4, RoofN.z));
+// Keep window glazing mirror-flat instead of applying stucco/stone bump across glass panes!
+if (Rough < 0.14) return float3(0.0, 0.0, 1.0);
 return normalize(lerp(StuccoN, StoneN, 0.25));
 """)
     must_connect_expr(wnor, "", bnor, "WN")
     must_connect_expr(s_snor, "", bnor, "StuccoN")
     must_connect_expr(s_rnor, "", bnor, "RoofN")
     must_connect_expr(s_stnor, "", bnor, "StoneN")
+    must_connect_expr(b_rgh, "", bnor, "Rough")
     must_connect_prop(bnor, "", unreal.MaterialProperty.MP_NORMAL)
 
     mat_lib.recompile_material(mat)
@@ -1227,13 +1206,13 @@ return float4(col, r);
     mr.set_editor_property("r", False); mr.set_editor_property("g", False); mr.set_editor_property("b", False); mr.set_editor_property("a", True)
     must_connect_expr(hlsl, "", mr, ""); must_connect_prop(mr, "", unreal.MaterialProperty.MP_ROUGHNESS)
     must_connect_prop(sn, "", unreal.MaterialProperty.MP_NORMAL)
-    # Subtle daylight sky-bounce so shaded urban curbs match terrain!
-    uem = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 140, -380)
-    uem.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    uem.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
-    uem.set_editor_property("code", "return C.rgb * float3(0.08, 0.095, 0.115) * (1.0 - saturate(SnowP.w));")
-    must_connect_expr(mc, "", uem, "C"); must_connect_expr(snow_p, "", uem, "SnowP")
-    must_connect_prop(uem, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if SKY_BOUNCE_FILL > 0.0:
+        uem = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 140, -380)
+        uem.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        uem.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
+        uem.set_editor_property("code", f"return C.rgb * float3(0.08, 0.095, 0.115) * {SKY_BOUNCE_FILL:.3f} * (1.0 - saturate(SnowP.w));")
+        must_connect_expr(mc, "", uem, "C"); must_connect_expr(snow_p, "", uem, "SnowP")
+        must_connect_prop(uem, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     mat_lib.recompile_material(mat)
     eal.save_asset(path, only_if_is_dirty=False)
     unreal.log(f"[AlpenV4] Created urban Swiss curb/sidewalk material: {path}")
@@ -1274,12 +1253,13 @@ return float4(col, r);
     mr.set_editor_property("r", False); mr.set_editor_property("g", False); mr.set_editor_property("b", False); mr.set_editor_property("a", True)
     must_connect_expr(hlsl, "", mr, ""); must_connect_prop(mr, "", unreal.MaterialProperty.MP_ROUGHNESS)
     must_connect_prop(gn, "", unreal.MaterialProperty.MP_NORMAL)
-    aem = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 140, -380)
-    aem.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    aem.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
-    aem.set_editor_property("code", "return C.rgb * float3(0.08, 0.095, 0.115) * (1.0 - saturate(SnowP.w));")
-    must_connect_expr(mc, "", aem, "C"); must_connect_expr(snow_p, "", aem, "SnowP")
-    must_connect_prop(aem, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if SKY_BOUNCE_FILL > 0.0:
+        aem = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 140, -380)
+        aem.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        aem.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
+        aem.set_editor_property("code", f"return C.rgb * float3(0.08, 0.095, 0.115) * {SKY_BOUNCE_FILL:.3f} * (1.0 - saturate(SnowP.w));")
+        must_connect_expr(mc, "", aem, "C"); must_connect_expr(snow_p, "", aem, "SnowP")
+        must_connect_prop(aem, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     mat_lib.recompile_material(mat)
     eal.save_asset(path, only_if_is_dirty=False)
     unreal.log(f"[AlpenV4] Created alpine granite gravel shoulder material: {path}")
@@ -1324,12 +1304,13 @@ return float4(col, lerp(0.88, 0.44, aboveSnow));
     mr.set_editor_property("r", False); mr.set_editor_property("g", False); mr.set_editor_property("b", False); mr.set_editor_property("a", True)
     must_connect_expr(hlsl, "", mr, ""); must_connect_prop(mr, "", unreal.MaterialProperty.MP_ROUGHNESS)
     must_connect_prop(ln, "", unreal.MaterialProperty.MP_NORMAL)
-    gem = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 140, -380)
-    gem.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    gem.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
-    gem.set_editor_property("code", "return C.rgb * float3(0.08, 0.095, 0.115) * (1.0 - saturate(SnowP.w));")
-    must_connect_expr(mc, "", gem, "C"); must_connect_expr(snow_p, "", gem, "SnowP")
-    must_connect_prop(gem, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if SKY_BOUNCE_FILL > 0.0:
+        gem = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, 140, -380)
+        gem.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+        gem.set_editor_property("inputs", make_custom_inputs(["C", "SnowP"]))
+        gem.set_editor_property("code", f"return C.rgb * float3(0.08, 0.095, 0.115) * {SKY_BOUNCE_FILL:.3f} * (1.0 - saturate(SnowP.w));")
+        must_connect_expr(mc, "", gem, "C"); must_connect_expr(snow_p, "", gem, "SnowP")
+        must_connect_prop(gem, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     mat_lib.recompile_material(mat)
     eal.save_asset(path, only_if_is_dirty=False)
     unreal.log(f"[AlpenV4] Upgraded natural gravel-lip rural verge material: {path}")
@@ -1689,7 +1670,10 @@ return float4(col, mask);
                         ns = sm_subsys.get_nanite_settings(obj) if sm_subsys else obj.get_editor_property("nanite_settings")
                         ns.set_editor_property("enabled", True)
                         if preserve_area:
-                            ns.set_editor_property("preserve_area", True)
+                            if hasattr(ns, "shape_preservation") and hasattr(unreal, "NaniteShapePreservation"):
+                                ns.set_editor_property("shape_preservation", unreal.NaniteShapePreservation.PRESERVE_AREA)
+                            else:
+                                ns.set_editor_property("preserve_area", True)
                         if sm_subsys:
                             sm_subsys.set_nanite_settings(obj, ns, apply_changes=True)
                         else:
@@ -1756,12 +1740,15 @@ def main():
     if not mpc:
         raise RuntimeError("Missing MPC_AlpenWeather!")
 
-    unreal.log("[AlpenV4] === Step 1: Importing 2K gravel_road textures ===")
+    unreal.log("[AlpenV4] === Step 1: Importing lossless 4K gravel_road textures ===")
     gravel_dir = os.path.join(TEX4K_ROOT, "gravel_road")
-    import_texture(os.path.join(gravel_dir, "diff.jpg"),  "/Game/AlpenRide/Textures/gravel_road", "T_Diff")
-    import_texture(os.path.join(gravel_dir, "nor.jpg"),   "/Game/AlpenRide/Textures/gravel_road", "T_Normal", is_normal=True)
-    import_texture(os.path.join(gravel_dir, "rough.jpg"), "/Game/AlpenRide/Textures/gravel_road", "T_Roughness", is_linear=True)
-    import_texture(os.path.join(gravel_dir, "ao.jpg"),    "/Game/AlpenRide/Textures/gravel_road", "T_AO", is_linear=True)
+    def _pick_tex(stem):
+        p_png = os.path.join(gravel_dir, f"{stem}.png")
+        return p_png if os.path.exists(p_png) else os.path.join(gravel_dir, f"{stem}.jpg")
+    import_texture(_pick_tex("diff"),  "/Game/AlpenRide/Textures/gravel_road", "T_Diff")
+    import_texture(_pick_tex("nor"),   "/Game/AlpenRide/Textures/gravel_road", "T_Normal", is_normal=True)
+    import_texture(_pick_tex("rough"), "/Game/AlpenRide/Textures/gravel_road", "T_Roughness", is_linear=True)
+    import_texture(_pick_tex("ao"),    "/Game/AlpenRide/Textures/gravel_road", "T_AO", is_linear=True)
 
     unreal.log("[AlpenV4] === Step 2: Importing V4 CC0 Poly Haven foliage & boulders ===")
     for mid in ("grass_bermuda_01", "shrub_01", "shrub_04", "jacaranda_tree", "pine_sapling_medium", "boulder_01", "rock_moss_set_01"):

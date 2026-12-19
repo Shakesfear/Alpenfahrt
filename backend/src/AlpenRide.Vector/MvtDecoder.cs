@@ -35,6 +35,8 @@ public sealed class MvtLayer
 /// </summary>
 public static class MvtDecoder
 {
+    private const int MaxDecompressedMvtBytes = 16 * 1024 * 1024;
+
     public static Dictionary<string, MvtLayer> Decode(ReadOnlySpan<byte> raw)
     {
         byte[]? decompressed = null;
@@ -43,7 +45,17 @@ public static class MvtDecoder
             using var ms = new MemoryStream(raw.ToArray());
             using var gz = new GZipStream(ms, CompressionMode.Decompress);
             using var outMs = new MemoryStream();
-            gz.CopyTo(outMs);
+            var buf = new byte[16 * 1024];
+            int total = 0;
+            while (true)
+            {
+                int read = gz.Read(buf, 0, buf.Length);
+                if (read == 0) break;
+                total += read;
+                if (total > MaxDecompressedMvtBytes)
+                    throw new InvalidDataException($"Decompressed MVT tile exceeds {MaxDecompressedMvtBytes} byte safety limit.");
+                outMs.Write(buf, 0, read);
+            }
             decompressed = outMs.ToArray();
             raw = decompressed;
         }
@@ -59,8 +71,8 @@ public static class MvtDecoder
             if (fieldNum == 3 && wireType == 2) // repeated Layer layers = 3
             {
                 if (!TryReadVarint(raw, ref pos, out ulong len)) break;
+                if (len > (ulong)(raw.Length - pos)) break;
                 int sliceLen = (int)len;
-                if (pos + sliceLen > raw.Length) break;
                 var layer = DecodeLayer(raw.Slice(pos, sliceLen));
                 if (!string.IsNullOrEmpty(layer.Name))
                     layers[layer.Name] = layer;

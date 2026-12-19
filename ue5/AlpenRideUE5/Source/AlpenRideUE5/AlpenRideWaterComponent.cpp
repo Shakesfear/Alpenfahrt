@@ -4,6 +4,8 @@
 #include "ProceduralMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
 #include "HttpModule.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
@@ -69,6 +71,21 @@ void UAlpenRideWaterComponent::ReprojectToGeoref(ACesiumGeoreference* Georef)
             {
                 WP.CachedCenter = Sum / static_cast<double>(WP.CachedUnrealRing.Num());
             }
+            WP.CachedUnrealHoles.Reset(WP.HolesWgs84.Num());
+            for (const TArray<FVector>& HoleWgs : WP.HolesWgs84)
+            {
+                TArray<FVector> HoleU;
+                HoleU.Reserve(HoleWgs.Num());
+                for (const FVector& LLH : HoleWgs)
+                {
+                    HoleU.Add(Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
+                        FVector(LLH.X, LLH.Y, LLH.Z + AlpenRideMath::SwissGeoidUndulationM)));
+                }
+                if (HoleU.Num() >= 3)
+                {
+                    WP.CachedUnrealHoles.Add(MoveTemp(HoleU));
+                }
+            }
         }
     }
     if (WaterMesh) WaterMesh->ClearAllMeshSections();
@@ -107,7 +124,11 @@ void UAlpenRideWaterComponent::FetchWaterChunk(const FString& RouteId, double Ce
     LastWaterFetchDistM = CenterDistM;
     const uint32 ReqGen = WaterGeneration;
 
-    const FString Url = FString::Printf(TEXT("http://127.0.0.1:3001/api/routes/%s/ue5-water?distM=%.1f"), *RouteId, CenterDistM);
+    const FString Url = FString::Printf(
+        TEXT("%s/api/routes/%s/ue5-water?distM=%.1f"),
+        *AlpenRideMath::GetApiBaseUrl(),
+        *AlpenRideMath::UrlEncodePathSegment(RouteId),
+        CenterDistM);
 
     TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
     Req->SetURL(Url);
@@ -126,7 +147,11 @@ void UAlpenRideWaterComponent::FetchWaterChunk(const FString& RouteId, double Ce
                 {
                     if (UAlpenRideWaterComponent* Self = WeakSelf.Get())
                     {
-                        if (Self->WaterGeneration == ReqGen) Self->bWaterFetchInFlight = false;
+                        if (Self->WaterGeneration == ReqGen)
+                        {
+                            Self->bWaterFetchInFlight = false;
+                            Self->LastWaterFetchDistM = -1e9;
+                        }
                     }
                 });
                 return;
@@ -152,6 +177,10 @@ void UAlpenRideWaterComponent::FetchWaterChunk(const FString& RouteId, double Ce
                                 if (!Obj.IsValid()) continue;
                                 FPendingWaterPoly WP;
                                 Obj->TryGetStringField(TEXT("kind"), WP.Kind);
+                                double FlowE = 0.0, FlowN = 0.0;
+                                Obj->TryGetNumberField(TEXT("flowEast"), FlowE);
+                                Obj->TryGetNumberField(TEXT("flowNorth"), FlowN);
+                                WP.FlowDir = FVector2D(FlowE, FlowN);
                                 const TArray<TSharedPtr<FJsonValue>>* RingArr = nullptr;
                                 if (Obj->TryGetArrayField(TEXT("ring"), RingArr) && RingArr)
                                 {
@@ -166,6 +195,30 @@ void UAlpenRideWaterComponent::FetchWaterChunk(const FString& RouteId, double Ce
                                                 (*Coords)[0]->AsNumber(),
                                                 (*Coords)[2]->AsNumber()));
                                         }
+                                    }
+                                }
+                                const TArray<TSharedPtr<FJsonValue>>* HolesArr = nullptr;
+                                if (Obj->TryGetArrayField(TEXT("holes"), HolesArr) && HolesArr)
+                                {
+                                    WP.HolesWgs84.Reserve(HolesArr->Num());
+                                    for (const TSharedPtr<FJsonValue>& HVal : *HolesArr)
+                                    {
+                                        const TArray<TSharedPtr<FJsonValue>>* HRing = nullptr;
+                                        if (!HVal->TryGetArray(HRing) || !HRing) continue;
+                                        TArray<FVector> HolePts;
+                                        HolePts.Reserve(HRing->Num());
+                                        for (const TSharedPtr<FJsonValue>& PVal : *HRing)
+                                        {
+                                            const TArray<TSharedPtr<FJsonValue>>* Coords = nullptr;
+                                            if (PVal->TryGetArray(Coords) && Coords && Coords->Num() >= 3)
+                                            {
+                                                HolePts.Add(FVector(
+                                                    (*Coords)[1]->AsNumber(),
+                                                    (*Coords)[0]->AsNumber(),
+                                                    (*Coords)[2]->AsNumber()));
+                                            }
+                                        }
+                                        if (HolePts.Num() >= 3) WP.HolesWgs84.Add(MoveTemp(HolePts));
                                     }
                                 }
                                 if (WP.Wgs84LonLatEle.Num() >= 3)
@@ -189,7 +242,15 @@ void UAlpenRideWaterComponent::FetchWaterChunk(const FString& RouteId, double Ce
                             UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-water chunk off-thread @ %.1f km: %d exact-DTM2 lake/river polygons"),
                                 CenterDistM / 1000.0, Count);
 
-                            Self->BuildGeometry(FVector::ZeroVector, WeakMat.Get());
+                            FVector RefPos = FVector::ZeroVector;
+                            if (UWorld* W = Self->GetWorld())
+                            {
+                                if (APlayerController* PC = W->GetFirstPlayerController())
+                                {
+                                    if (APawn* P = PC->GetPawn()) RefPos = P->GetActorLocation();
+                                }
+                            }
+                            Self->BuildGeometry(RefPos, WeakMat.Get());
                         });
                 });
         });
@@ -228,6 +289,7 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
     TArray<int32> Tris;
     TArray<FVector> Normals;
     TArray<FVector2D> UVs;
+    TArray<FLinearColor> Colors; // RG = flow dir encoded [0..1] (UE X=East, Y=-North), B = isRiver (0 lake, 1 river)
 
     auto Cross2D = [](const FVector2D& A, const FVector2D& B, const FVector2D& C) -> double
     {
@@ -343,22 +405,153 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
             }
         }
 
+        // Bridge island inner rings (e.g. Ufenau, Lützelau) into the outer CCW ring via Eberly rightmost-vertex horizontal ray bridge
+        if (WP.CachedUnrealHoles.Num() > 0)
+        {
+            struct FHoleInfo
+            {
+                TArray<FVector> Pts;
+                int32 RightIdx = 0;
+                double MaxX = -1e30;
+            };
+            TArray<FHoleInfo> SortedHoles;
+            for (const TArray<FVector>& RawHole : WP.CachedUnrealHoles)
+            {
+                TArray<FVector> H;
+                for (const FVector& P : RawHole)
+                {
+                    if (H.Num() > 0 && FVector::DistSquared2D(H.Last(), P) < 400.0) continue;
+                    H.Add(P);
+                }
+                if (H.Num() > 2 && FVector::DistSquared2D(H[0], H.Last()) < 400.0) H.Pop();
+                if (H.Num() < 3) continue;
+                double HArea2 = 0.0;
+                for (int32 i = 0; i < H.Num(); ++i)
+                {
+                    const FVector& A = H[i];
+                    const FVector& B = H[(i + 1) % H.Num()];
+                    HArea2 += (A.X * B.Y - B.X * A.Y);
+                }
+                if (FMath::Abs(HArea2) * 0.5 < 500.0) continue;
+                // Holes must be CW (negative signed area) inside a CCW outer ring.
+                if (HArea2 > 0.0) Algo::Reverse(H);
+                int32 BestR = 0;
+                for (int32 i = 1; i < H.Num(); ++i)
+                {
+                    if (H[i].X > H[BestR].X || (H[i].X == H[BestR].X && H[i].Y < H[BestR].Y)) BestR = i;
+                }
+                FHoleInfo Info;
+                Info.MaxX = H[BestR].X;
+                Info.RightIdx = BestR;
+                Info.Pts = MoveTemp(H);
+                SortedHoles.Add(MoveTemp(Info));
+            }
+            SortedHoles.Sort([](const FHoleInfo& A, const FHoleInfo& B) { return A.MaxX > B.MaxX; });
+
+            for (const FHoleInfo& Hole : SortedHoles)
+            {
+                const FVector HoleM = Hole.Pts[Hole.RightIdx];
+                const int32 ON = Ring3D.Num();
+                double BestT = 1e30;
+                int32 BestOuterIdx = -1;
+                FVector2D RayIsect(0.0, HoleM.Y);
+                int32 SegStart = -1;
+
+                for (int32 i = 0; i < ON; ++i)
+                {
+                    const FVector& A = Ring3D[i];
+                    const FVector& B = Ring3D[(i + 1) % ON];
+                    if ((A.Y <= HoleM.Y && B.Y > HoleM.Y) || (B.Y <= HoleM.Y && A.Y > HoleM.Y))
+                    {
+                        const double Frac = (HoleM.Y - A.Y) / (B.Y - A.Y);
+                        const double IX = A.X + Frac * (B.X - A.X);
+                        if (IX >= HoleM.X - 1e-3 && IX - HoleM.X < BestT)
+                        {
+                            BestT = IX - HoleM.X;
+                            RayIsect = FVector2D(IX, HoleM.Y);
+                            SegStart = i;
+                        }
+                    }
+                }
+                if (SegStart < 0) continue;
+
+                const FVector& SA = Ring3D[SegStart];
+                const FVector& SB = Ring3D[(SegStart + 1) % ON];
+                int32 CandidateP = (SA.X >= SB.X) ? SegStart : ((SegStart + 1) % ON);
+                BestOuterIdx = CandidateP;
+
+                // Ensure no reflex vertex lies inside triangle (HoleM, RayIsect, Ring3D[CandidateP]).
+                const FVector2D M2(HoleM.X, HoleM.Y);
+                const FVector2D P2(Ring3D[CandidateP].X, Ring3D[CandidateP].Y);
+                double TriArea = Cross2D(M2, RayIsect, P2);
+                double BestCosSq = -1.0;
+                for (int32 i = 0; i < ON; ++i)
+                {
+                    if (i == CandidateP) continue;
+                    const FVector& V = Ring3D[i];
+                    if (V.X < HoleM.X - 1e-3) continue;
+                    const FVector2D V2(V.X, V.Y);
+                    const bool bInTri = (TriArea >= 0.0)
+                        ? PtInTriCCW(V2, M2, RayIsect, P2)
+                        : PtInTriCCW(V2, M2, P2, RayIsect);
+                    if (bInTri)
+                    {
+                        const double DX = V.X - HoleM.X;
+                        const double DY = V.Y - HoleM.Y;
+                        const double LenSq = DX * DX + DY * DY;
+                        if (LenSq > 1.0)
+                        {
+                            const double CosSq = (DX * DX) / LenSq;
+                            if (CosSq > BestCosSq)
+                            {
+                                BestCosSq = CosSq;
+                                BestOuterIdx = i;
+                            }
+                        }
+                    }
+                }
+
+                // Splice bridge: Outer[0..BestOuterIdx] -> Hole[RightIdx..wrap..RightIdx] -> Outer[BestOuterIdx..end]
+                TArray<FVector> Merged;
+                Merged.Reserve(ON + Hole.Pts.Num() + 2);
+                for (int32 i = 0; i <= BestOuterIdx; ++i) Merged.Add(Ring3D[i]);
+                for (int32 k = 0; k <= Hole.Pts.Num(); ++k)
+                {
+                    Merged.Add(Hole.Pts[(Hole.RightIdx + k) % Hole.Pts.Num()]);
+                }
+                for (int32 i = BestOuterIdx; i < ON; ++i) Merged.Add(Ring3D[i]);
+                Ring3D = MoveTemp(Merged);
+            }
+        }
+
+        const int32 FinalCount = Ring3D.Num();
+        const bool bIsRiver = (WP.Kind == TEXT("river") || WP.Kind == TEXT("canal") || WP.Kind == TEXT("stream"));
+        // UE Y = -North, X = East; encode unit flow dir in RG [0..1], bIsRiver in B.
+        FVector2D UeFlow(WP.FlowDir.X, -WP.FlowDir.Y);
+        if (!UeFlow.IsNearlyZero()) UeFlow.Normalize();
+        const FLinearColor FlowCol(
+            static_cast<float>(UeFlow.X * 0.5 + 0.5),
+            static_cast<float>(UeFlow.Y * 0.5 + 0.5),
+            bIsRiver ? 1.0f : 0.0f,
+            1.0f);
+
         const int32 BaseV = Verts.Num();
         TArray<FVector2D> Poly2D;
-        Poly2D.SetNumUninitialized(PCount);
-        for (int32 i = 0; i < PCount; ++i)
+        Poly2D.SetNumUninitialized(FinalCount);
+        for (int32 i = 0; i < FinalCount; ++i)
         {
             Poly2D[i] = FVector2D(Ring3D[i].X, Ring3D[i].Y);
             Verts.Add(FVector(Ring3D[i].X, Ring3D[i].Y, Ring3D[i].Z + DeltaZCm));
             Normals.Add(FVector::UpVector);
             UVs.Add(FVector2D(Ring3D[i].X * 0.0005f, Ring3D[i].Y * 0.0005f));
+            Colors.Add(FlowCol);
         }
 
         TArray<int32> Rem;
-        Rem.SetNumUninitialized(PCount);
-        for (int32 i = 0; i < PCount; ++i) Rem[i] = i;
+        Rem.SetNumUninitialized(FinalCount);
+        for (int32 i = 0; i < FinalCount; ++i) Rem[i] = i;
 
-        int32 Guard = PCount * PCount;
+        int32 Guard = FinalCount * FinalCount;
         while (Rem.Num() > 3 && Guard-- > 0)
         {
             bool bClipped = false;
@@ -439,7 +632,6 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
     WaterMesh->ClearAllMeshSections();
     if (Verts.Num() > 0 && Tris.Num() > 0)
     {
-        TArray<FLinearColor> Colors;
         TArray<FProcMeshTangent> Tangents;
         WaterMesh->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UVs, Colors, Tangents, false);
         if (WaterMat) WaterMesh->SetMaterial(0, WaterMat);

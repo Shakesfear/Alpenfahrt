@@ -9,10 +9,13 @@ import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAsset
 export interface SwissTerrainPbrSuite {
   meadowAlbedo: THREE.Texture;
   meadowNormal: THREE.Texture;
+  meadowRough: THREE.Texture;
   forestAlbedo: THREE.Texture;
   forestNormal: THREE.Texture;
+  forestRough: THREE.Texture;
   rockAlbedo: THREE.Texture;
   rockNormal: THREE.Texture;
+  rockRough: THREE.Texture;
   dispose: () => void;
 }
 
@@ -152,6 +155,11 @@ export function createSwissTerrainPbrSuite(size = 256): SwissTerrainPbrSuite {
       srgb: false,
       fallbackFill: '#8080ff',
     });
+    const meadowRough = createInPlaceScannedTexture(SCANNED_PBR_URLS.meadowRough, {
+      size: texSize,
+      srgb: false,
+      fallbackFill: '#e0e0e0',
+    });
     const forestAlbedo = createInPlaceScannedTexture(SCANNED_PBR_URLS.forestDiff, {
       size: texSize,
       srgb: true,
@@ -161,6 +169,11 @@ export function createSwissTerrainPbrSuite(size = 256): SwissTerrainPbrSuite {
       size: texSize,
       srgb: false,
       fallbackFill: '#8080ff',
+    });
+    const forestRough = createInPlaceScannedTexture(SCANNED_PBR_URLS.forestRough, {
+      size: texSize,
+      srgb: false,
+      fallbackFill: '#dcdcdc',
     });
     const rockAlbedo = createInPlaceScannedTexture(SCANNED_PBR_URLS.rockDiff, {
       size: texSize,
@@ -172,20 +185,31 @@ export function createSwissTerrainPbrSuite(size = 256): SwissTerrainPbrSuite {
       srgb: false,
       fallbackFill: '#8080ff',
     });
+    const rockRough = createInPlaceScannedTexture(SCANNED_PBR_URLS.rockRough, {
+      size: texSize,
+      srgb: false,
+      fallbackFill: '#dcdcdc',
+    });
     return {
       meadowAlbedo,
       meadowNormal,
+      meadowRough,
       forestAlbedo,
       forestNormal,
+      forestRough,
       rockAlbedo,
       rockNormal,
+      rockRough,
       dispose: () => {
         meadowAlbedo.dispose();
         meadowNormal.dispose();
+        meadowRough.dispose();
         forestAlbedo.dispose();
         forestNormal.dispose();
+        forestRough.dispose();
         rockAlbedo.dispose();
         rockNormal.dispose();
+        rockRough.dispose();
       },
     };
   }
@@ -283,27 +307,56 @@ export function createSwissTerrainPbrSuite(size = 256): SwissTerrainPbrSuite {
     }
   }
 
+  const makeRoughFromHeight = (h: Float32Array, minR: number, maxR: number): THREE.DataTexture => {
+    const buf = new Uint8Array(size * size * 4);
+    for (let i = 0; i < size * size; i++) {
+      const v = Math.round((maxR - (maxR - minR) * h[i]!) * 255);
+      buf[i * 4] = v;
+      buf[i * 4 + 1] = v;
+      buf[i * 4 + 2] = v;
+      buf[i * 4 + 3] = 255;
+    }
+    const tex = new THREE.DataTexture(buf, size, size, THREE.RGBAFormat);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
   const meadowAlbedo = makeAlbedoTexture(meadowRgba, size);
   const meadowNormal = buildNormalFromHeight(meadowH, size, 2.8);
+  const meadowRough = makeRoughFromHeight(meadowH, 0.80, 0.96);
   const forestAlbedo = makeAlbedoTexture(forestRgba, size);
   const forestNormal = buildNormalFromHeight(forestH, size, 3.0);
+  const forestRough = makeRoughFromHeight(forestH, 0.78, 0.95);
   const rockAlbedo = makeAlbedoTexture(rockRgba, size);
   const rockNormal = buildNormalFromHeight(rockH, size, 4.6);
+  const rockRough = makeRoughFromHeight(rockH, 0.74, 0.94);
 
   return {
     meadowAlbedo,
     meadowNormal,
+    meadowRough,
     forestAlbedo,
     forestNormal,
+    forestRough,
     rockAlbedo,
     rockNormal,
+    rockRough,
     dispose: () => {
       meadowAlbedo.dispose();
       meadowNormal.dispose();
+      meadowRough.dispose();
       forestAlbedo.dispose();
       forestNormal.dispose();
+      forestRough.dispose();
       rockAlbedo.dispose();
       rockNormal.dispose();
+      rockRough.dispose();
     },
   };
 }

@@ -6,8 +6,10 @@ import {
 } from 'three/webgpu';
 import {
   abs,
+  attribute,
   cameraPosition,
   clamp,
+  cos,
   dot,
   float,
   floor,
@@ -317,11 +319,12 @@ export class SkyAtmosphere {
     uDaylight: uniform(1.0),
   };
 
-  private readonly precipPositions: Float32Array;
   private readonly precipMaterial: MeshBasicNodeMaterial;
   private readonly precipOpacityU = uniform(0.0);
   private readonly precipIsSnowU = uniform(0.0);
-  private readonly precipDummy = new THREE.Object3D();
+  private readonly precipWindU = uniform(new THREE.Vector2(0, 0));
+  private readonly precipFaceYawU = uniform(0.0);
+  private readonly precipTiltU = uniform(0.0);
 
   private readonly sunDir = new THREE.Vector3(0.5, 0.7, -0.4).normalize();
   public readonly cloudShadowUniforms: CloudShadowUniforms = {
@@ -331,11 +334,11 @@ export class SkyAtmosphere {
     uCloudDaylight: { value: 1.0 },
   };
 
-  private shadowFrustumHalf = 105;
-  private shadowMapSize = 2048;
-  private valleyShadowFrustumHalf = 0;
-  private valleyShadowMapSize = 0;
-  private useValleyCascade = false;
+  private shadowFrustumHalf = 68;
+  private shadowMapSize = 4096;
+  private valleyShadowFrustumHalf = 320;
+  private valleyShadowMapSize = 2048;
+  private useValleyCascade = true;
 
   // Zero-alloc per-frame scratch objects
   private readonly shadowRight = new THREE.Vector3();
@@ -355,6 +358,11 @@ export class SkyAtmosphere {
   private readonly sunBaseCol = new THREE.Color(0xfff5e2);
   private readonly sunGoldenCol = new THREE.Color(0xff893b);
   private readonly sunColorScratch = new THREE.Color();
+  private readonly groundDayCol = new THREE.Color(0x4c5d3a);
+  private readonly groundNightCol = new THREE.Color(0x0c1322);
+  private readonly groundSnowCol = new THREE.Color(0x9fb0c4);
+  private readonly groundOvercastCol = new THREE.Color(0x4f5957);
+  private readonly groundColorScratch = new THREE.Color();
 
   constructor(scene: THREE.Scene, renderer: WebGPURenderer) {
     this.scene = scene;
@@ -366,13 +374,24 @@ export class SkyAtmosphere {
     this.skyMesh.frustumCulled = false;
     scene.add(this.skyMesh);
 
-    // 2. Mini offscreen sky scene for fast WebGPU PMREM IBL reflections
+    // 2. Mini offscreen sky scene for fast WebGPU PMREM IBL reflections (sky + alpine meadow/rock ground hemisphere bounce)
     this.pmremGenerator = new PMREMGenerator(renderer);
     this.envScene = new THREE.Scene();
-    const envSphere = new THREE.Mesh(new THREE.SphereGeometry(50, 18, 10), this.skyMaterial);
+    const envSphere = new THREE.Mesh(new THREE.SphereGeometry(50, 20, 12), this.skyMaterial);
     this.envScene.add(envSphere);
+    const groundBounceMat = new MeshBasicNodeMaterial({ side: THREE.BackSide, fog: false });
+    groundBounceMat.colorNode = mix(
+      this.skyUniforms.uGroundColor,
+      this.skyUniforms.uHorizonColor.mul(0.85),
+      smoothstep(-0.35, 0.0, normalize(positionLocal).y),
+    );
+    const envGroundHemi = new THREE.Mesh(
+      new THREE.SphereGeometry(48, 16, 8, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
+      groundBounceMat,
+    );
+    this.envScene.add(envGroundHemi);
 
-    // 3. Dual-Cascade Texel-Snapped Sun Lighting
+    // 3. Dual-Cascade Texel-Snapped Sun Lighting (allocated once immutably for safe WebGPU tier switches!)
     this.sunLight = new THREE.DirectionalLight(0xfff5e4, 2.4);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
@@ -383,19 +402,24 @@ export class SkyAtmosphere {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.16;
+    this.sunLight.shadow.bias = -0.00025;
+    this.sunLight.shadow.normalBias = 0.035;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
     this.valleySunLight = new THREE.DirectionalLight(0xfff1dc, 0.0);
-    this.valleySunLight.castShadow = false;
-    this.valleySunLight.visible = false;
-    this.valleySunLight.shadow.mapSize.set(1024, 1024);
+    this.valleySunLight.castShadow = this.useValleyCascade;
+    this.valleySunLight.visible = this.useValleyCascade;
+    this.valleySunLight.shadow.mapSize.set(this.valleyShadowMapSize, this.valleyShadowMapSize);
     this.valleySunLight.shadow.camera.near = 10;
-    this.valleySunLight.shadow.camera.far = 2600;
-    this.valleySunLight.shadow.bias = -0.0012;
-    this.valleySunLight.shadow.normalBias = 1.25;
+    this.valleySunLight.shadow.camera.far = 1600;
+    const vd = this.valleyShadowFrustumHalf;
+    this.valleySunLight.shadow.camera.left = -vd;
+    this.valleySunLight.shadow.camera.right = vd;
+    this.valleySunLight.shadow.camera.top = vd;
+    this.valleySunLight.shadow.camera.bottom = -vd;
+    this.valleySunLight.shadow.bias = -0.0008;
+    this.valleySunLight.shadow.normalBias = 0.65;
     scene.add(this.valleySunLight);
     scene.add(this.valleySunLight.target);
 
@@ -438,21 +462,39 @@ export class SkyAtmosphere {
     this.headlightBeamMesh.frustumCulled = false;
     scene.add(this.headlightBeamMesh);
 
-    // 5. Cross-platform WebGPU Instanced Rain Streaks & Snowflakes (never limited to 1px WebGPU points!)
-    this.precipPositions = new Float32Array(PRECIP_COUNT * 3);
+    // 5. GPU-Wrapped Instanced Rain Streaks & Snowflakes (ZERO per-frame CPU matrix loops!)
+    const precipSeeds = new Float32Array(PRECIP_COUNT * 3);
     for (let i = 0; i < PRECIP_COUNT; i++) {
-      this.precipPositions[i * 3] = (Math.random() - 0.5) * 52;
-      this.precipPositions[i * 3 + 1] = Math.random() * 24;
-      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 52;
+      precipSeeds[i * 3] = Math.random();
+      precipSeeds[i * 3 + 1] = Math.random();
+      precipSeeds[i * 3 + 2] = Math.random();
     }
 
     const precipGeom = new THREE.PlaneGeometry(1, 1);
+    precipGeom.setAttribute('aPrecipSeed', new THREE.InstancedBufferAttribute(precipSeeds, 3));
     this.precipMaterial = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       fog: false,
     });
+
+    const pSeed = attribute('aPrecipSeed', 'vec3');
+    const pFall = mix(float(18.5), float(2.2), this.precipIsSnowU);
+    const pTime = this.skyUniforms.uTime;
+    const swayX = sin(pTime.mul(1.4).add(pSeed.z.mul(62.83))).mul(0.45).mul(this.precipIsSnowU);
+    const wrapX = fract(pSeed.x.add(this.precipWindU.x.add(swayX).mul(pTime).div(52.0))).sub(0.5).mul(52.0);
+    const wrapY = fract(pSeed.y.sub(pFall.mul(pTime).div(24.0))).mul(24.0);
+    const wrapZ = fract(pSeed.z.add(this.precipWindU.y.mul(pTime).div(52.0))).sub(0.5).mul(52.0);
+    const pSx = mix(float(0.022), float(0.095), this.precipIsSnowU);
+    const pSy = mix(float(0.68), float(0.095), this.precipIsSnowU);
+    const pCos = cos(this.precipFaceYawU);
+    const pSin = sin(this.precipFaceYawU);
+    const lxP = positionLocal.x.mul(pSx);
+    const lyP = positionLocal.y.mul(pSy);
+    const rxP = lxP.mul(pCos).add(lyP.mul(this.precipTiltU));
+    const rzP = lxP.mul(pSin).negate();
+    this.precipMaterial.positionNode = vec3(wrapX.add(rxP), wrapY.add(lyP), wrapZ.add(rzP));
 
     const pUv = uv().sub(vec2(0.5, 0.5));
     const snowMask = float(1.0).sub(smoothstep(0.08, 0.5, length(pUv)));
@@ -474,12 +516,11 @@ export class SkyAtmosphere {
   }
 
   public setShadowQuality(
-    mapSize: number,
+    _mapSize: number,
     frustumHalf: number,
     valleyMapSize = 2048,
-    valleyFrustumHalf = 780,
+    valleyFrustumHalf = 320,
   ): void {
-    this.shadowMapSize = mapSize;
     this.shadowFrustumHalf = frustumHalf;
     this.sunLight.shadow.camera.left = -frustumHalf;
     this.sunLight.shadow.camera.right = frustumHalf;
@@ -488,34 +529,27 @@ export class SkyAtmosphere {
     this.sunLight.shadow.camera.far = Math.max(380, frustumHalf * 4.5);
     this.sunLight.shadow.camera.updateProjectionMatrix();
 
-    // Keep shadow map allocation immutable (2048x2048) on WebGPU so switching quality tiers never
-    // destroys a live GPUTexture referenced by cached shadow bindgroups!
+    // Keep shadow map allocations immutable (4096 near / 2048 valley) on WebGPU so switching
+    // quality tiers never destroys live GPUTextures referenced by cached shadow bindgroups!
     this.shadowMapSize = this.sunLight.shadow.mapSize.x;
 
     this.useValleyCascade = valleyMapSize > 0 && valleyFrustumHalf > 0;
     this.valleySunLight.castShadow = this.useValleyCascade;
     this.valleySunLight.visible = this.useValleyCascade;
     if (this.useValleyCascade) {
-      this.valleyShadowMapSize = valleyMapSize;
+      this.valleyShadowMapSize = this.valleySunLight.shadow.mapSize.x;
       this.valleyShadowFrustumHalf = valleyFrustumHalf;
       this.valleySunLight.shadow.camera.left = -valleyFrustumHalf;
       this.valleySunLight.shadow.camera.right = valleyFrustumHalf;
       this.valleySunLight.shadow.camera.top = valleyFrustumHalf;
       this.valleySunLight.shadow.camera.bottom = -valleyFrustumHalf;
-      this.valleySunLight.shadow.camera.far = Math.max(2200, valleyFrustumHalf * 3.4);
+      this.valleySunLight.shadow.camera.far = Math.max(1400, valleyFrustumHalf * 3.8);
       this.valleySunLight.shadow.camera.updateProjectionMatrix();
-      if (this.valleySunLight.shadow.mapSize.x !== valleyMapSize) {
-        this.valleySunLight.shadow.mapSize.set(valleyMapSize, valleyMapSize);
-        if (this.valleySunLight.shadow.map) {
-          this.valleySunLight.shadow.map.dispose();
-          this.valleySunLight.shadow.map = null;
-        }
-      }
     }
   }
 
   public update(
-    dtSec: number,
+    _dtSec: number,
     elapsedSec: number,
     riderLocalPos: THREE.Vector3,
     riderForward: THREE.Vector3,
@@ -556,8 +590,16 @@ export class SkyAtmosphere {
 
     this.sunColorScratch.copy(this.sunBaseCol).lerp(this.sunGoldenCol, golden * 0.78);
 
+    const snowGroundMix = THREE.MathUtils.clamp((elevationM - (weather.freezingLevelM - 150)) / 400, 0, 1);
+    this.groundColorScratch
+      .copy(this.groundDayCol)
+      .lerp(this.groundOvercastCol, skyGrey * 0.65)
+      .lerp(this.groundSnowCol, snowGroundMix * 0.78)
+      .lerp(this.groundNightCol, 1 - daylight);
+
     this.skyUniforms.uTopColor.value.copy(this.topColorScratch);
     this.skyUniforms.uHorizonColor.value.copy(this.horizonColorScratch);
+    this.skyUniforms.uGroundColor.value.copy(this.groundColorScratch);
     this.skyUniforms.uSunDir.value.copy(this.sunDir);
     this.skyUniforms.uSunColor.value.copy(this.sunColorScratch);
     this.skyUniforms.uCloudCover.value = overcast;
@@ -570,9 +612,9 @@ export class SkyAtmosphere {
     this.cloudShadowUniforms.uCloudSunDir.value.copy(this.sunDir);
     this.cloudShadowUniforms.uCloudDaylight.value = daylight;
 
-    // Refresh WebGPU PMREM IBL environment texture in-place (reusing the same RenderTarget
+    // Refresh WebGPU PMREM IBL environment texture in-place at 5-minute buckets (reusing the same RenderTarget
     // prevents destroying a GPUTexture while scene bindgroups still reference it!)
-    const envKey = `${Math.round(weather.timeOfDayHours * 4)}:${Math.round(overcast * 10)}`;
+    const envKey = `${Math.round(weather.timeOfDayHours * 12)}:${Math.round(overcast * 10)}:${Math.round(snowGroundMix * 4)}`;
     if (envKey !== this.lastEnvKey) {
       this.lastEnvKey = envKey;
       try {
@@ -682,7 +724,7 @@ export class SkyAtmosphere {
     SHARED_AERIAL_UNIFORMS.uAtmoDaylight.value = daylight;
     SHARED_AERIAL_UNIFORMS.uAtmoInTunnel.value = inTunnel ? 1.0 : 0.0;
 
-    // Velocity-stretched instanced rain streaks / swirling alpine snowflakes
+    // GPU-wrapped velocity-stretched rain streaks / swirling alpine snowflakes (0 CPU instance updates!)
     const precipIntensity = inTunnel || structure === 'gallery' ? 0 : weather.precipitationMmH;
     const isSnow = elevationM >= weather.freezingLevelM;
     if (precipIntensity > 0.05) {
@@ -690,41 +732,13 @@ export class SkyAtmosphere {
       this.precipOpacityU.value = Math.min(0.86, 0.3 + precipIntensity * 0.06);
       this.precipIsSnowU.value = isSnow ? 1.0 : 0.0;
 
-      const fallSpeed = isSnow ? 2.2 : 18.5;
       const windRad = (weather.windFromDeg * Math.PI) / 180;
       const wx = -Math.sin(windRad) * weather.windSpeedMs * 0.42;
       const wz = Math.cos(windRad) * weather.windSpeedMs * 0.42;
-      const faceYaw = Math.atan2(riderForward.x, riderForward.z);
-      const tiltZ = isSnow ? 0 : THREE.MathUtils.clamp(-wx * 0.04, -0.25, 0.25);
-      const sx = isSnow ? 0.09 : 0.022;
-      const sy = isSnow ? 0.09 : 0.62;
-
-      const arr = this.precipPositions;
-      const dummy = this.precipDummy;
-      for (let i = 0; i < PRECIP_COUNT; i++) {
-        const swayX = isSnow ? Math.sin(elapsedSec * 1.4 + i) * 0.45 : 0;
-        let px = arr[i * 3]! + (wx + swayX) * dtSec;
-        let py = arr[i * 3 + 1]! - fallSpeed * dtSec;
-        let pz = arr[i * 3 + 2]! + wz * dtSec;
-
-        if (py < 0) py += 24;
-        if (px > 26) px -= 52;
-        else if (px < -26) px += 52;
-        if (pz > 26) pz -= 52;
-        else if (pz < -26) pz += 52;
-
-        arr[i * 3] = px;
-        arr[i * 3 + 1] = py;
-        arr[i * 3 + 2] = pz;
-
-        dummy.position.set(px, py, pz);
-        dummy.rotation.set(0, faceYaw, tiltZ);
-        dummy.scale.set(sx, sy, 1);
-        dummy.updateMatrix();
-        this.precipMesh.setMatrixAt(i, dummy.matrix);
-      }
+      this.precipWindU.value.set(wx, wz);
+      this.precipFaceYawU.value = Math.atan2(riderForward.x, riderForward.z);
+      this.precipTiltU.value = isSnow ? 0 : THREE.MathUtils.clamp(-wx * 0.04, -0.25, 0.25);
       this.precipMesh.position.copy(riderLocalPos);
-      this.precipMesh.instanceMatrix.needsUpdate = true;
     } else {
       this.precipMesh.visible = false;
     }
@@ -734,6 +748,14 @@ export class SkyAtmosphere {
     this.skyMesh.geometry.dispose();
     this.skyMaterial.dispose();
     if (this.envRenderTarget) this.envRenderTarget.dispose();
+    this.envScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (obj.material !== this.skyMaterial && obj.material instanceof THREE.Material) {
+          obj.material.dispose();
+        }
+      }
+    });
     this.pmremGenerator.dispose();
     this.precipMesh.geometry.dispose();
     this.precipMaterial.dispose();

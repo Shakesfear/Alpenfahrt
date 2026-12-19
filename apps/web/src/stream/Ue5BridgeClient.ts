@@ -44,7 +44,7 @@ export interface Ue5RiderPoseMessage {
   bleDbg?: unknown;
 }
 
-export type Ue5ResolutionPreset = 'auto' | '5120x1440' | '2560x1440' | '1920x1080';
+export type Ue5ResolutionPreset = 'auto' | '3840x2160' | '5120x1440' | '2560x1440' | '1920x1080';
 
 export interface Ue5StreamStats {
   bridgeConnected: boolean;
@@ -103,6 +103,8 @@ export class Ue5BridgeClient {
   private psWs: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private remoteTracks: MediaStreamTrack[] = [];
+  private pendingIceCandidates: RTCIceCandidateInit[] = [];
+  private remoteDescSet = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private psHandshakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -117,6 +119,7 @@ export class Ue5BridgeClient {
   private lastWeatherMsg: string | null = null;
   private lastProfileMsg: string | null = null;
   private lastViewportMsg: string | null = null;
+  private resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   private stats: Ue5StreamStats = {
     bridgeConnected: false,
@@ -144,7 +147,12 @@ export class Ue5BridgeClient {
       if (this.lastWeatherMsg) this.sendSimRaw(this.lastWeatherMsg);
       if (this.lastViewportMsg) this.sendSimRaw(this.lastViewportMsg);
     }
-    if (this.stats.webrtcState !== 'connected' && (!this.psWs || this.stats.ue5StreamerConnected)) {
+    if (
+      this.stats.webrtcState !== 'connected' &&
+      this.stats.webrtcState !== 'signaling' &&
+      this.stats.webrtcState !== 'connecting' &&
+      (!this.psWs || this.stats.ue5StreamerConnected)
+    ) {
       this.recyclePixelStreaming(true);
     }
   };
@@ -175,6 +183,10 @@ export class Ue5BridgeClient {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.resizeDebounceTimer !== null) {
+      clearTimeout(this.resizeDebounceTimer);
+      this.resizeDebounceTimer = null;
     }
     this.clearStreamTimers();
     if (this.statsTimer !== null) {
@@ -240,7 +252,10 @@ export class Ue5BridgeClient {
   ): void {
     let width: number;
     let height: number;
-    if (preset === '5120x1440') {
+    if (preset === '3840x2160') {
+      width = 3840;
+      height = 2160;
+    } else if (preset === '5120x1440') {
       width = 5120;
       height = 1440;
     } else if (preset === '2560x1440') {
@@ -254,14 +269,19 @@ export class Ue5BridgeClient {
       const effDpr = Math.min(Math.max(dpr || 1, 1), 2);
       const rawW = cssWidth * effDpr;
       const rawH = cssHeight * effDpr;
-      const scale = Math.min(1, 5120 / rawW, 1440 / rawH);
+      const scale = Math.min(1, 5120 / rawW, 2160 / rawH);
       width = Math.max(1280, Math.min(5120, Math.round((rawW * scale) / 8) * 8));
-      height = Math.max(720, Math.min(1440, Math.round((rawH * scale) / 8) * 8));
+      height = Math.max(720, Math.min(2160, Math.round((rawH * scale) / 8) * 8));
     }
     const msg = JSON.stringify({ type: 'viewport_resize', width, height });
     if (msg === this.lastViewportMsg) return;
     this.lastViewportMsg = msg;
-    this.sendSimRaw(msg);
+    // Debounce swapchain/encoder r.SetRes resize calls to avoid WebRTC stalls during window dragging.
+    if (this.resizeDebounceTimer !== null) clearTimeout(this.resizeDebounceTimer);
+    this.resizeDebounceTimer = setTimeout(() => {
+      this.resizeDebounceTimer = null;
+      this.sendSimRaw(msg);
+    }, 280);
   }
 
   public sendRiderPose(pose: Ue5RiderPoseMessage, nowMs: number, force = false): void {
@@ -372,17 +392,33 @@ export class Ue5BridgeClient {
           this.ensurePeerConnection(msg.peerConnectionOptions);
         } else if (msg.type === 'offer' && msg.sdp) {
           const pc = this.ensurePeerConnection();
+          this.pendingIceCandidates = [];
+          this.remoteDescSet = false;
           this.stats.webrtcState = 'connecting';
           this.emitStats();
           this.armHandshakeWatchdog(ws);
           await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+          if (this.pc !== pc || this.psWs !== ws || !this.active) return;
+          this.remoteDescSet = true;
+          for (const queued of this.pendingIceCandidates) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(queued));
+            } catch {
+              // ignore stale candidate
+            }
+          }
+          this.pendingIceCandidates = [];
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           if (this.psWs === ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'answer', sdp: answer.sdp }));
           }
         } else if (msg.type === 'iceCandidate' && msg.candidate && this.pc) {
-          await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          if (!this.remoteDescSet) {
+            this.pendingIceCandidates.push(msg.candidate);
+          } else {
+            await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          }
         }
       } catch {
         // Ignore transient SDP/ICE negotiation race
@@ -467,9 +503,11 @@ export class Ue5BridgeClient {
     this.lastBytesReceived = 0;
     this.lastStatsTimeMs = performance.now();
     this.statsTimer = setInterval(async () => {
-      if (!this.pc) return;
+      const pc = this.pc;
+      if (!pc || !this.active) return;
       try {
-        const report = await this.pc.getStats();
+        const report = await pc.getStats();
+        if (this.pc !== pc || !this.active) return;
         const now = performance.now();
         const codecsById = new Map<string, string>();
         report.forEach((s) => {
@@ -519,6 +557,14 @@ export class Ue5BridgeClient {
       this.pc = null;
     }
     this.remoteTracks = [];
+    this.pendingIceCandidates = [];
+    this.remoteDescSet = false;
+    this.stats.videoWidth = 0;
+    this.stats.videoHeight = 0;
+    this.stats.codecName = null;
+    this.stats.fps = 0;
+    this.stats.bitrateMbps = 0;
+    this.stats.rttMs = 0;
     this.onMediaStream(null);
   }
 

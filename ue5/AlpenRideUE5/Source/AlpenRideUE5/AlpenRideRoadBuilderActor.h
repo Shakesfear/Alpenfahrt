@@ -17,6 +17,7 @@ class UAlpenRideFoliageComponent;
 struct FRoadChunkSlot
 {
     UProceduralMeshComponent* RoadMesh = nullptr;
+    UProceduralMeshComponent* StructureMesh = nullptr;
     UProceduralMeshComponent* MarkingsMesh = nullptr;
     int32 ChunkIndex = INDEX_NONE;
     bool bDirty = true;
@@ -54,6 +55,10 @@ public:
     // Persistent 16-slot 200m chunked road meshes (#3)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TArray<TObjectPtr<UProceduralMeshComponent>> ChunkRoadMeshes;
+
+    // Dedicated shadow-casting bridge & vaulted tunnel structures (prevents sunlight blasting through tunnel roofs!)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
+    TArray<TObjectPtr<UProceduralMeshComponent>> ChunkStructureMeshes;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TArray<TObjectPtr<UProceduralMeshComponent>> ChunkMarkingsMeshes;
@@ -195,6 +200,7 @@ private:
     TArray<FRoadChunkSlot> ChunkSlots;
     bool bFurnitureDirty = true;
     int32 LastFurnitureCenterChunk = INDEX_NONE;
+    uint32 SceneFetchGeneration = 0;
 
     TArray<FVector> CachedRoadCenters;
     TArray<double> CachedRawRoadZ;
@@ -203,6 +209,8 @@ private:
     TArray<FVector> CachedRoadRights;
     TArray<double> CachedRoadCumLenCm;
     TArray<uint8> StationGrounded;   // 0=ungrounded, 1=far grounded, 2=high-LOD close grounded
+    TMap<int64, TArray<int32>> RoadSegGrid; // 25m spatial hash cells for O(1) IsTooCloseToAnyRoad clearance checks
+    static constexpr double RoadGridCellCm = 2500.0;
     double LastGroundOffsetCm = 0.0;
     bool bHasGroundOffset = false;
     int32 LocalRoadRefreshCursor = 0;

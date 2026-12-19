@@ -18,7 +18,13 @@ public static class ActivityImporter
 {
     private const long FitEpochUnixSec = 631_065_600L;
     private const int MaxDecompressedBytes = 64 * 1024 * 1024;
+    private const long MaxTotalArchiveDecompressedBytes = 256L * 1024 * 1024;
     private const int MaxZipEntries = 2000;
+
+    private sealed class DecompressionBudget
+    {
+        public long Remaining = MaxTotalArchiveDecompressedBytes;
+    }
 
     /// <summary>
     /// Parses a single activity file (`.fit`, `.gpx`, `.tcx`), transparently decompressing
@@ -39,7 +45,13 @@ public static class ActivityImporter
     public static (List<RideSession> Rides, List<string> Errors) ParseActivityFileOrArchive(
         string fileName,
         byte[] bytes,
-        int depth = 0)
+        int depth = 0) => ParseActivityFileOrArchiveCore(fileName, bytes, depth, new DecompressionBudget());
+
+    private static (List<RideSession> Rides, List<string> Errors) ParseActivityFileOrArchiveCore(
+        string fileName,
+        byte[] bytes,
+        int depth,
+        DecompressionBudget budget)
     {
         var rides = new List<RideSession>();
         var errors = new List<string>();
@@ -81,9 +93,16 @@ public static class ActivityImporter
                     processedEntries++;
                     try
                     {
+                        if (budget.Remaining <= 0)
+                        {
+                            errors.Add($"{fileName}: Reached total archive decompression limit ({MaxTotalArchiveDecompressedBytes / (1024 * 1024)} MB).");
+                            break;
+                        }
+                        int entryLimit = (int)Math.Min(MaxDecompressedBytes, budget.Remaining);
                         using var es = entry.Open();
-                        var entryBytes = ReadBoundedBytes(es, MaxDecompressedBytes, entry.FullName);
-                        var (subRides, subErrors) = ParseActivityFileOrArchive(entry.Name, entryBytes, depth + 1);
+                        var entryBytes = ReadBoundedBytes(es, entryLimit, entry.FullName);
+                        budget.Remaining -= entryBytes.Length;
+                        var (subRides, subErrors) = ParseActivityFileOrArchiveCore(entry.Name, entryBytes, depth + 1, budget);
                         rides.AddRange(subRides);
                         errors.AddRange(subErrors);
                     }
@@ -252,7 +271,7 @@ public static class ActivityImporter
 
         uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4, 4));
         int pos = headerSize;
-        int endPos = Math.Min(bytes.Length, headerSize + (int)dataSize);
+        int endPos = (int)Math.Min((long)bytes.Length, (long)headerSize + dataSize);
 
         var defs = new Dictionary<int, FitMsgDef>();
         var samples = new List<RideSample>(1024);

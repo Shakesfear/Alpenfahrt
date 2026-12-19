@@ -33,6 +33,7 @@ import {
   type RiderProfile,
 } from '../store/riderProfile.js';
 import { createAlpineAerialFogNode } from './aerialPerspective.js';
+import { ALL_COMPILED_KTX2_URLS, disposeKtx2TextureSupport, initKtx2TextureSupport } from './scannedPbrAssets.js';
 import { BuildingSystem } from './BuildingSystem.js';
 import { CameraRig, type CameraMode } from './CameraRig.js';
 import { ComputeForestSystem } from './ComputeForestSystem.js';
@@ -161,7 +162,10 @@ export class SceneManager {
   private brakeInput = 0;
   private paused = false;
   private autoPaused = true;
+  private lastPositivePowerMs = 0;
   private renderSuspended = false;
+  private pendingVisualRouteLoad = false;
+  private consecutiveFrameErrors = 0;
   private poseListener: ((pose: PoseStreamFrame, nowMs: number, force?: boolean) => void) | null = null;
   private virtualGearLabel = '50×17';
   private ergActive = false;
@@ -230,6 +234,13 @@ export class SceneManager {
     this.scene.add(this.cameraRig.camera, this.cameraRig.riderGroup);
 
     this.sky = new SkyAtmosphere(this.scene, this.renderer);
+    const highSpec = GRAPHICS_QUALITY_PRESETS['high'];
+    this.sky.setShadowQuality(
+      highSpec.shadowMapSize,
+      highSpec.shadowFrustumHalf,
+      highSpec.valleyShadowMapSize,
+      highSpec.valleyShadowFrustumHalf,
+    );
     this.postProcessing = new PostProcessingPipeline(
       this.renderer,
       this.scene,
@@ -318,32 +329,43 @@ export class SceneManager {
     this.origin = new FloatingOrigin(route.originLV95, 1200);
     this.physics.reset(0, 0);
     this.autoPaused = true;
+    this.lastPositivePowerMs = 0;
+    this.ghostElapsedSec = 0;
+    resetRideAverages(this.rideAverages);
+    if (this.renderSuspended) {
+      // Defer heavy WebGPU road/terrain/foliage/tileset builds while streaming UE5!
+      this.pendingVisualRouteLoad = true;
+      return;
+    }
+    this.buildVisualRoute(route, version);
+  }
+
+  private buildVisualRoute(route: RoutePackage, version: number): void {
+    this.pendingVisualRouteLoad = false;
     safeCall(() => this.terrain.clear());
     this.terrain.setRoute(route);
     safeCall(() => this.road.clear());
-    this.road.build(route, this.origin);
+    this.road.build(route, this.origin!);
     safeCall(() => this.roadNetwork.clear());
     safeCall(() => this.buildings.clear());
     safeCall(() => this.swissBuildings3d.clear());
     safeCall(() => this.water.clear());
     safeCall(() => this.livingWorld.clear());
     this.livingWorld.buildForRoute(route);
-    this.ghostElapsedSec = 0;
-    resetRideAverages(this.rideAverages);
     safeCall(() => this.nature.clear());
-    this.nature.buildForRoute(route, this.origin);
+    this.nature.buildForRoute(route, this.origin!);
     this.groundClutter.setRoute(route);
     this.computeGrass.setRoute(route);
     this.computeForest.setRoute(route);
     this.cameraRig.resetSmoothing();
 
     const first = route.stations[0]!;
-    this.terrain.update(first.lat, first.lon, this.origin);
+    this.terrain.update(first.lat, first.lon, this.origin!);
 
     // Phase R1/R5: Stream real swisstopo 3D Buildings, MVT forest/water/road network & animated alpine water
     if (route.isSwiss) {
-      this.swissBuildings3d.initForOrigin(this.origin, this.cameraRig.camera, this.renderer);
-      const activeOrigin = this.origin;
+      this.swissBuildings3d.initForOrigin(this.origin!, this.cameraRig.camera, this.renderer);
+      const activeOrigin = this.origin!;
       void this.landcoverMask.loadForRoute(route).then((tilesLoaded) => {
         if (tilesLoaded > 0 && this.routeLoadVersion === version && this.route && this.origin) {
           this.road.build(this.route, this.origin, this.landcoverMask);
@@ -442,6 +464,9 @@ export class SceneManager {
   public setRenderSuspended(suspended: boolean): void {
     this.renderSuspended = suspended;
     this.renderer.domElement.style.visibility = suspended ? 'hidden' : 'visible';
+    if (!suspended && this.pendingVisualRouteLoad && this.route && this.origin) {
+      this.buildVisualRoute(this.route, this.routeLoadVersion);
+    }
   }
 
   public setPoseListener(listener: ((pose: PoseStreamFrame, nowMs: number, force?: boolean) => void) | null): void {
@@ -665,11 +690,23 @@ export class SceneManager {
     // even on laptops where local WebGPU initialization is slow or unavailable!
     this.lastTimeMs = performance.now();
     const tick = (nowMs: number) => {
-      this.rafId = requestAnimationFrame(tick);
       const dtSec = Math.min(0.1, Math.max(0.001, (nowMs - this.lastTimeMs) / 1000));
       this.lastTimeMs = nowMs;
       this.fpsSmoothed += (1 / dtSec - this.fpsSmoothed) * 0.08;
-      this.frame(dtSec, nowMs);
+      try {
+        this.frame(dtSec, nowMs);
+        this.consecutiveFrameErrors = 0;
+      } catch (err) {
+        this.consecutiveFrameErrors++;
+        console.error('[AlpenRide] Scene frame error:', err);
+        if (this.consecutiveFrameErrors >= 5) {
+          this.rafId = null;
+          return;
+        }
+      }
+      if (!this.disposed) {
+        this.rafId = requestAnimationFrame(tick);
+      }
     };
     this.rafId = requestAnimationFrame(tick);
 
@@ -696,6 +733,10 @@ export class SceneManager {
         if (useGpuCompute) {
           void this.computeForest.bakeImpostors(this.renderer);
         }
+        initKtx2TextureSupport(this.renderer, ALL_COMPILED_KTX2_URLS);
+        void this.terrain.upgradePbrTexturesToKtx2();
+        void this.road.upgradePbrTexturesToKtx2();
+        void this.swissBuildings3d.upgradePbrTexturesToKtx2();
         this.groundClutter.group.visible = !useGpuCompute;
         this.nature.setHillsideGrovesVisible(!useGpuCompute);
         backend?.device?.addEventListener?.('uncapturederror', (ev) => {
@@ -729,7 +770,17 @@ export class SceneManager {
             ? Math.round(62 + Math.min(40, activePowerW * 0.11))
             : 0;
       const activeHeartRateBpm = this.ble.getLiveHeartRateBpm();
-      const nextAutoPaused = activePowerW <= 0;
+      if (activePowerW > 0) {
+        this.lastPositivePowerMs = nowMs;
+      }
+      const curSpeedMs = this.physics.getSpeedMs();
+      const curGrade = this.physics.getTrainerSimulationTarget().rawGrade;
+      // Allow downhill coasting (aero tuck + freehub audio) and ride through brief 0 W packet dropouts
+      // while still starting stationary at 0 W and pausing once stopped.
+      const coastingDownhill = !this.autoPaused && curSpeedMs > 0.8 && curGrade < -0.005;
+      const inPowerDropoutGrace =
+        !this.autoPaused && curSpeedMs > 0.8 && nowMs - this.lastPositivePowerMs < 2000;
+      const nextAutoPaused = activePowerW <= 0 && !coastingDownhill && !inPowerDropoutGrace;
       if (nextAutoPaused !== this.autoPaused) {
         this.autoPaused = nextAutoPaused;
         this.lastHudEmitMs = 0; // Push HUD state immediately on auto-start / auto-pause
@@ -969,6 +1020,7 @@ export class SceneManager {
         cu.uCloudSunDir.value,
         cu.uCloudDaylight.value,
       );
+      this.computeGrass.setSnowline(this.origin.getOrigin().elevation, this.weather.freezingLevelM);
 
       const tel = this.physics.getTelemetry(nowMs, this.telemetryScratch);
       const liveGrade = stationary && Number.isFinite(st.grade) ? st.grade : tel.grade;
@@ -1043,7 +1095,12 @@ export class SceneManager {
       let sunScreenX = 0.5;
       let sunScreenY = 0.25;
       let sunShaftStrength = 0;
-      if (!isCovered && sunFacing > 0.22 && sunDir.y > 0.015 && sunDir.y < 0.58) {
+      const facingT = Math.max(0, Math.min(1, (sunFacing - 0.12) / 0.36));
+      const facingSmooth = facingT * facingT * (3 - 2 * facingT);
+      const elevFadeIn = Math.max(0, Math.min(1, (sunDir.y - 0.01) / 0.07));
+      const elevFadeOut = 1 - Math.max(0, Math.min(1, (sunDir.y - 0.42) / 0.24));
+      const elevGate = elevFadeIn * elevFadeOut;
+      if (!isCovered && facingSmooth > 0.001 && elevGate > 0.001) {
         this.sunWorldScratch
           .copy(this.cameraRig.camera.position)
           .addScaledVector(sunDir, 2500)
@@ -1053,8 +1110,7 @@ export class SceneManager {
         sunScreenY = 0.5 - this.sunWorldScratch.y * 0.5;
         const lowSunFactor = Math.max(0, 1 - Math.abs(sunDir.y - 0.14) / 0.36);
         const clearFactor = Math.max(0.12, 1 - cu.uCloudCover.value * 0.82);
-        const facingFactor = Math.max(0, (sunFacing - 0.22) / 0.78);
-        sunShaftStrength = 0.28 * lowSunFactor * clearFactor * facingFactor;
+        sunShaftStrength = 0.28 * lowSunFactor * clearFactor * facingSmooth * elevGate;
       }
       this.postProcessing.updateAtmosphereFx(
         elapsedSec,
@@ -1208,6 +1264,7 @@ export class SceneManager {
       this.rafId = null;
     }
     this.postProcessing.dispose();
+    this.cameraRig.dispose();
     this.terrain.dispose();
     this.road.dispose();
     this.roadNetwork.dispose();
@@ -1222,6 +1279,7 @@ export class SceneManager {
     this.computeForest.dispose();
     this.audio.dispose();
     this.sky.dispose();
+    disposeKtx2TextureSupport();
     if (this.rendererReady) {
       try {
         this.renderer.dispose();

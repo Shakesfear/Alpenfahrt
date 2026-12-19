@@ -50,7 +50,16 @@ def import_4k_texture(src_path, dest_folder, dest_name, is_normal=False, is_line
     if eal.does_asset_exist(full_path):
         existing_tex = unreal.load_asset(full_path)
         if existing_tex and existing_tex.blueprint_get_size_x() >= 4096:
-            return existing_tex
+            src_is_lossless = src_path.lower().endswith((".png", ".exr"))
+            prev_src = ""
+            try:
+                imp_data = existing_tex.get_editor_property("asset_import_data")
+                if imp_data:
+                    prev_src = imp_data.get_first_filename() or ""
+            except Exception:
+                pass
+            if not (src_is_lossless and prev_src.lower().endswith(".jpg")):
+                return existing_tex
     task = unreal.AssetImportTask()
     task.filename = src_path
     task.destination_path = dest_folder
@@ -99,7 +108,7 @@ def import_all_4k_textures():
             ("rough", "T_Roughness", False, True),
             ("ao", "T_AO", False, True),
         ]:
-            for ext in (".jpg", ".png"):
+            for ext in (".png", ".jpg"):
                 fp = os.path.join(src_dir, base_fn + ext)
                 if os.path.exists(fp):
                     import_4k_texture(fp, dest_dir, asset_nm, is_normal=is_nor, is_linear=is_lin)

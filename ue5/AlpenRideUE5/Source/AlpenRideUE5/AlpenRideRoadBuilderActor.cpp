@@ -38,6 +38,7 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
 
     // 16 persistent 200m road corridor chunk slots (3.2 km rolling corridor, <0.08ms dirty chunk updates!)
     ChunkRoadMeshes.Reserve(NumRoadChunks);
+    ChunkStructureMeshes.Reserve(NumRoadChunks);
     ChunkMarkingsMeshes.Reserve(NumRoadChunks);
     ChunkSlots.SetNum(NumRoadChunks);
     for (int32 s = 0; s < NumRoadChunks; ++s)
@@ -48,7 +49,17 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
         RM->bUseAsyncCooking = false;
         RM->SetCollisionEnabled(ECollisionEnabled::NoCollision); // Keep terrain traces purely on swissALTI3D!
         RM->SetCastShadow(false);
+        RM->bVisibleInRayTracing = false;
         ChunkRoadMeshes.Add(RM);
+
+        const FName StructName(*FString::Printf(TEXT("StructureChunk_%02d"), s));
+        UProceduralMeshComponent* SM = CreateDefaultSubobject<UProceduralMeshComponent>(StructName);
+        SM->SetupAttachment(Root);
+        SM->bUseAsyncCooking = false;
+        SM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        SM->SetCastShadow(true); // Vaulted tunnels & bridges MUST cast real directional sun shadows!
+        SM->bVisibleInRayTracing = false;
+        ChunkStructureMeshes.Add(SM);
 
         const FName MarkName(*FString::Printf(TEXT("MarkingsChunk_%02d"), s));
         UProceduralMeshComponent* MM = CreateDefaultSubobject<UProceduralMeshComponent>(MarkName);
@@ -56,9 +67,11 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
         MM->bUseAsyncCooking = false;
         MM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         MM->SetCastShadow(false);
+        MM->bVisibleInRayTracing = false;
         ChunkMarkingsMeshes.Add(MM);
 
         ChunkSlots[s].RoadMesh = RM;
+        ChunkSlots[s].StructureMesh = SM;
         ChunkSlots[s].MarkingsMesh = MM;
         ChunkSlots[s].ChunkIndex = INDEX_NONE;
         ChunkSlots[s].bDirty = true;
@@ -252,20 +265,38 @@ bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
 
     const FVector2D P(WorldPt.X, WorldPt.Y);
 
-    const int32 ClampedCenter = FMath::Clamp(CenterStationIdx, 0, N - 1);
-    const int32 SegStart = FMath::Max(0, ClampedCenter - 45);
-    const int32 SegEnd = FMath::Min(N - 2, ClampedCenter + 45);
-    for (int32 j = SegStart; j <= SegEnd; ++j)
+    auto MakeCellKey = [](int32 GX, int32 GY) -> int64
     {
-        const FVector& A = CachedRoadCenters[j];
-        const FVector& B = CachedRoadCenters[j + 1];
-        const double SegHalfW = FMath::Max(
-            115.0,
-            static_cast<double>(FMath::Max(CurrentRoute.Stations[j].RoadWidthM, CurrentRoute.Stations[j + 1].RoadWidthM)) * 50.0);
-        const double MinClear = SegHalfW + static_cast<double>(ExtraClearanceCm);
-        if (AlpenRideMath::DistSqPointToSegment2D(P, FVector2D(A.X, A.Y), FVector2D(B.X, B.Y)) < MinClear * MinClear)
+        return static_cast<int64>((static_cast<uint64>(static_cast<uint32>(GX)) << 32) | static_cast<uint32>(GY));
+    };
+
+    const int32 CenterGX = FMath::FloorToInt(P.X / RoadGridCellCm);
+    const int32 CenterGY = FMath::FloorToInt(P.Y / RoadGridCellCm);
+    const int32 SearchRad = FMath::Clamp(FMath::CeilToInt((static_cast<double>(ExtraClearanceCm) + 700.0) / RoadGridCellCm), 1, 3);
+
+    if (RoadSegGrid.Num() > 0)
+    {
+        for (int32 OX = -SearchRad; OX <= SearchRad; ++OX)
         {
-            return true;
+            for (int32 OY = -SearchRad; OY <= SearchRad; ++OY)
+            {
+                if (const TArray<int32>* Bucket = RoadSegGrid.Find(MakeCellKey(CenterGX + OX, CenterGY + OY)))
+                {
+                    for (int32 j : *Bucket)
+                    {
+                        const FVector& A = CachedRoadCenters[j];
+                        const FVector& B = CachedRoadCenters[j + 1];
+                        const double SegHalfW = FMath::Max(
+                            115.0,
+                            static_cast<double>(FMath::Max(CurrentRoute.Stations[j].RoadWidthM, CurrentRoute.Stations[j + 1].RoadWidthM)) * 50.0);
+                        const double MinClear = SegHalfW + static_cast<double>(ExtraClearanceCm);
+                        if (AlpenRideMath::DistSqPointToSegment2D(P, FVector2D(A.X, A.Y), FVector2D(B.X, B.Y)) < MinClear * MinClear)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -406,6 +437,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
         Slot.ChunkIndex = INDEX_NONE;
         Slot.bDirty = true;
         if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
+        if (Slot.StructureMesh) Slot.StructureMesh->ClearAllMeshSections();
         if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
     }
     bFurnitureDirty = true;
@@ -468,6 +500,7 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
         Slot.ChunkIndex = INDEX_NONE;
         Slot.bDirty = true;
         if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
+        if (Slot.StructureMesh) Slot.StructureMesh->ClearAllMeshSections();
         if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
     }
     bFurnitureDirty = true;
@@ -552,6 +585,27 @@ void AAlpenRideRoadBuilderActor::RebuildStationWorldCoords(ACesiumGeoreference* 
     {
         CachedRoadCenters[i].Z = CachedRawRoadZ[i];
         StationFloorZ[i] = CachedRawRoadZ[i] - RoadLiftCm;
+    }
+
+    // Build O(1) 25m 2D spatial hash grid covering every route segment (catches all switchbacks/hairpins!)
+    RoadSegGrid.Reset();
+    for (int32 j = 0; j < N - 1; ++j)
+    {
+        const FVector& A = CachedRoadCenters[j];
+        const FVector& B = CachedRoadCenters[j + 1];
+        const int32 MinGX = FMath::FloorToInt(FMath::Min(A.X, B.X) / RoadGridCellCm);
+        const int32 MaxGX = FMath::FloorToInt(FMath::Max(A.X, B.X) / RoadGridCellCm);
+        const int32 MinGY = FMath::FloorToInt(FMath::Min(A.Y, B.Y) / RoadGridCellCm);
+        const int32 MaxGY = FMath::FloorToInt(FMath::Max(A.Y, B.Y) / RoadGridCellCm);
+        for (int32 GX = MinGX; GX <= MaxGX; ++GX)
+        {
+            for (int32 GY = MinGY; GY <= MaxGY; ++GY)
+            {
+                const int64 Key = static_cast<int64>(
+                    (static_cast<uint64>(static_cast<uint32>(GX)) << 32) | static_cast<uint32>(GY));
+                RoadSegGrid.FindOrAdd(Key).Add(j);
+            }
+        }
     }
 
     for (int32 i = 0; i < N; ++i)
@@ -667,6 +721,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
     EndIdx = FMath::Clamp(EndIdx, StartIdx, N - 1);
 
     Slot.RoadMesh->ClearAllMeshSections();
+    if (Slot.StructureMesh) Slot.StructureMesh->ClearAllMeshSections();
     Slot.MarkingsMesh->ClearAllMeshSections();
     if (EndIdx <= StartIdx) return;
 
@@ -984,13 +1039,13 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
                 }
             }
         }
-        if (BrVerts.Num() > 0)
+        if (BrVerts.Num() > 0 && Slot.StructureMesh)
         {
             AlpenRideMath::ComputeSmoothNormals(BrVerts, BrTris, BrNormals);
-            Slot.RoadMesh->CreateMeshSection_LinearColor(
-                4, BrVerts, BrTris, BrNormals, BrUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+            Slot.StructureMesh->CreateMeshSection_LinearColor(
+                0, BrVerts, BrTris, BrNormals, BrUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
             UMaterialInterface* BridgeMat = TunnelConcreteMaterial ? TunnelConcreteMaterial.Get() : RetainingWallMaterial.Get();
-            if (BridgeMat) Slot.RoadMesh->SetMaterial(4, BridgeMat);
+            if (BridgeMat) Slot.StructureMesh->SetMaterial(0, BridgeMat);
         }
     }
 
@@ -1084,19 +1139,19 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
             }
         }
 
-        if (TunVerts.Num() > 0)
+        if (TunVerts.Num() > 0 && Slot.StructureMesh)
         {
             AlpenRideMath::ComputeSmoothNormals(TunVerts, TunTris, TunNormals);
-            Slot.RoadMesh->CreateMeshSection_LinearColor(
-                5, TunVerts, TunTris, TunNormals, TunUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
-            if (TunnelConcreteMaterial) Slot.RoadMesh->SetMaterial(5, TunnelConcreteMaterial);
+            Slot.StructureMesh->CreateMeshSection_LinearColor(
+                1, TunVerts, TunTris, TunNormals, TunUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+            if (TunnelConcreteMaterial) Slot.StructureMesh->SetMaterial(1, TunnelConcreteMaterial);
         }
-        if (LightVerts.Num() > 0)
+        if (LightVerts.Num() > 0 && Slot.StructureMesh)
         {
             AlpenRideMath::ComputeSmoothNormals(LightVerts, LightTris, LightNormals);
-            Slot.RoadMesh->CreateMeshSection_LinearColor(
-                6, LightVerts, LightTris, LightNormals, LightUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
-            if (TunnelLightMaterial) Slot.RoadMesh->SetMaterial(6, TunnelLightMaterial);
+            Slot.StructureMesh->CreateMeshSection_LinearColor(
+                2, LightVerts, LightTris, LightNormals, LightUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+            if (TunnelLightMaterial) Slot.StructureMesh->SetMaterial(2, TunnelLightMaterial);
         }
     }
 
@@ -1742,24 +1797,33 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
 {
     if (RouteId.IsEmpty()) return;
 
-    const FString Url = FString::Printf(TEXT("http://127.0.0.1:3001/api/routes/%s/ue5-scene"), *RouteId);
+    if (bHasRoute)
+    {
+        SceneFetchGeneration++;
+    }
+    const uint32 ReqGen = SceneFetchGeneration;
+    const FString Url = FString::Printf(
+        TEXT("%s/api/routes/%s/ue5-scene"),
+        *AlpenRideMath::GetApiBaseUrl(),
+        *AlpenRideMath::UrlEncodePathSegment(RouteId));
     TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
     Req->SetURL(Url);
     Req->SetVerb(TEXT("GET"));
-    Req->OnProcessRequestComplete().BindWeakLambda(this, [this, RouteId](FHttpRequestPtr, FHttpResponsePtr Res, bool bOk)
+    Req->SetTimeout(30.0f);
+    Req->OnProcessRequestComplete().BindWeakLambda(this, [this, RouteId, ReqGen](FHttpRequestPtr, FHttpResponsePtr Res, bool bOk)
     {
+        if (SceneFetchGeneration != ReqGen || CurrentRoute.RouteId != RouteId) return;
         if (!bOk || !Res.IsValid() || Res->GetResponseCode() != 200)
         {
             UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Failed to fetch /ue5-scene for %s"), *RouteId);
             return;
         }
-        if (CurrentRoute.RouteId != RouteId) return;
 
         // Parse /ue5-scene JSON completely OFF the GameThread so route switching has ZERO hitch!
         FString JsonBody = Res->GetContentAsString();
         TWeakObjectPtr<AAlpenRideRoadBuilderActor> WeakSelf(this);
 
-        AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [WeakSelf, Body = MoveTemp(JsonBody), RouteId]() mutable
+        AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [WeakSelf, Body = MoveTemp(JsonBody), RouteId, ReqGen]() mutable
         {
             TSharedPtr<FJsonObject> Root;
             TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Body);
@@ -1821,43 +1885,10 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
                 }
             }
 
-            TArray<FPendingWaterPoly> ParsedWater;
-            const TArray<TSharedPtr<FJsonValue>>* WaterArr = nullptr;
-            if (Root->TryGetArrayField(TEXT("waterPolygons"), WaterArr) && WaterArr)
-            {
-                ParsedWater.Reserve(WaterArr->Num());
-                for (const TSharedPtr<FJsonValue>& Val : *WaterArr)
-                {
-                    const TSharedPtr<FJsonObject> Obj = Val->AsObject();
-                    if (!Obj.IsValid()) continue;
-                    FPendingWaterPoly WP;
-                    Obj->TryGetStringField(TEXT("kind"), WP.Kind);
-                    const TArray<TSharedPtr<FJsonValue>>* RingArr = nullptr;
-                    if (Obj->TryGetArrayField(TEXT("ring"), RingArr) && RingArr)
-                    {
-                        for (const TSharedPtr<FJsonValue>& PVal : *RingArr)
-                        {
-                            const TArray<TSharedPtr<FJsonValue>>* Coords = nullptr;
-                            if (PVal->TryGetArray(Coords) && Coords && Coords->Num() >= 3)
-                            {
-                                WP.Wgs84LonLatEle.Add(FVector(
-                                    (*Coords)[1]->AsNumber(),
-                                    (*Coords)[0]->AsNumber(),
-                                    (*Coords)[2]->AsNumber()));
-                            }
-                        }
-                    }
-                    if (WP.Wgs84LonLatEle.Num() >= 3)
-                    {
-                        ParsedWater.Add(MoveTemp(WP));
-                    }
-                }
-            }
-
-            AsyncTask(ENamedThreads::GameThread, [WeakSelf, RouteId, Fol = MoveTemp(ParsedFoliage), Roads = MoveTemp(ParsedSideRoads), Water = MoveTemp(ParsedWater)]() mutable
+            AsyncTask(ENamedThreads::GameThread, [WeakSelf, RouteId, ReqGen, Fol = MoveTemp(ParsedFoliage), Roads = MoveTemp(ParsedSideRoads)]() mutable
             {
                 AAlpenRideRoadBuilderActor* Self = WeakSelf.Get();
-                if (!Self || Self->CurrentRoute.RouteId != RouteId) return;
+                if (!Self || Self->SceneFetchGeneration != ReqGen || Self->CurrentRoute.RouteId != RouteId) return;
 
                 ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(Self->GetWorld());
                 const int32 FolCount = Fol.Num();

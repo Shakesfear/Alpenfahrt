@@ -19,6 +19,7 @@ import type { RoutePackage } from '@swiss-cycling/shared';
 import { LANDCOVER_BITS, type SwissLandcoverMask } from './SwissLandcoverMask.js';
 import type { TerrainSystem } from './TerrainSystem.js';
 import { SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
+import { loadPolyHavenGltfAsset } from './botanicalAssetLoader.js';
 
 function cHash2(x: number, z: number): number {
   const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
@@ -68,26 +69,16 @@ export function createLushGrassClumpGeometry(): THREE.BufferGeometry {
     );
     for (let k = 0; k < 5; k++) normals.push(lx * 0.2, 0.96, lz * 0.2);
 
-    // Subtle yellow/white Swiss meadow wildflower tip on 1 out of every 11 blades
-    const isFlower = b === 0;
-    if (isFlower) {
-      colors.push(
-        0.24, 0.36, 0.14,
-        0.24, 0.36, 0.14,
-        0.48, 0.66, 0.24,
-        0.48, 0.66, 0.24,
-        0.96, 0.86, 0.24,
-      );
-    } else {
-      const tip = 0.86 + r3 * 0.26;
-      colors.push(
-        0.22, 0.34, 0.14,
-        0.22, 0.34, 0.14,
-        0.44, 0.64, 0.22,
-        0.44, 0.64, 0.22,
-        0.70 * tip, 0.86 * tip, 0.34 * tip,
-      );
-    }
+    // Organic blade-tip variation (keep clumps natural grass green; wildflowers render as dedicated patches)
+    const tip = 0.84 + r3 * 0.28;
+    const warmTip = r1 > 0.72 ? 0.08 : 0;
+    colors.push(
+      0.20, 0.31, 0.12,
+      0.20, 0.31, 0.12,
+      0.42, 0.60, 0.20,
+      0.42, 0.60, 0.20,
+      (0.68 + warmTip) * tip, (0.84 + warmTip * 0.3) * tip, 0.30 * tip,
+    );
 
     indices.push(
       cursor, cursor + 1, cursor + 2,
@@ -227,8 +218,9 @@ export class GroundClutterSystem {
   private readonly maxGrass = 1000;
   private readonly maxFerns = 850;
   private readonly grassInst: THREE.InstancedMesh;
-  private readonly fernInst: THREE.InstancedMesh;
+  private fernInst: THREE.InstancedMesh;
   private readonly disposables: Array<{ dispose: () => void }> = [];
+  private disposed = false;
 
   private route: RoutePackage | null = null;
   private lastStreamEast = Number.NaN;
@@ -271,6 +263,43 @@ export class GroundClutterSystem {
 
     this.disposables.push(grassGeom, grassMat, fernGeom, fernMat);
     this.group.add(this.grassInst, this.fernInst);
+
+    // Progressively upgrade procedural ferns to CC0 Poly Haven photogrammetry `fern_02.gltf`
+    // paired with its separate PNG alpha mask (glTF diffuse is JPG without alpha).
+    void loadPolyHavenGltfAsset(
+      '/assets/models/fern_02/fern_02.gltf',
+      1.15,
+      true,
+      '/assets/models/fern_02/textures/fern_02_alpha_1k.png',
+    ).then((asset) => {
+      if (!asset || !asset.alphaMap || this.disposed) {
+        asset?.dispose();
+        return;
+      }
+      const phFernMat = new MeshStandardNodeMaterial({
+        map: asset.map,
+        normalMap: asset.normalMap,
+        roughnessMap: asset.roughnessMap,
+        alphaMap: asset.alphaMap,
+        alphaTest: 0.42,
+        side: THREE.DoubleSide,
+        roughness: 0.80,
+        metalness: 0.0,
+      });
+      applyClutterWindTsl(phFernMat, this.windUniforms, 0.30);
+      const freshFernInst = new THREE.InstancedMesh(asset.geometry, phFernMat, this.maxFerns);
+      freshFernInst.count = 0;
+      freshFernInst.frustumCulled = false;
+      freshFernInst.receiveShadow = true;
+      freshFernInst.castShadow = true;
+      this.group.remove(this.fernInst);
+      this.group.add(freshFernInst);
+      this.fernInst = freshFernInst;
+      this.disposables.push(asset, phFernMat);
+      // Force re-stream on next updateAroundRider call
+      this.lastStreamEast = Number.NaN;
+      this.lastStreamNorth = Number.NaN;
+    });
   }
 
   public getInstanceCounts(): { grass: number; ferns: number } {
@@ -458,6 +487,7 @@ export class GroundClutterSystem {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.clear();
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;

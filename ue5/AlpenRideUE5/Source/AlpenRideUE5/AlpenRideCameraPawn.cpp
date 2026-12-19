@@ -32,9 +32,10 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
     Camera->AspectRatioAxisConstraint = EAspectRatioAxisConstraint::AspectRatio_MaintainXFOV;
 
     BikeHeadlight = CreateDefaultSubobject<USpotLightComponent>(TEXT("BikeHeadlight"));
-    BikeHeadlight->SetupAttachment(Camera);
-    BikeHeadlight->SetRelativeLocation(FVector(50.0f, 0.0f, -48.0f));
-    BikeHeadlight->SetRelativeRotation(FRotator(-5.0f, 0.0f, 0.0f));
+    BikeHeadlight->SetupAttachment(Root);
+    BikeHeadlight->SetUsingAbsoluteLocation(true);
+    BikeHeadlight->SetUsingAbsoluteRotation(true);
+    BikeHeadlight->SetCastShadows(false);
     BikeHeadlight->SetLightColor(FLinearColor(1.0f, 0.96f, 0.88f));
     BikeHeadlight->SetAttenuationRadius(14500.0f);
     BikeHeadlight->SetOuterConeAngle(44.0f);
@@ -53,11 +54,11 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
     GpsHudText->SetupAttachment(CockpitRoot);
     GpsHudText->SetRelativeLocation(FVector(9.3f, 0.0f, 3.25f));
     GpsHudText->SetRelativeRotation(FRotator(68.0f, 180.0f, 0.0f));
-    GpsHudText->SetWorldSize(1.25f);
+    GpsHudText->SetWorldSize(0.92f);
     GpsHudText->SetHorizontalAlignment(EHTA_Center);
     GpsHudText->SetVerticalAlignment(EVRTA_TextCenter);
     GpsHudText->SetTextRenderColor(FColor(115, 240, 255, 255));
-    GpsHudText->SetText(FText::FromString(TEXT("240 W\n0.0 km/h\n0.0%")));
+    GpsHudText->SetText(FText::FromString(TEXT("240 W  Z3\n0.0 km/h | 0 rpm\n+0.0% | 1175 m")));
     GpsHudText->SetVisibility(false);
 
     // 3rd-Person Anthropometric Road Bike + Biomechanical 2-Bone IK Swiss Cyclist Component
@@ -119,7 +120,7 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
         UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this, TEXT("Ck_SculptedAeroBar"));
         Comp->SetStaticMesh(SculptedCockpit);
         Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        Comp->SetCastShadow(false);
+        Comp->SetCastShadow(true); // Real 1st-person handlebar shadow on sunlit Swiss asphalt!
         Comp->SetupAttachment(CockpitRoot);
         Comp->SetRelativeLocation(FVector::ZeroVector);
         Comp->SetRelativeRotation(FRotator::ZeroRotator);
@@ -224,6 +225,16 @@ void AAlpenRideCameraPawn::HandleRouteLoaded(const FAlpenRideRouteData& Route)
 
 void AAlpenRideCameraPawn::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
 {
+    const double NowSec = FPlatformTime::Seconds();
+    if (bHasPose && PrevPoseTimeSec > 0.0)
+    {
+        const double Dt = FMath::Clamp(NowSec - PrevPoseTimeSec, 0.008, 0.25);
+        const float DH = FMath::UnwindRadians(Pose.HeadingRad - PrevPoseHeadingRad);
+        const float RawYawRate = static_cast<float>(DH / Dt);
+        PoseYawRateRadPerSec = FMath::Lerp(PoseYawRateRadPerSec, FMath::Clamp(RawYawRate, -0.95f, 0.95f), 0.35f);
+    }
+    PrevPoseHeadingRad = Pose.HeadingRad;
+    PrevPoseTimeSec = NowSec;
     TargetPose = Pose;
     bHasPose = true;
     TimeSinceLastPoseSec = 0.0f;
@@ -236,6 +247,7 @@ void AAlpenRideCameraPawn::HandleWeatherUpdated(const FAlpenRideWeatherState& We
 
 void AAlpenRideCameraPawn::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)
 {
+    RiderFtpW = FMath::Max(80.0f, Profile.FtpW);
     if (CyclistComp)
     {
         CyclistComp->SetRiderProfile(Profile);
@@ -371,8 +383,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         BaseWorld.Z = SafeRoadZ;
     }
 
-    // Smooth dead-reckoning extrapolation between 60 Hz WebSocket pose packets eliminates 90-120 FPS micro-judder!
-    const FVector ExtrapolatedBase = BaseWorld + Forward * (FMath::Clamp(TargetPose.SpeedMs, 0.0f, 35.0f) * 100.0f * TimeSinceLastPoseSec);
+    // Curvature-aware dead-reckoning extrapolation (uses yaw-rate so tight hairpins don't jitter laterally!)
+    const float ExtrapDistCm = FMath::Clamp(TargetPose.SpeedMs, 0.0f, 35.0f) * 100.0f * TimeSinceLastPoseSec;
+    const float HalfDeltaYaw = PoseYawRateRadPerSec * TimeSinceLastPoseSec * 0.5f;
+    const FVector ExtrapDir = (Forward * FMath::Cos(HalfDeltaYaw) + Right * FMath::Sin(HalfDeltaYaw)).GetSafeNormal();
+    const FVector ExtrapolatedBase = BaseWorld + ExtrapDir * ExtrapDistCm;
 
     // Crisp Swiss right-hand cycling lane (+80 cm right of centerline, right beside the yellow Radstreifen)
     const FVector BikeWorld = ExtrapolatedBase + Right * 80.0f;
@@ -390,26 +405,48 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         }
         if (bShow3dCockpit)
         {
+            VibTimeSec += DeltaTime;
             const float LeanRoll = FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.45f);
+            // Cobblestone (Via Tremola) & gravel micro-vibration scaled by speed + subtle climbing breathing sway
+            const float SpeedFac = FMath::Clamp(TargetPose.SpeedMs / 6.0f, 0.0f, 1.0f);
+            const float VibAmpCm = (TargetPose.Surface == TEXT("cobblestone")) ? 0.24f
+                                 : (TargetPose.Surface == TEXT("gravel")) ? 0.14f : 0.0f;
+            const float VibZ = VibAmpCm * SpeedFac * FMath::Sin(VibTimeSec * 62.0f);
+            const float VibY = VibAmpCm * 0.5f * SpeedFac * FMath::Cos(VibTimeSec * 47.0f);
+            const float EffortBreath = FMath::Clamp(TargetPose.PowerW / 320.0f, 0.15f, 1.0f) * 0.18f * FMath::Sin(VibTimeSec * 2.1f);
+            CockpitRoot->SetRelativeLocation(FVector(42.0f, VibY, -18.5f + VibZ + EffortBreath));
             CockpitRoot->SetRelativeRotation(FRotator(0.0f, 0.0f, LeanRoll));
-            if (GpsHudText)
+            if (GpsHudText && (LastHudRefreshSec < 0.0f || (VibTimeSec - LastHudRefreshSec) >= 0.10f))
             {
+                LastHudRefreshSec = VibTimeSec;
                 const float Kmh = TargetPose.SpeedMs * 3.6f;
                 const float GradePct = TargetPose.Grade * 100.0f;
+                const float Ratio = TargetPose.PowerW / FMath::Max(80.0f, RiderFtpW);
+                const TCHAR* ZoneLabel = TEXT("Z1");
+                FColor ZoneColor(168, 198, 214, 255);
+                if (Ratio >= 1.21f)      { ZoneLabel = TEXT("Z6+"); ZoneColor = FColor(255, 78, 72, 255); }
+                else if (Ratio >= 1.06f) { ZoneLabel = TEXT("Z5");  ZoneColor = FColor(255, 138, 62, 255); }
+                else if (Ratio >= 0.91f) { ZoneLabel = TEXT("Z4");  ZoneColor = FColor(255, 204, 72, 255); }
+                else if (Ratio >= 0.76f) { ZoneLabel = TEXT("Z3");  ZoneColor = FColor(94, 232, 138, 255); }
+                else if (Ratio >= 0.56f) { ZoneLabel = TEXT("Z2");  ZoneColor = FColor(92, 198, 255, 255); }
+
                 FString HudStr;
                 if (TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f)
                 {
                     const int32 RemSec = FMath::Max(0, TargetPose.WorkoutBlockRemainingSec);
                     const int32 Mins = RemSec / 60;
                     const int32 Secs = RemSec % 60;
-                    HudStr = FString::Printf(TEXT("%.0fW / TGT %.0fW\n%02d:%02d | %.1f km/h\n%+.1f%%"),
-                        TargetPose.PowerW, TargetPose.WorkoutTargetW, Mins, Secs, Kmh, GradePct);
+                    HudStr = FString::Printf(TEXT("%.0f / %.0fW  %s\n%02d:%02d | %.1f km/h\n%.0f rpm | %+.1f%%\n%.0f m"),
+                        TargetPose.PowerW, TargetPose.WorkoutTargetW, ZoneLabel,
+                        Mins, Secs, Kmh,
+                        TargetPose.CadenceRpm, GradePct, TargetPose.ElevationM);
                 }
                 else
                 {
-                    HudStr = FString::Printf(TEXT("%.0f W\n%.1f km/h\n%+.1f%%"),
-                        TargetPose.PowerW, Kmh, GradePct);
+                    HudStr = FString::Printf(TEXT("%.0f W  %s\n%.1f km/h | %.0f rpm\n%+.1f%% | %.0f m"),
+                        TargetPose.PowerW, ZoneLabel, Kmh, TargetPose.CadenceRpm, GradePct, TargetPose.ElevationM);
                 }
+                GpsHudText->SetTextRenderColor(ZoneColor);
                 GpsHudText->SetText(FText::FromString(HudStr));
             }
         }
@@ -439,7 +476,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
 
     if (bIsChase)
     {
-        // Framed cleanly for both 16:9 and 32:9 (5120x1440) so full bike (rear tire to helmet) + Swiss road ahead stay visible!
+        // Framed cleanly for both 4K 16:9 and 32:9 (5120x1440) so full bike + Swiss road ahead stay visible!
         DesiredPos = BikeWorld - Forward * 435.0f + FVector(0, 0, RiderEyeH + 54.0f);
         const FVector LookTarget = BikeWorld + Forward * 520.0f + FVector(0, 0, RiderEyeH * 0.42f);
         DesiredRot = (LookTarget - DesiredPos).Rotation();
@@ -456,6 +493,18 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         // Rock-steady 1st-person cyclist eye level scaled to rider HeightCm — level Alpine horizon framing!
         DesiredPos = BikeWorld + FVector(0, 0, RiderEyeH);
         DesiredRot = FRotator(RoadRot.Pitch - 0.5f, RoadRot.Yaw, FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.20f));
+    }
+
+    // Wall/tunnel camera collision avoidance for chase & drone cameras
+    if ((bIsChase || bIsDrone) && GetWorld())
+    {
+        FHitResult CamHit;
+        FCollisionQueryParams CamParams(SCENE_QUERY_STAT(AlpenRideCamCollide), false, this);
+        const FVector AnchorPt = BikeWorld + FVector(0.0, 0.0, RiderEyeH * 0.72f);
+        if (GetWorld()->LineTraceSingleByChannel(CamHit, AnchorPt, DesiredPos, ECC_Visibility, CamParams))
+        {
+            DesiredPos = CamHit.Location + CamHit.Normal * 38.0f;
+        }
     }
 
     if (!bInitialized || FVector::DistSquared(SmoothPos, DesiredPos) > 5000.0 * 5000.0)
@@ -498,6 +547,11 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         60.0f,
         128.0f);
     Camera->FieldOfView = FMath::FInterpTo(Camera->FieldOfView, TargetFov, DeltaTime, 4.0f);
+
+    // Mount bike headlight ahead of the front handlebar (not on Camera) so 3rd-person/drone views never cast rider silhouettes!
+    const FVector HeadlightPos = BikeWorld + Forward * 68.0f + FVector(0.0, 0.0, 86.0f);
+    const FRotator HeadlightRot(RoadRot.Pitch - 5.0f, RoadRot.Yaw, 0.0f);
+    BikeHeadlight->SetWorldLocationAndRotation(HeadlightPos, HeadlightRot);
 
     const bool bInTunnel = (TargetPose.Structure == TEXT("tunnel"));
     const bool bIsNight = (CurrentTimeOfDayHours < 6.4f || CurrentTimeOfDayHours > 19.75f);

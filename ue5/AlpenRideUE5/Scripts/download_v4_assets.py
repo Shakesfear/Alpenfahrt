@@ -67,22 +67,32 @@ def collect_gltf_jobs(asset_id, target_res="1k"):
     return jobs
 
 
-def collect_texture_jobs(asset_id, target_res="2k"):
+def collect_texture_jobs(asset_id, target_res="4k", prefer_lossless=True):
     info = fetch_json(f"https://api.polyhaven.com/files/{asset_id}")
     jobs = []
     out_dir = os.path.join(TEX4K_ROOT, asset_id)
-    for ch_key, out_name in [("Diffuse", "diff.jpg"), ("nor_gl", "nor.jpg"), ("Rough", "rough.jpg"), ("AO", "ao.jpg")]:
+    # Keep normal/roughness/AO linear maps lossless PNG (prevents JPEG DCT ringing)
+    for ch_key, out_stem, allow_jpg_first in [
+        ("Diffuse", "diff", not prefer_lossless),
+        ("nor_gl", "nor", False),
+        ("Rough", "rough", False),
+        ("AO", "ao", False),
+    ]:
         ch = info.get(ch_key)
         if not ch:
             continue
-        res_dict = ch.get(target_res) or ch.get("2k") or ch.get("4k") or ch.get("1k")
+        res_dict = ch.get(target_res) or ch.get("4k") or ch.get("2k") or ch.get("1k")
         if not res_dict:
             continue
-        fmt = res_dict.get("jpg") or res_dict.get("png")
+        if allow_jpg_first:
+            fmt = res_dict.get("jpg") or res_dict.get("png")
+        else:
+            fmt = res_dict.get("png") or res_dict.get("exr") or res_dict.get("jpg")
         if not fmt or "url" not in fmt:
             continue
-        ext = ".png" if "png" in fmt["url"].lower() else ".jpg"
-        jobs.append((fmt["url"], os.path.join(out_dir, os.path.splitext(out_name)[0] + ext)))
+        url_low = fmt["url"].lower()
+        ext = ".exr" if url_low.endswith(".exr") else (".png" if ".png" in url_low else ".jpg")
+        jobs.append((fmt["url"], os.path.join(out_dir, out_stem + ext)))
     return jobs
 
 

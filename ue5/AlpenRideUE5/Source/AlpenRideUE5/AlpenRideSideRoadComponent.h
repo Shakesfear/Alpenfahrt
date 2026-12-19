@@ -37,5 +37,6 @@ private:
     TArray<FPendingSideRoad> PendingSideRoads;
     FVector LastSideRoadBuildPos = FVector(1e9, 1e9, 0.0);
     int32 LastSideRoadVertCount = -1;
+    double LastSideRoadZChecksum = 0.0;
     int32 SideRoadSettlePasses = 0;
 };

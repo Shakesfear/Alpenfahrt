@@ -22,13 +22,32 @@ builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o =>
     o.MultipartBodyLengthLimit = 250 * 1024 * 1024;
 });
 
-var dbPath = Environment.GetEnvironmentVariable("CYCLING_DB_PATH")
-    ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "apps", "api", "data", "cycling-cache.sqlite"));
-if (Environment.GetEnvironmentVariable("CYCLING_DB_PATH") == null && !File.Exists(dbPath))
+static string? FindRepoRoot(string startDir)
 {
-    var cwdCandidate = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "apps", "api", "data", "cycling-cache.sqlite"));
-    if (File.Exists(cwdCandidate)) dbPath = cwdCandidate;
+    var dir = new DirectoryInfo(startDir);
+    while (dir != null)
+    {
+        if (File.Exists(Path.Combine(dir.FullName, "package.json"))
+            && Directory.Exists(Path.Combine(dir.FullName, "backend")))
+        {
+            return dir.FullName;
+        }
+        dir = dir.Parent;
+    }
+    return null;
 }
+
+var repoRoot = FindRepoRoot(Directory.GetCurrentDirectory())
+    ?? FindRepoRoot(AppContext.BaseDirectory)
+    ?? Directory.GetCurrentDirectory();
+
+var defaultDbCandidate = File.Exists(Path.Combine(repoRoot, "data", "cycling-cache.sqlite"))
+    ? Path.Combine(repoRoot, "data", "cycling-cache.sqlite")
+    : File.Exists(Path.Combine(repoRoot, "apps", "api", "data", "cycling-cache.sqlite"))
+        ? Path.Combine(repoRoot, "apps", "api", "data", "cycling-cache.sqlite")
+        : Path.Combine(repoRoot, "data", "cycling-cache.sqlite");
+
+var dbPath = Environment.GetEnvironmentVariable("CYCLING_DB_PATH") ?? defaultDbCandidate;
 
 var dataDir = Path.GetDirectoryName(dbPath) ?? Directory.GetCurrentDirectory();
 var lanMode = string.Equals(Environment.GetEnvironmentVariable("LAN_HOST"), "1", StringComparison.OrdinalIgnoreCase)
@@ -57,8 +76,8 @@ if (string.IsNullOrWhiteSpace(webDistDir) || !Directory.Exists(webDistDir))
 {
     var candidates = new[]
     {
+        Path.Combine(repoRoot, "apps", "web", "dist"),
         Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "apps", "web", "dist")),
-        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "apps", "web", "dist")),
     };
     webDistDir = candidates.FirstOrDefault(d => Directory.Exists(d) && File.Exists(Path.Combine(d, "index.html")));
 }
@@ -69,7 +88,56 @@ builder.Services.Configure<JsonOptions>(o =>
     o.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
 });
 
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
+var extraAllowedOrigins = (Environment.GetEnvironmentVariable("ALPENRIDE_ALLOWED_ORIGINS") ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+var requiredApiToken = Environment.GetEnvironmentVariable("ALPENRIDE_API_TOKEN");
+
+static bool IsPrivateOrLoopbackHost(string host)
+{
+    if (string.IsNullOrWhiteSpace(host)) return false;
+    if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+    if (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) return true;
+    if (string.Equals(host, Dns.GetHostName(), StringComparison.OrdinalIgnoreCase)) return true;
+    if (IPAddress.TryParse(host, out var ip))
+    {
+        if (IPAddress.IsLoopback(ip)) return true;
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] == 10
+                || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                || (b[0] == 192 && b[1] == 168);
+        }
+    }
+    return false;
+}
+
+bool IsAllowedOrigin(string? origin)
+{
+    if (string.IsNullOrWhiteSpace(origin)) return false;
+    if (extraAllowedOrigins.Contains(origin.TrimEnd('/'))) return true;
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+    if (uri.Scheme is not ("http" or "https")) return false;
+    return IsPrivateOrLoopbackHost(uri.Host);
+}
+
+static string SafeFileStem(string? primary, string? fallback)
+{
+    static string Clean(string? s) =>
+        string.IsNullOrWhiteSpace(s)
+            ? string.Empty
+            : string.Concat(s.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
+    var stem = Clean(primary);
+    if (stem.Length == 0) stem = Clean(fallback);
+    if (stem.Length == 0) stem = "export";
+    return stem.Length > 64 ? stem[..64] : stem;
+}
+
+builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
+    p.SetIsOriginAllowed(origin => IsAllowedOrigin(origin))
+     .AllowAnyMethod()
+     .AllowAnyHeader()));
 
 builder.Services.AddSingleton(_ => new AppDatabase(dbPath));
 builder.Services.AddSingleton(_ =>
@@ -101,6 +169,48 @@ builder.Services.AddSingleton<StravaService>();
 
 var app = builder.Build();
 app.UseCors();
+app.Use(async (ctx, next) =>
+{
+    // Guard mutating / sensitive API endpoints against cross-origin browser CSRF and optional token auth
+    var path = ctx.Request.Path.Value ?? string.Empty;
+    var isSensitive = path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
+        && (HttpMethods.IsDelete(ctx.Request.Method)
+            || HttpMethods.IsPut(ctx.Request.Method)
+            || (HttpMethods.IsPost(ctx.Request.Method) && (
+                path.StartsWith("/api/strava/", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith("/save-to-downloads", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("/api/ble/debug", StringComparison.OrdinalIgnoreCase))));
+
+    if (isSensitive)
+    {
+        var origin = ctx.Request.Headers.Origin.FirstOrDefault();
+        var secFetchSite = ctx.Request.Headers["Sec-Fetch-Site"].FirstOrDefault();
+        if (!string.IsNullOrEmpty(origin) && !IsAllowedOrigin(origin))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await ctx.Response.WriteAsJsonAsync(new { error = "Cross-origin request denied." });
+            return;
+        }
+        if (string.Equals(secFetchSite, "cross-site", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await ctx.Response.WriteAsJsonAsync(new { error = "Cross-site request denied." });
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(requiredApiToken))
+        {
+            var isLoopback = ctx.Connection.RemoteIpAddress == null || IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress);
+            var provided = ctx.Request.Headers["X-AlpenRide-Token"].FirstOrDefault();
+            if (!isLoopback && !string.Equals(provided, requiredApiToken, StringComparison.Ordinal))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                await ctx.Response.WriteAsJsonAsync(new { error = "Missing or invalid X-AlpenRide-Token." });
+                return;
+            }
+        }
+    }
+    await next();
+});
 app.UseWebSockets(new WebSocketOptions
 {
     KeepAliveInterval = TimeSpan.FromSeconds(20),
@@ -137,6 +247,7 @@ if (!string.IsNullOrWhiteSpace(webDistDir) && Directory.Exists(webDistDir))
 
 var db = app.Services.GetRequiredService<AppDatabase>();
 BundledRoutesSeeder.SeedIfMissing(db);
+db.PruneExpiredCache();
 
 // Repair any stored routes that contain bare-earth DTM bridge dropouts or cliff-edge elevation spikes,
 // and clear false-positive short (<95m) village bridge tags on imported GPX routes.
@@ -199,6 +310,7 @@ app.MapGet("/api/host-info", () =>
         lanIps = ips,
         httpsUrls,
         certDownloadPath = "/api/cert",
+        certSha256Fingerprint = lanCert?.Sha256Fingerprint,
         servingFrontend = !string.IsNullOrWhiteSpace(webDistDir),
     }, AlpenJson.Options);
 });
@@ -207,10 +319,18 @@ app.MapGet("/api/ue5/status", (Ue5BridgeHub hub) => Results.Json(hub.GetStatus()
 
 app.MapPost("/api/ble/debug", async (HttpRequest req, Ue5BridgeHub hub, CancellationToken ct) =>
 {
-    if (req.ContentLength is > 16 * 1024) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-    using var reader = new StreamReader(req.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-    var body = await reader.ReadToEndAsync(ct);
-    if (body.Length > 16 * 1024) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    const int MaxBleLogBytes = 16 * 1024;
+    if (req.ContentLength is > MaxBleLogBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    using var ms = new MemoryStream();
+    var buf = new byte[4096];
+    while (true)
+    {
+        var read = await req.Body.ReadAsync(buf, ct);
+        if (read == 0) break;
+        if (ms.Length + read > MaxBleLogBytes) return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        ms.Write(buf, 0, read);
+    }
+    var body = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     hub.RecordBleDebugJson(body);
     return Results.NoContent();
 });
@@ -621,6 +741,10 @@ app.MapGet("/api/landcover/{z:int}/{x:int}/{y:int}.png", async (
     SwissVectorService vectorSvc,
     CancellationToken ct) =>
 {
+    if (z < 0 || z > 18) return Results.BadRequest(new { error = "Zoom out of range [0..18]." });
+    int maxTile = 1 << z;
+    if (x < 0 || y < 0 || x >= maxTile || y >= maxTile)
+        return Results.BadRequest(new { error = "Tile coordinates out of range for zoom." });
     var png = await vectorSvc.GetLandcoverMaskPngAsync(z, x, y, ct);
     ctx.Response.Headers.CacheControl = "public, max-age=86400";
     return Results.File(png, "image/png");
@@ -775,36 +899,32 @@ if (string.IsNullOrWhiteSpace(serverDownloadsDir))
         "Downloads");
 }
 
-app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database, HttpContext httpContext) =>
+app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database) =>
 {
     var ride = database.GetRide(id);
     if (ride == null) return Results.NotFound(new { error = "Ride not found" });
     var fitBytes = ActivityExporter.ExportFit(ride);
-    var safeName = string.Concat(ride.RouteName.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
-    if (string.IsNullOrEmpty(safeName))
-        safeName = string.Concat(ride.Id.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
-    if (string.IsNullOrEmpty(safeName)) safeName = "ride";
+    var safeName = SafeFileStem(ride.RouteName, ride.Id);
+    return Results.File(fitBytes, "application/octet-stream", $"AlpenRide_{safeName}.fit");
+});
 
+app.MapPost("/api/rides/{id}/save-to-downloads", (string id, AppDatabase database) =>
+{
+    var ride = database.GetRide(id);
+    if (ride == null) return Results.NotFound(new { error = "Ride not found" });
+    var fitBytes = ActivityExporter.ExportFit(ride);
+    var safeName = SafeFileStem(ride.RouteName, ride.Id);
     var startedLocal = ride.StartedAtUnixMs > 0
         ? DateTimeOffset.FromUnixTimeMilliseconds(ride.StartedAtUnixMs).ToLocalTime()
         : DateTimeOffset.Now;
     var serverFileName = $"AlpenRide_{safeName}_{startedLocal:yyyyMMdd_HHmmss}.fit";
-    try
-    {
-        var targetDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
-        if (string.IsNullOrWhiteSpace(targetDir)) targetDir = serverDownloadsDir;
-        Directory.CreateDirectory(targetDir);
-        var serverPath = Path.Combine(targetDir, serverFileName);
-        File.WriteAllBytes(serverPath, fitBytes);
-        httpContext.Response.Headers["X-Server-Fit-Path"] = serverPath;
-        app.Logger.LogInformation("[FIT Export] Saved copy to server Downloads: {Path} ({Bytes} bytes)", serverPath, fitBytes.Length);
-    }
-    catch (Exception ex)
-    {
-        app.Logger.LogWarning(ex, "[FIT Export] Failed to save server copy for ride {RideId}", ride.Id);
-    }
-
-    return Results.File(fitBytes, "application/octet-stream", $"AlpenRide_{safeName}.fit");
+    var targetDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
+    if (string.IsNullOrWhiteSpace(targetDir)) targetDir = serverDownloadsDir;
+    Directory.CreateDirectory(targetDir);
+    var serverPath = Path.Combine(targetDir, serverFileName);
+    File.WriteAllBytes(serverPath, fitBytes);
+    app.Logger.LogInformation("[FIT Export] Saved copy to server Downloads: {FileName} ({Bytes} bytes)", serverFileName, fitBytes.Length);
+    return Results.Json(new { saved = true, fileName = serverFileName, bytes = fitBytes.Length }, AlpenJson.Options);
 });
 
 app.MapGet("/api/rides/{id}/export.gpx", (string id, AppDatabase database) =>
@@ -812,8 +932,7 @@ app.MapGet("/api/rides/{id}/export.gpx", (string id, AppDatabase database) =>
     var ride = database.GetRide(id);
     if (ride == null) return Results.NotFound(new { error = "Ride not found" });
     var gpxXml = ActivityExporter.ExportGpx(ride);
-    var safeName = string.Concat(ride.RouteName.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
-    if (string.IsNullOrEmpty(safeName)) safeName = ride.Id;
+    var safeName = SafeFileStem(ride.RouteName, ride.Id);
     return Results.File(Encoding.UTF8.GetBytes(gpxXml), "application/gpx+xml", $"AlpenRide_{safeName}.gpx");
 });
 
@@ -865,8 +984,7 @@ app.MapGet("/api/workouts/{id}/export.zwo", (string id, AppDatabase database) =>
 {
     var w = database.GetWorkout(id);
     if (w == null) return Results.NotFound(new { error = "Workout not found" });
-    var safe = string.Concat(w.Name.Where(c => char.IsLetterOrDigit(c) || c is '-' or '_'));
-    if (string.IsNullOrEmpty(safe)) safe = w.Id;
+    var safe = SafeFileStem(w.Name, w.Id);
     return Results.File(Encoding.UTF8.GetBytes(w.ZwoXml), "application/xml", $"{safe}.zwo");
 });
 
@@ -1012,9 +1130,18 @@ app.MapGet("/api/strava/auth-url", (HttpRequest req, StravaService strava) =>
     try
     {
         var originOverride = req.Query["origin"].FirstOrDefault();
-        var baseUrl = !string.IsNullOrWhiteSpace(originOverride)
-            ? originOverride.TrimEnd('/')
-            : $"{req.Scheme}://{req.Host}";
+        string baseUrl;
+        if (!string.IsNullOrWhiteSpace(originOverride))
+        {
+            var trimmed = originOverride.TrimEnd('/');
+            if (!IsAllowedOrigin(trimmed))
+                return Results.BadRequest(new { error = "Invalid OAuth origin override." });
+            baseUrl = trimmed;
+        }
+        else
+        {
+            baseUrl = $"{req.Scheme}://{req.Host}";
+        }
         var callbackUrl = $"{baseUrl}/api/strava/callback";
         var url = strava.BuildAuthorizationUrl(callbackUrl);
         return Results.Json(new { url, callbackUrl }, AlpenJson.Options);
@@ -1027,10 +1154,11 @@ app.MapGet("/api/strava/auth-url", (HttpRequest req, StravaService strava) =>
 
 app.MapGet("/api/strava/callback", async (HttpRequest req, StravaService strava, CancellationToken ct) =>
 {
+    var targetOrigin = $"{req.Scheme}://{req.Host}";
     var err = req.Query["error"].FirstOrDefault();
     if (!string.IsNullOrWhiteSpace(err))
     {
-        var deniedHtml = BuildStravaPopupHtml(false, $"Strava authorization was denied: {WebUtility.HtmlEncode(err)}", null);
+        var deniedHtml = BuildStravaPopupHtml(false, $"Strava authorization was denied: {err}", null, targetOrigin);
         return Results.Content(deniedHtml, "text/html; charset=utf-8");
     }
 
@@ -1038,7 +1166,7 @@ app.MapGet("/api/strava/callback", async (HttpRequest req, StravaService strava,
     var state = req.Query["state"].FirstOrDefault();
     if (string.IsNullOrWhiteSpace(code))
     {
-        return Results.Content(BuildStravaPopupHtml(false, "Missing Strava authorization code.", null), "text/html; charset=utf-8");
+        return Results.Content(BuildStravaPopupHtml(false, "Missing Strava authorization code.", null, targetOrigin), "text/html; charset=utf-8");
     }
 
     try
@@ -1046,12 +1174,12 @@ app.MapGet("/api/strava/callback", async (HttpRequest req, StravaService strava,
         var status = await strava.ExchangeAuthorizationCodeAsync(code, state, ct);
         var json = JsonSerializer.Serialize(status, AlpenJson.Options);
         return Results.Content(
-            BuildStravaPopupHtml(true, $"Connected as {WebUtility.HtmlEncode(status.AthleteName ?? "Strava Athlete")}!", json),
+            BuildStravaPopupHtml(true, $"Connected as {status.AthleteName ?? "Strava Athlete"}!", json, targetOrigin),
             "text/html; charset=utf-8");
     }
     catch (Exception ex)
     {
-        return Results.Content(BuildStravaPopupHtml(false, WebUtility.HtmlEncode(ex.Message), null), "text/html; charset=utf-8");
+        return Results.Content(BuildStravaPopupHtml(false, ex.Message, null, targetOrigin), "text/html; charset=utf-8");
     }
 });
 
@@ -1114,8 +1242,20 @@ app.MapPost("/api/routes/import", async (
     if (body == null || string.IsNullOrWhiteSpace(body.GpxXml) || body.GpxXml.Length < 20)
         return Results.BadRequest(new { error = "Invalid GPX import payload" });
 
+    double spacingM = body.StationSpacingM ?? 10.0;
+    if (!double.IsFinite(spacingM) || spacingM < 2.0 || spacingM > 50.0)
+        return Results.BadRequest(new { error = "stationSpacingM must be a finite number in [2, 50]." });
+
     var sw = System.Diagnostics.Stopwatch.StartNew();
-    var parsed = GpxAndRouteBuilder.ParseGpxXml(body.GpxXml);
+    ParsedGpx parsed;
+    try
+    {
+        parsed = GpxAndRouteBuilder.ParseGpxXml(body.GpxXml);
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
     var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body.GpxXml)))[..12].ToLowerInvariant();
     var id = $"route-{hash}";
 
@@ -1133,7 +1273,7 @@ app.MapPost("/api/routes/import", async (
         id: id,
         nameOverride: body.Name,
         region: body.Region,
-        stationSpacingM: body.StationSpacingM ?? 10.0);
+        stationSpacingM: spacingM);
     // Mark RoadSnapped=true once snapping was attempted so GET /api/routes/{id} returns immediately from SQLite
     if (body.SkipOsmEnrichment != true) route.RoadSnapped = true;
 
@@ -1243,7 +1383,11 @@ app.MapGet("/api/weather", async (
     WeatherService weatherSvc,
     CancellationToken ct) =>
 {
-    var (weather, cacheHit, source) = await weatherSvc.GetLiveWeatherAsync(lat, lon, elevation ?? 1000.0, ct);
+    if (!double.IsFinite(lat) || lat < -90 || lat > 90 || !double.IsFinite(lon) || lon < -180 || lon > 180)
+        return Results.BadRequest(new { error = "lat must be in [-90, 90] and lon in [-180, 180]." });
+    double ele = elevation ?? 1000.0;
+    if (!double.IsFinite(ele) || ele < -500 || ele > 9000) ele = 1000.0;
+    var (weather, cacheHit, source) = await weatherSvc.GetLiveWeatherAsync(lat, lon, ele, ct);
     return Results.Json(new { weather, cacheHit, source }, AlpenJson.Options);
 });
 
@@ -1298,17 +1442,20 @@ else if (lanCert != null)
     {
         Console.WriteLine($"  Cert Download:      http://{lanCert.LanIpv4Addresses[0]}:{httpPort}/api/cert");
     }
+    Console.WriteLine($"  Cert SHA-256:       {lanCert.Sha256Fingerprint}");
     Console.WriteLine($"  Frontend Static:    {webDistDir ?? "(not built — run npm run build --workspace=@swiss-cycling/web)"}");
     Console.WriteLine("======================================================================");
 }
 
 app.Run();
 
-static string BuildStravaPopupHtml(bool ok, string message, string? statusJson)
+static string BuildStravaPopupHtml(bool ok, string rawMessage, string? statusJson, string targetOrigin)
 {
     var safePayload = statusJson ?? "null";
     var okLit = ok ? "true" : "false";
-    var msgJs = JsonSerializer.Serialize(message);
+    var htmlMsg = WebUtility.HtmlEncode(rawMessage);
+    var msgJs = JsonSerializer.Serialize(rawMessage);
+    var originJs = JsonSerializer.Serialize(targetOrigin);
     return $$"""
         <!doctype html>
         <html lang="en">
@@ -1328,13 +1475,13 @@ static string BuildStravaPopupHtml(bool ok, string message, string? statusJson)
           <div class="card">
             <div class="badge">{{(ok ? "STRAVA CONNECTED" : "CONNECTION FAILED")}}</div>
             <h2>AlpenRide &amp; Strava</h2>
-            <p>{{message}}</p>
+            <p>{{htmlMsg}}</p>
             <button onclick="window.close()">Close Window</button>
           </div>
           <script>
             try {
               if (window.opener) {
-                window.opener.postMessage({ type: 'alpenride_strava_connected', ok: {{okLit}}, message: {{msgJs}}, status: {{safePayload}} }, '*');
+                window.opener.postMessage({ type: 'alpenride_strava_connected', ok: {{okLit}}, message: {{msgJs}}, status: {{safePayload}} }, {{originJs}});
               }
             } catch (e) {}
             if ({{okLit}}) { setTimeout(() => { try { window.close(); } catch (e) {} }, 1200); }

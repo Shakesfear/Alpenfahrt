@@ -1,12 +1,54 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/PlatformMisc.h"
 #include "Components/InstancedStaticMeshComponent.h"
 
 namespace AlpenRideMath
 {
     // Official swisstopo ch.swisstopo.terrain.3d & swissbuildings3d.3d store LN02 orthometric heights directly (+0.0m!)
     inline constexpr double SwissGeoidUndulationM = 0.0;
+
+    inline FString GetApiBaseUrl()
+    {
+        FString ApiBase = FPlatformMisc::GetEnvironmentVariable(TEXT("ALPENRIDE_API_URL"));
+        if (ApiBase.IsEmpty())
+        {
+            ApiBase = TEXT("http://127.0.0.1:3001");
+        }
+        while (ApiBase.EndsWith(TEXT("/")))
+        {
+            ApiBase.LeftChopInline(1);
+        }
+        return ApiBase;
+    }
+
+    inline FString UrlEncodePathSegment(const FString& Raw)
+    {
+        FTCHARToUTF8 Utf8(*Raw);
+        const uint8* Bytes = reinterpret_cast<const uint8*>(Utf8.Get());
+        const int32 Len = Utf8.Length();
+        FString Out;
+        Out.Reserve(Len * 3);
+        for (int32 i = 0; i < Len; ++i)
+        {
+            const uint8 C = Bytes[i];
+            const bool bUnreserved =
+                (C >= 'A' && C <= 'Z') ||
+                (C >= 'a' && C <= 'z') ||
+                (C >= '0' && C <= '9') ||
+                C == '-' || C == '_' || C == '.' || C == '~';
+            if (bUnreserved)
+            {
+                Out.AppendChar(static_cast<TCHAR>(C));
+            }
+            else
+            {
+                Out += FString::Printf(TEXT("%%%02X"), C);
+            }
+        }
+        return Out;
+    }
 
     inline FVector Wgs84ToUnrealCm(
         double Lat, double Lon, double EleM,
@@ -214,7 +256,10 @@ struct FPendingWaterPoly
 {
     FString Kind;
     TArray<FVector> Wgs84LonLatEle;
+    TArray<TArray<FVector>> HolesWgs84;
     TArray<FVector> CachedUnrealRing;
+    TArray<TArray<FVector>> CachedUnrealHoles;
+    FVector2D FlowDir = FVector2D::ZeroVector; // Normalized (East, North) downstream tangent for rivers/streams
     FVector CachedCenter = FVector::ZeroVector;
 };
 

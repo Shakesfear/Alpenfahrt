@@ -179,12 +179,17 @@ export class BleDeviceManager {
 
   // Trainer state
   private trainerDevice: WebBleDevice | null = null;
+  private trainerSessionGen = 0;
   private ftmsControlChar: WebBleCharacteristic | null = null;
   private tacxFecWriteChar: WebBleCharacteristic | null = null;
   private trainerManualDisconnect = false;
   private trainerResettingGatt = false;
   private trainerWasConnectedBeforeSetup = false;
   private trainerWriteInFlight = false;
+  private lastPowerPacketMs = 0;
+  private lastCadencePacketMs = 0;
+  private trainerHrBpm: number | null = null;
+  private trainerHrLastPacketMs = 0;
   private pendingSimCommand: BleSimulationCommand | null = null;
   private pendingErgTargetW: number | null = null;
   private lastSimSentMs = 0;
@@ -254,7 +259,9 @@ export class BleDeviceManager {
 
   // Heart rate monitor state
   private hrmDevice: WebBleDevice | null = null;
+  private hrmSessionGen = 0;
   private hrmManualDisconnect = false;
+  private hrmBatteryTimer: ReturnType<typeof setTimeout> | null = null;
   private hrmSubscribedChar: { char: WebBleCharacteristic; handler: (ev: Event) => void } | null = null;
   private hrmStatus: HrmStatusSnapshot = {
     state: 'idle',
@@ -350,19 +357,23 @@ export class BleDeviceManager {
   }
 
   public getLivePowerW(): number {
-    // Zero out stale power if no packet arrived for >3.5s
-    if (Date.now() - this.trainerStatus.lastPacketMs > 3500) return 0;
+    // Check power-channel freshness independently so a speed-only channel cannot mask frozen watts
+    if (Date.now() - this.lastPowerPacketMs > 3500) return 0;
     return this.trainerStatus.powerW;
   }
 
   public getLiveCadenceRpm(): number {
-    if (Date.now() - this.trainerStatus.lastPacketMs > 3500) return 0;
+    if (Date.now() - this.lastCadencePacketMs > 3500) return 0;
     return this.trainerStatus.cadenceRpm;
   }
 
   public getLiveHeartRateBpm(): number | null {
-    if (this.hrmStatus.state === 'connected' && Date.now() - this.hrmStatus.lastPacketMs < 6000) {
+    const now = Date.now();
+    if (this.hrmStatus.state === 'connected' && now - this.hrmStatus.lastPacketMs < 6000) {
       return this.hrmStatus.bpm;
+    }
+    if (this.trainerHrBpm !== null && now - this.trainerHrLastPacketMs < 6000) {
+      return this.trainerHrBpm;
     }
     return null;
   }
@@ -414,8 +425,9 @@ export class BleDeviceManager {
       this.lowCadenceSinceMs = null;
       this.trainerStatus.ergPausedForLowCadence = false;
       this.trainerStatus.ergEffectiveTargetW = clampedW;
-      // Force next simulation tick to re-apply current road slope
+      // Force next simulation tick to re-apply current road slope & Road Feel surface
       this.lastSentGradePct = Number.NaN;
+      this.lastSentSurface = 'asphalt';
     }
     this.emit();
   }
@@ -424,6 +436,7 @@ export class BleDeviceManager {
    * Prompt the browser Bluetooth picker to pair a Tacx NEO Bike or FTMS smart trainer.
    */
   public async connectTrainer(): Promise<void> {
+    const gen = ++this.trainerSessionGen;
     this.trainerManualDisconnect = false;
     this.trainerStatus.error = null;
     this.trainerStatus.state = 'scanning';
@@ -433,6 +446,10 @@ export class BleDeviceManager {
     this.trainerStatus.cadenceRpm = 0;
     this.trainerStatus.trainerSpeedKmh = 0;
     this.trainerStatus.lastPacketMs = 0;
+    this.lastPowerPacketMs = 0;
+    this.lastCadencePacketMs = 0;
+    this.trainerHrBpm = null;
+    this.trainerHrLastPacketMs = 0;
     this.emit();
 
     try {
@@ -469,13 +486,14 @@ export class BleDeviceManager {
           }
         }
       }
+      if (this.trainerSessionGen !== gen || this.trainerManualDisconnect) return;
       this.trainerDevice = device;
       this.trainerStatus.deviceName = device.name ?? 'Tacx Smart Bike';
       device.removeEventListener('gattserverdisconnected', this.onTrainerDisconnected);
       device.addEventListener('gattserverdisconnected', this.onTrainerDisconnected);
-      await this.establishTrainerGatt(device);
+      await this.establishTrainerGatt(device, gen);
     } catch (err) {
-      if (this.trainerManualDisconnect) return;
+      if (this.trainerSessionGen !== gen || this.trainerManualDisconnect) return;
       const msg = err instanceof Error ? err.message : String(err);
       // User cancelling picker is normal -> return to idle cleanly
       if (msg.toLowerCase().includes('cancel')) {
@@ -495,26 +513,31 @@ export class BleDeviceManager {
     if (!device) {
       return this.connectTrainer();
     }
+    const gen = ++this.trainerSessionGen;
     this.trainerManualDisconnect = false;
     this.trainerStatus.error = null;
     this.trainerStatus.powerW = 0;
     this.trainerStatus.cadenceRpm = 0;
     this.trainerStatus.trainerSpeedKmh = 0;
     this.trainerStatus.lastPacketMs = 0;
+    this.lastPowerPacketMs = 0;
+    this.lastCadencePacketMs = 0;
     try {
-      await this.establishTrainerGatt(device);
+      await this.establishTrainerGatt(device, gen);
     } catch (err) {
-      if (this.trainerManualDisconnect) return;
+      if (this.trainerSessionGen !== gen || this.trainerManualDisconnect) return;
       this.trainerStatus.state = 'error';
       this.trainerStatus.error = err instanceof Error ? err.message : String(err);
       this.emit();
     }
   }
 
-  private async establishTrainerGatt(device: WebBleDevice): Promise<void> {
+  private async establishTrainerGatt(device: WebBleDevice, gen = this.trainerSessionGen): Promise<void> {
     if (!device.gatt) {
       throw new Error('Selected BLE device does not expose a GATT server.');
     }
+    const isStale = () =>
+      this.trainerSessionGen !== gen || this.trainerManualDisconnect || this.trainerDevice !== device;
 
     this.trainerStatus.state = 'connecting';
     this.clearSubscribedTrainerChars();
@@ -535,11 +558,11 @@ export class BleDeviceManager {
       }
       await new Promise((r) => setTimeout(r, 250));
       this.trainerResettingGatt = false;
-      if (this.trainerManualDisconnect || this.trainerDevice !== device) return;
+      if (isStale()) return;
     }
 
     const server = await withTimeout(device.gatt.connect(), 8000, 'Tacx GATT connect');
-    if (this.trainerManualDisconnect || this.trainerDevice !== device) return;
+    if (isStale()) return;
     this.trainerStatus.state = 'negotiating';
     this.emit();
 
@@ -700,12 +723,14 @@ export class BleDeviceManager {
           3000,
           'FTMS 0x2AD9 char',
         );
+        let ctrlIndicateOk = false;
         try {
           await subscribeChar(ctrlChar, this.onFtmsControlResponse, 'FTMS 0x2AD9 indicate', 3000);
+          ctrlIndicateOk = true;
         } catch {
           // Some trainers allow writes without subscribing to indications
         }
-        const reqRespPromise = waitCtrlResp(0x00, 1000);
+        const reqRespPromise = ctrlIndicateOk ? waitCtrlResp(0x00, 1000) : Promise.resolve(null);
         await withTimeout(this.writeCharSafe(ctrlChar, encodeFtmsRequestControl()), 2500, 'FTMS RequestControl');
         const reqResp = await reqRespPromise;
         if (reqResp && !reqResp.ok) {
@@ -713,7 +738,7 @@ export class BleDeviceManager {
           this.ftmsControlChar = null;
         } else {
           try {
-            const startRespPromise = waitCtrlResp(0x07, 600);
+            const startRespPromise = ctrlIndicateOk ? waitCtrlResp(0x07, 600) : Promise.resolve(null);
             await withTimeout(this.writeCharSafe(ctrlChar, encodeFtmsStartOrResume()), 2500, 'FTMS StartOrResume');
             await startRespPromise;
           } catch (err) {
@@ -730,7 +755,7 @@ export class BleDeviceManager {
       }
     }
 
-    if (this.trainerManualDisconnect || this.trainerDevice !== device) {
+    if (isStale()) {
       return;
     }
 
@@ -765,6 +790,7 @@ export class BleDeviceManager {
   }
 
   public disconnectTrainer(): void {
+    this.trainerSessionGen++;
     this.trainerManualDisconnect = true;
     this.clearSubscribedTrainerChars();
     if (this.trainerDevice) {
@@ -778,6 +804,15 @@ export class BleDeviceManager {
     this.tacxFecWriteChar = null;
     this.activePowerSource = null;
     this.activeCadenceSource = null;
+    this.pendingSimCommand = null;
+    this.pendingErgTargetW = null;
+    this.ergPausedForLowCadence = false;
+    this.lowCadenceSinceMs = null;
+    this.ergRecoveryRampUntilMs = 0;
+    this.lastPowerPacketMs = 0;
+    this.lastCadencePacketMs = 0;
+    this.trainerHrBpm = null;
+    this.trainerHrLastPacketMs = 0;
     this.channelErrors = {};
     this.pendingCtrlWaiters.clear();
     this.lastCtrlRespHex = null;
@@ -821,7 +856,11 @@ export class BleDeviceManager {
 
     const now = performance.now();
     const gradePct = cmd.effectiveGrade * 100;
-    const surfaceChanged = this.roadFeelEnabled && cmd.surface !== this.lastSentSurface;
+    // Compare against the effective surface sent when stopped (asphalt) so cobblestone/gravel
+    // does not bypass rate limiting and flood GATT writes while stationary.
+    const effectiveSurface: SurfaceType =
+      cmd.speedMs !== undefined && cmd.speedMs < 0.5 ? 'asphalt' : cmd.surface;
+    const surfaceChanged = this.roadFeelEnabled && effectiveSurface !== this.lastSentSurface;
     const gradeDelta = Math.abs(gradePct - this.lastSentGradePct);
     const windDelta = Math.abs(cmd.headwindMs - this.lastSentHeadwindMs);
     const elapsed = now - this.lastSimSentMs;
@@ -1009,6 +1048,7 @@ export class BleDeviceManager {
    * Prompt the browser Bluetooth picker to pair any standard BLE Heart Rate Monitor (0x180D).
    */
   public async connectHrm(): Promise<void> {
+    const gen = ++this.hrmSessionGen;
     this.hrmManualDisconnect = false;
     this.hrmStatus.error = null;
     this.hrmStatus.state = 'scanning';
@@ -1038,16 +1078,17 @@ export class BleDeviceManager {
           this.hrmDevice.gatt.disconnect();
         }
       }
+      if (this.hrmSessionGen !== gen || this.hrmManualDisconnect) return;
       this.clearSubscribedHrmChar();
       this.hrmDevice = device;
       this.hrmStatus.deviceName = device.name ?? 'Garmin HRM-Pro Plus';
       device.removeEventListener('gattserverdisconnected', this.onHrmDisconnected);
       device.addEventListener('gattserverdisconnected', this.onHrmDisconnected);
       await this.waitForTrainerWriteIdle(600);
-      if (this.hrmManualDisconnect || this.hrmDevice !== device) return;
-      await this.establishHrmGatt(device);
+      if (this.hrmSessionGen !== gen || this.hrmManualDisconnect || this.hrmDevice !== device) return;
+      await this.establishHrmGatt(device, gen);
     } catch (err) {
-      if (this.hrmManualDisconnect) return;
+      if (this.hrmSessionGen !== gen || this.hrmManualDisconnect) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes('cancel')) {
         this.hrmStatus.state = 'idle';
@@ -1082,6 +1123,10 @@ export class BleDeviceManager {
   }
 
   private clearSubscribedHrmChar(): void {
+    if (this.hrmBatteryTimer !== null) {
+      clearTimeout(this.hrmBatteryTimer);
+      this.hrmBatteryTimer = null;
+    }
     if (!this.hrmSubscribedChar) return;
     try {
       this.hrmSubscribedChar.char.removeEventListener(
@@ -1094,17 +1139,19 @@ export class BleDeviceManager {
     this.hrmSubscribedChar = null;
   }
 
-  private async establishHrmGatt(device: WebBleDevice): Promise<void> {
+  private async establishHrmGatt(device: WebBleDevice, gen = this.hrmSessionGen): Promise<void> {
     if (!device.gatt) {
       throw new Error('Selected Heart Rate Monitor does not expose a GATT server.');
     }
+    const isStale = () =>
+      this.hrmSessionGen !== gen || this.hrmManualDisconnect || this.hrmDevice !== device;
 
     this.clearSubscribedHrmChar();
     this.hrmStatus.state = 'connecting';
     this.emit();
 
     const server = await withTimeout(device.gatt.connect(), 8000, 'HRM GATT connect');
-    if (this.hrmManualDisconnect || this.hrmDevice !== device) return;
+    if (isStale()) return;
     this.hrmStatus.state = 'negotiating';
     this.emit();
 
@@ -1127,7 +1174,7 @@ export class BleDeviceManager {
       throw err;
     }
 
-    if (this.hrmManualDisconnect || this.hrmDevice !== device) {
+    if (isStale()) {
       this.clearSubscribedHrmChar();
       return;
     }
@@ -1137,9 +1184,10 @@ export class BleDeviceManager {
     this.emit();
 
     // Read optional battery level asynchronously afterwards so a slow 0x180F characteristic never stalls HR
-    setTimeout(() => {
+    this.hrmBatteryTimer = setTimeout(() => {
+      this.hrmBatteryTimer = null;
       void (async () => {
-        if (this.hrmManualDisconnect || this.hrmDevice !== device || this.hrmStatus.state !== 'connected') {
+        if (isStale() || this.hrmStatus.state !== 'connected') {
           return;
         }
         try {
@@ -1156,7 +1204,7 @@ export class BleDeviceManager {
           const val = await withTimeout(batChar.readValue(), 2000, 'HRM battery read');
           if (
             val.byteLength >= 1 &&
-            this.hrmDevice === device &&
+            !isStale() &&
             this.hrmStatus.state === 'connected'
           ) {
             this.hrmStatus.batteryPct = val.getUint8(0);
@@ -1170,6 +1218,7 @@ export class BleDeviceManager {
   }
 
   public disconnectHrm(): void {
+    this.hrmSessionGen++;
     this.hrmManualDisconnect = true;
     this.clearSubscribedHrmChar();
     if (this.hrmDevice) {
@@ -1232,10 +1281,13 @@ export class BleDeviceManager {
     if (!target?.value) return;
     this.recordRawHex('ftms', target.value);
     const parsed = parseIndoorBikeData(target.value);
-    // If trainer rebroadcasts HR and no dedicated HRM strap is paired, use it!
+    // If trainer rebroadcasts HR and no dedicated HRM strap is paired, record it as fallback HR
     if (parsed.heartRateBpm !== null && this.hrmStatus.state !== 'connected') {
+      const now = Date.now();
+      this.trainerHrBpm = parsed.heartRateBpm;
+      this.trainerHrLastPacketMs = now;
       this.hrmStatus.bpm = parsed.heartRateBpm;
-      this.hrmStatus.lastPacketMs = Date.now();
+      this.hrmStatus.lastPacketMs = now;
     }
     this.ingestTrainerTelemetry('ftms', parsed.powerW, parsed.cadenceRpm, parsed.speedKmh, target.value);
   };
@@ -1326,6 +1378,7 @@ export class BleDeviceManager {
     );
 
     if (powerW !== null && Number.isFinite(powerW)) {
+      this.lastPowerPacketMs = nowMs;
       const cleanW = Math.max(0, Math.min(3000, Math.round(powerW)));
       if (cleanW > 0) {
         stat.lastNonZeroPowerMs = nowMs;
@@ -1351,6 +1404,7 @@ export class BleDeviceManager {
     }
 
     if (cadenceRpm !== null && Number.isFinite(cadenceRpm)) {
+      this.lastCadencePacketMs = nowMs;
       const cleanCad = Math.max(0, Math.min(240, Math.round(cadenceRpm * 10) / 10));
       if (cleanCad > 0) {
         stat.lastNonZeroCadenceMs = nowMs;
@@ -1392,17 +1446,30 @@ export class BleDeviceManager {
 
   private readonly onTrainerDisconnected = (): void => {
     if (this.trainerManualDisconnect || this.trainerResettingGatt || !this.trainerDevice) return;
+    const device = this.trainerDevice;
+    const gen = ++this.trainerSessionGen;
+    this.clearSubscribedTrainerChars();
+    this.ftmsControlChar = null;
+    this.tacxFecWriteChar = null;
+    this.pendingCtrlWaiters.clear();
+    this.activePowerSource = null;
+    this.activeCadenceSource = null;
+    this.lastPowerPacketMs = 0;
+    this.lastCadencePacketMs = 0;
     this.trainerStatus.state = 'reconnecting';
     this.trainerStatus.powerW = 0;
     this.trainerStatus.cadenceRpm = 0;
     this.trainerStatus.trainerSpeedKmh = 0;
     this.trainerStatus.lastPacketMs = 0;
     this.emit();
+    const isCancelled = () =>
+      this.trainerManualDisconnect || this.trainerSessionGen !== gen || this.trainerDevice !== device;
     void this.attemptReconnect(
-      this.trainerDevice,
-      () => this.trainerManualDisconnect,
-      (dev) => this.establishTrainerGatt(dev),
+      device,
+      isCancelled,
+      (dev) => this.establishTrainerGatt(dev, gen),
       (err) => {
+        if (isCancelled()) return;
         this.trainerStatus.state = 'error';
         this.trainerStatus.error = `Tacx connection lost (${err}). Click Connect to re-pair.`;
         this.emit();
@@ -1412,29 +1479,40 @@ export class BleDeviceManager {
 
   private readonly onHrmDisconnected = (): void => {
     if (this.hrmManualDisconnect || !this.hrmDevice) return;
+    const device = this.hrmDevice;
+    const gen = ++this.hrmSessionGen;
     this.clearSubscribedHrmChar();
     this.hrmStatus.state = 'reconnecting';
     this.hrmStatus.bpm = null;
     this.hrmStatus.sensorContactDetected = false;
     this.emit();
+    const isCancelled = () =>
+      this.hrmManualDisconnect || this.hrmSessionGen !== gen || this.hrmDevice !== device;
     void this.attemptReconnect(
-      this.hrmDevice,
-      () => this.hrmManualDisconnect,
+      device,
+      isCancelled,
       (dev) =>
-        this.establishHrmGatt(dev).catch((err) => {
-          if (!this.hrmManualDisconnect) {
+        this.establishHrmGatt(dev, gen).catch((err) => {
+          if (!isCancelled()) {
             this.hrmStatus.state = 'reconnecting';
             this.resumePendingTrainerWrites();
           }
           throw err;
         }),
       (err) => {
+        if (isCancelled()) return;
         this.hrmStatus.state = 'error';
         this.hrmStatus.error = `HRM connection lost (${err}).`;
         this.emit();
       },
     ).finally(() => this.resumePendingTrainerWrites());
   };
+
+  public dispose(): void {
+    this.disconnectTrainer();
+    this.disconnectHrm();
+    this.listeners.clear();
+  }
 
   private async attemptReconnect(
     device: WebBleDevice,

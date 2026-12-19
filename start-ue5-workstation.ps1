@@ -11,13 +11,14 @@
 #>
 param(
   [string]$Ue5Root = '',
-  [int]$ResX = 5120,
-  [int]$ResY = 1440,
-  [string]$Codec = 'AV1',
+  [int]$ResX = 3840,
+  [int]$ResY = 2160,
+  [string]$Codec = 'H264',
   [switch]$RebuildWeb,
   [switch]$RebuildUe5,
   [switch]$UseEditor,
-  [switch]$ShowWindow
+  [switch]$ShowWindow,
+  [switch]$LowGpu
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,9 +39,7 @@ if (-not $Ue5Root) {
   $candidates += @(
     "$env:USERPROFILE\Epic Games\UE_5.9",
     'D:\Epic Games\UE_5.9',
-    'C:\Program Files\Epic Games\UE_5.9',
-    'D:\Epic Games\UE_5.5',
-    'C:\Program Files\Epic Games\UE_5.5'
+    'C:\Program Files\Epic Games\UE_5.9'
   )
   $Ue5Root = $candidates | Where-Object { $_ -and (Test-Path (Join-Path $_ 'Engine\Build\BatchFiles\Build.bat')) } | Select-Object -First 1
 }
@@ -63,6 +62,8 @@ $DistIndex = Join-Path $RepoRoot 'apps\web\dist\index.html'
 $ApiDll = Join-Path $RepoRoot 'backend\src\AlpenRide.Api\bin\Release\net9.0\AlpenRide.Api.dll'
 if ($RebuildWeb -or -not (Test-Path $DistIndex)) {
   Write-Host '[AlpenRide] Building web frontend...' -ForegroundColor Cyan
+  npm run build --workspace=@swiss-cycling/ble
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   npm run build --workspace=@swiss-cycling/web
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
@@ -94,11 +95,20 @@ if (-not $apiRunning) {
   $env:LAN_HOST = '1'
   $env:PORT = '3001'
   $env:HTTPS_PORT = '3443'
-  $env:CYCLING_DB_PATH = (Join-Path $RepoRoot 'apps\api\data\cycling-cache.sqlite')
+  $env:CYCLING_DB_PATH = (Join-Path $RepoRoot 'data\cycling-cache.sqlite')
   $env:WEB_DIST_DIR = (Join-Path $RepoRoot 'apps\web\dist')
-  $apiProc = Start-Process -FilePath 'dotnet' -ArgumentList $ApiDll -PassThru -NoNewWindow
-  Start-Sleep -Seconds 2
+  $apiProc = Start-Process -FilePath 'dotnet' -ArgumentList "`"$ApiDll`"" -PassThru -NoNewWindow
+  for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 300
+    try {
+      $null = Invoke-RestMethod http://127.0.0.1:3001/api/health -TimeoutSec 1
+      break
+    } catch {}
+  }
 }
+
+$env:ALPENRIDE_API_URL = 'http://127.0.0.1:3001'
+$env:ALPENRIDE_WS_URL = 'ws://127.0.0.1:3001/ws/sim?role=ue5'
 
 # NVENC H.264 hardware caps at 4096px width; automatically promote super-ultrawide (>4096px) to hardware AV1 (up to 8192px on RTX 5090)!
 if ($ResX -gt 4096 -and $Codec -eq 'H264') {
@@ -106,14 +116,15 @@ if ($ResX -gt 4096 -and $Codec -eq 'H264') {
   $Codec = 'AV1'
 }
 
+# Broadcast-grade 4K 10-bit AV1/HEVC ladder (30-100 Mbps > 4MP, 12-42 Mbps <= 4MP)
 $TotalPixels = [long]$ResX * [long]$ResY
-$MinBitrate = if ($TotalPixels -gt 4000000) { 24000000 } else { 12000000 }
-$MaxBitrate = if ($TotalPixels -gt 4000000) { 80000000 } else { 42000000 }
+$MinBitrate = if ($TotalPixels -gt 4000000) { 30000000 } else { 12000000 }
+$MaxBitrate = if ($TotalPixels -gt 4000000) { 100000000 } else { 42000000 }
 
 Write-Host ''
 $LaunchLabel = if ($UsePackaged) { 'Standalone AlpenRideUE5.exe' } else { 'UnrealEditor-Cmd.exe -game' }
-Write-Host "[AlpenRide UE5] Launching $LaunchLabel — RTX 5090 Pixel Streaming 2 ($ResX x $ResY, $Codec + AV1/H264 auto-negotiate, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
-Write-Host '  On your workstation or trainer laptop, open https://192.168.1.103:3443/ and click "UE5 RTX 5090 Stream".' -ForegroundColor Cyan
+Write-Host "[AlpenRide UE5] Launching $LaunchLabel — UE 5.9 Pixel Streaming 2 ($ResX x $ResY, $Codec, prefs AV1/H265/H264/VP9/VP8, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
+Write-Host '  Open the HTTPS LAN URL printed above by AlpenRide.Api and click "UE5 Workstation Stream".' -ForegroundColor Cyan
 Write-Host ''
 
 $ueArgs = @()
@@ -131,7 +142,7 @@ $ueArgs += @(
   '-PixelStreamingConnectionURL=ws://127.0.0.1:3001/ws/ps/streamer',
   "-PixelStreamingEncoderCodec=$Codec",
   '-PixelStreamingWebRTCNegotiateCodecs=true',
-  '-PixelStreamingWebRTCCodecPreferences=AV1,H264,VP9,VP8',
+  '-ExecCmds="PixelStreaming2.CaptureUseFence 0"',
   "-PixelStreamingWebRTCMinBitrate=$MinBitrate",
   "-PixelStreamingWebRTCMaxBitrate=$MaxBitrate",
   '-AllowPixelStreamingCommands',
@@ -143,14 +154,27 @@ if (-not $UsePackaged) {
 if (-not $ShowWindow) {
   $ueArgs += '-RenderOffScreen'
 }
+if ($LowGpu) {
+  Write-Host '[AlpenRide UE5] -LowGpu enabled: switching to Software Lumen fallback & coarser Volumetric Fog grid.' -ForegroundColor Yellow
+  $ueArgs += @(
+    '-ini:Engine:[/Script/Engine.RendererSettings]:r.RayTracing=0',
+    '-ini:Engine:[/Script/Engine.RendererSettings]:r.Lumen.HardwareRayTracing=0',
+    '-ini:Engine:[/Script/Engine.RendererSettings]:r.Lumen.Reflections.HardwareRayTracing=0',
+    '-ini:Engine:[/Script/Engine.RendererSettings]:r.VolumetricFog.GridPixelSize=16',
+    '-ini:Engine:[/Script/Engine.RendererSettings]:r.VolumetricFog.GridSizeZ=64'
+  )
+}
 
+$ueExitCode = 0
 $ueProc = $null
 try {
   if ($UsePackaged) {
     $ueProc = Start-Process -FilePath $PackagedExe -ArgumentList $ueArgs -PassThru
     $ueProc.WaitForExit()
+    $ueExitCode = $ueProc.ExitCode
   } else {
     & $Ue5EditorCmd @ueArgs
+    $ueExitCode = $LASTEXITCODE
   }
 } finally {
   if ($ueProc -and -not $ueProc.HasExited) {
@@ -160,3 +184,4 @@ try {
     Stop-Process -Id $apiProc.Id -Force -ErrorAction SilentlyContinue
   }
 }
+exit $ueExitCode

@@ -129,6 +129,10 @@ export class AudioEngine {
 
     const ctx = new AudioCtx();
     this.ctx = ctx;
+    if (this.cueCtx) {
+      void this.cueCtx.close().catch(() => {});
+      this.cueCtx = null;
+    }
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0;

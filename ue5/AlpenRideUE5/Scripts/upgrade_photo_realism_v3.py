@@ -820,6 +820,7 @@ def enable_orchard_tree_nanite_and_material():
     # Create MI_OrchardLeaves from M_AlpenFoliageRGBA + bind all 3 slots on tree_small_02_1k with Nanite-safe masters!
     rgba_master = unreal.load_asset(f"{DEST}/M_AlpenFoliageRGBA")
     opaque_master = unreal.load_asset(f"{DEST}/M_AlpenFoliageOpaque")
+    bark_master = unreal.load_asset(f"{DEST}/M_AlpenBarkOpaque") or opaque_master
     tex_root = "/Game/AlpenRide/Foliage/tree_small_02/tree_small_02_1k/Textures"
     leaf_tex = unreal.load_asset(f"{tex_root}/tree_small_02_leaves_diff-tree_small_02_leaves_alpha")
     leaf_nor = unreal.load_asset(f"{tex_root}/tree_small_02_leaves_nor_gl")
@@ -848,8 +849,9 @@ def enable_orchard_tree_nanite_and_material():
         return mic
 
     mi_leaves = make_orchard_mi("MI_OrchardLeaves", rgba_master, leaf_tex, leaf_nor, (0.72, 0.94, 0.50))
-    mi_trunk = make_orchard_mi("MI_OrchardTrunk", opaque_master, trunk_tex, trunk_nor, (0.95, 0.92, 0.88))
-    mi_branch = make_orchard_mi("MI_OrchardBranches", opaque_master, branch_tex, branch_nor, (0.94, 0.92, 0.88))
+    # Use opaque bark master (NOT TwoSidedFoliage green SSS!) for trunk and branch slots
+    mi_trunk = make_orchard_mi("MI_OrchardTrunk", bark_master, trunk_tex, trunk_nor, (0.95, 0.92, 0.88))
+    mi_branch = make_orchard_mi("MI_OrchardBranches", bark_master, branch_tex, branch_nor, (0.94, 0.92, 0.88))
 
     if mesh:
         mats = mesh.get_editor_property("static_materials")

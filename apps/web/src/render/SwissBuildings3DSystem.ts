@@ -13,6 +13,7 @@ import {
 import {
   createSwissBuildings3DMaterial,
   createSwissFoundationMaterial,
+  upgradeSwissBuildingsTexturesToKtx2,
   type SwissBuildingsTslUniforms,
 } from './swissBuildingsTsl.js';
 import { safeDispose } from './safeDispose.js';
@@ -135,6 +136,10 @@ export class SwissBuildings3DSystem {
     );
   }
 
+  public upgradePbrTexturesToKtx2(): Promise<number> {
+    return upgradeSwissBuildingsTexturesToKtx2(this.sharedMaterial);
+  }
+
   public initForOrigin(
     origin: FloatingOrigin,
     camera: THREE.PerspectiveCamera,
@@ -144,6 +149,7 @@ export class SwissBuildings3DSystem {
     if (this.disposed) return;
 
     this.sharedMaterial = createSwissBuildings3DMaterial(this.uniforms);
+    void upgradeSwissBuildingsTexturesToKtx2(this.sharedMaterial);
     this.foundationMaterial = createSwissFoundationMaterial(this.uniforms);
     const dracoLoader = new DRACOLoader();
     dracoLoader.setDecoderPath('/draco/');
@@ -308,6 +314,8 @@ export class SwissBuildings3DSystem {
       this.dracoLoader = null;
     }
     if (this.sharedMaterial) {
+      const fn = this.sharedMaterial.userData?.['disposeTextures'];
+      if (typeof fn === 'function') fn();
       safeDispose(this.sharedMaterial);
       this.sharedMaterial = null;
     }

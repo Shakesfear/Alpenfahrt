@@ -4,7 +4,6 @@
     { "path": "./packages/shared" },
     { "path": "./packages/geo" },
     { "path": "./packages/physics" },
-    { "path": "./packages/ble" },
-    { "path": "./apps/api" }
+    { "path": "./packages/ble" }
   ]
 }

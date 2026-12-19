@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 
@@ -15,12 +16,14 @@ public sealed record Ue5BridgeStatus(
 
 /// <summary>
 /// Dual-channel low-latency WebSocket hub bridging the trainer laptop browser and the
-/// RTX 5090 Unreal Engine 5.5 workstation renderer:
+/// RTX workstation Unreal Engine 5.9 renderer:
 /// 1) /ws/sim?role=laptop|ue5  -> 60 Hz RiderPose, RoutePackage, WeatherState & Camera commands
 /// 2) /ws/ps?role=player|streamer -> WebRTC Pixel Streaming SDP Offer/Answer + ICE signaling relay
 /// </summary>
 public sealed class Ue5BridgeHub
 {
+    private const int MaxWebSocketMessageBytes = 4 * 1024 * 1024;
+    private static readonly ConditionalWeakTable<WebSocket, SemaphoreSlim> SocketSendLocks = new();
     private readonly ConcurrentDictionary<string, WebSocket> _laptopSockets = new();
     private readonly ConcurrentDictionary<string, WebSocket> _ue5Sockets = new();
     private readonly ConcurrentDictionary<string, WebSocket> _psPlayers = new();
@@ -516,6 +519,18 @@ public sealed class Ue5BridgeHub
                 break;
             }
             if (result.MessageType == WebSocketMessageType.Close) break;
+            if (ms.Length + result.Count > MaxWebSocketMessageBytes)
+            {
+                try
+                {
+                    await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "Message exceeds 4 MB limit", CancellationToken.None);
+                }
+                catch
+                {
+                    // ignore
+                }
+                break;
+            }
             ms.Write(buffer, 0, result.Count);
             if (result.EndOfMessage)
             {
@@ -539,29 +554,38 @@ public sealed class Ue5BridgeHub
         var seg = new ArraySegment<byte>(bytes);
         foreach (var kv in map)
         {
-            if (kv.Value.State != WebSocketState.Open) continue;
-            try
-            {
-                await kv.Value.SendAsync(seg, WebSocketMessageType.Text, true, ct);
-            }
-            catch
-            {
-                // Socket dropped concurrently
-            }
+            await SendSegmentSafeAsync(kv.Value, seg, ct);
         }
     }
 
     private static async Task SendTextSafeAsync(WebSocket socket, string text, CancellationToken ct)
     {
         if (socket.State != WebSocketState.Open) return;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        await SendSegmentSafeAsync(socket, new ArraySegment<byte>(bytes), ct);
+    }
+
+    private static async Task SendSegmentSafeAsync(WebSocket socket, ArraySegment<byte> seg, CancellationToken ct)
+    {
+        if (socket.State != WebSocketState.Open) return;
+        var gate = SocketSendLocks.GetValue(socket, static _ => new SemaphoreSlim(1, 1));
+        var acquired = false;
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(text);
-            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+            await gate.WaitAsync(ct);
+            acquired = true;
+            if (socket.State == WebSocketState.Open)
+            {
+                await socket.SendAsync(seg, WebSocketMessageType.Text, true, ct);
+            }
         }
         catch
         {
-            // Ignore closed socket
+            // Socket dropped concurrently or send canceled
+        }
+        finally
+        {
+            if (acquired) gate.Release();
         }
     }
 

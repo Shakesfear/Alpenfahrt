@@ -76,8 +76,14 @@ private:
     bool bMeshesBuilt = false;
     double SmoothedGroundZCm = 0.0;
     float TimeSinceLastPoseSec = 0.0f;
+    float PoseYawRateRadPerSec = 0.0f;
+    float PrevPoseHeadingRad = 0.0f;
+    double PrevPoseTimeSec = -1.0;
+    float VibTimeSec = 0.0f;
     float DroneAngleRad = 0.0f;
     float CurrentTimeOfDayHours = 9.0f;
+    float RiderFtpW = 260.0f;
+    float LastHudRefreshSec = -1.0f;
     FVector SmoothPos = FVector(65.0f, 0.0f, 150.0f);
     FRotator SmoothRot = FRotator(-2.0f, -90.0f, 0.0f);
     TWeakObjectPtr<AAlpenRideRoadBuilderActor> CachedRoadBuilder;

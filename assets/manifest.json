@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "licensePolicy": "strictly-cc0-or-mit-free",
+  "primaryResolution": { "width": 3840, "height": 2160, "aspect": "16:9" },
+  "secondaryResolutions": [
+    { "width": 5120, "height": 1440, "aspect": "32:9" },
+    { "width": 2560, "height": 1440, "aspect": "16:9" }
+  ],
+  "goldenShots": "scripts/golden-shots.json",
+  "goldenCompareTool": "scripts/compare-golden-shots.mjs",
+  "pbrCompilerTool": "scripts/compile-pbr-textures.ps1",
+  "blenderAuthoringSuite": "scripts/blender/README.md",
+  "attribution": "apps/web/public/assets/ATTRIBUTION.md",
+  "sharedPbrSets": [
+    { "id": "asphalt_02", "license": "CC0-1.0", "webPath": "/assets/textures/asphalt_02", "ue5Path": "/Game/AlpenRide/Textures/asphalt_02" },
+    { "id": "cobblestone_floor_02", "license": "CC0-1.0", "webPath": "/assets/textures/cobblestone_floor_02", "ue5Path": "/Game/AlpenRide/Textures/cobblestone_floor_02" },
+    { "id": "stone_wall", "license": "CC0-1.0", "webPath": "/assets/textures/stone_wall", "ue5Path": "/Game/AlpenRide/Textures/stone_wall" },
+    { "id": "leafy_grass", "license": "CC0-1.0", "webPath": "/assets/textures/leafy_grass", "ue5Path": "/Game/AlpenRide/Textures/leafy_grass" },
+    { "id": "forest_floor", "license": "CC0-1.0", "webPath": "/assets/textures/forest_floor", "ue5Path": "/Game/AlpenRide/Textures/forest_floor" },
+    { "id": "rock_face_03", "license": "CC0-1.0", "webPath": "/assets/textures/rock_face_03", "ue5Path": "/Game/AlpenRide/Textures/rock_face_03" },
+    { "id": "clay_roof_tiles_02", "license": "CC0-1.0", "webPath": "/assets/textures/clay_roof_tiles_02", "ue5Path": "/Game/AlpenRide/Textures/clay_roof_tiles_02" },
+    { "id": "white_stucco", "license": "CC0-1.0", "webPath": "/assets/textures/white_stucco", "ue5Path": "/Game/AlpenRide/Textures/white_stucco" },
+    { "id": "gravel_road", "license": "CC0-1.0", "webPath": "/assets/textures/gravel_road", "webKtx2Compiled": true, "ue5Path": "/Game/AlpenRide/Textures/gravel_road", "note": "Compiled 4K BC5/BC7 DDS + 1K KTX2 UASTC from lossless PNGs" }
+  ],
+  "sharedModels": [
+    { "id": "fern_02", "license": "CC0-1.0", "webPath": "/assets/models/fern_02/fern_02.gltf", "webAlphaMask": "/assets/models/fern_02/textures/fern_02_alpha_1k.png", "ue5Path": "/Game/AlpenRide/Foliage/fern_02", "status": "active-web-and-ue5" },
+    { "id": "shrub_02", "license": "CC0-1.0", "webPath": "/assets/models/shrub_02/shrub_02.gltf", "webAlphaMask": null, "ue5Path": "/Game/AlpenRide/Foliage/shrub_02", "status": "web-gated-needs-alpha-mask-png" },
+    { "id": "rock_07", "license": "CC0-1.0", "webPath": "/assets/models/rock_07/rock_07.gltf", "ue5Path": "/Game/AlpenRide/Foliage/rock_07", "status": "active-web-and-ue5" }
+  ],
+  "ktx2Transcoder": { "path": "/basis/", "files": ["basis_transcoder.js", "basis_transcoder.wasm"], "license": "Apache-2.0 (Three.js bundled)" },
+  "generatedAssets": {
+    "trees": "assets/generated/trees (10 GLBs: picea_abies, larix_decidua, pinus_mugo, fagus_sylvatica, betula_pendula x2)",
+    "interiors": "assets/generated/interiors (6 Cycles PNGs: chalet_living, engadin_parlor, modern_zurich, alpine_kitchen, warm_bedroom, stairwell_dim)",
+    "fleetAndProps": "assets/generated/fleet_props (10 GLBs: swiss_postauto, swiss_sedan, swiss_van, swiss_cycling_arch, 6 alpine/SBB props)"
+  },
+  "compiledTextures": {
+    "webKtx2": "apps/web/public/assets/textures/*/*.ktx2 (36 files, 1024x1024 UASTC + Zstd level 12)",
+    "ue5Dds": "ue5/AlpenRideUE5/RawAssets/CompiledBC/*/*.dds (36 files, 4096x4096 13-mip BC5/BC7)"
+  },
+  "offlineAuthoringPending": [
+    "Optionally run normalize_foliage_pivots.py on RawAssets flora glTFs, then remove legacy offsets in AlpenRideFoliageComponent.cpp",
+    "Fetch shrub_02 separate PNG alpha mask (if desired for WebGPU)",
+    "Author MPFB2/MakeHuman CC0 rigged hero cyclist + pro road bike GLB & UE5 Control Rig",
+    "Author UE 5.9 Niagara GPU precipitation asset & live UCanvasRenderTarget2D binding to M_GpsHeadUnitScreen",
+    "Rebuild UE 5.9, import lossless 4K PNGs + assets/generated/*, run 60-min RTX 5090 soak test & compare-golden-shots.mjs"
+  ]
+}

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MeshStandardNodeMaterial, type WebGPURenderer } from 'three/webgpu';
+import { MeshBasicNodeMaterial, type WebGPURenderer } from 'three/webgpu';
 import { waitForTexturesReady, type BotanicalSpeciesAsset } from './botanicalAssetLoader.js';
 
 export const IMPOSTOR_GRID_DIM = 8; // 8 x 8 = 64 hemisphere viewpoints per species
@@ -73,29 +73,17 @@ export async function bakeOctahedralTreeImpostor(
 
   const bakeScene = new THREE.Scene();
 
-  // Balanced low-intensity studio rig so baked linear colors stay rich & deep when lit by the live scene sun
-  const sun = new THREE.DirectionalLight(0xfff5e2, 1.35);
-  sun.position.set(18, 30, 14);
-  bakeScene.add(sun);
-
-  const fill = new THREE.HemisphereLight(0x88b4dc, 0x162410, 0.58);
-  bakeScene.add(fill);
-
-  const trunkMat = new MeshStandardNodeMaterial({
+  // Unlit pure-albedo octahedral impostor bake: prevents double-lighting against the live scene sun & sky!
+  const trunkMat = new MeshBasicNodeMaterial({
     map: species.barkMap,
-    normalMap: species.barkNormalMap,
-    color: 0x3e3024, // Deep shaded forest bark — never pale grey stilts on distant hillsides!
-    roughness: 0.96,
-    metalness: 0.0,
+    color: 0x4b3b2c,
   });
-  const leafMat = new MeshStandardNodeMaterial({
+  const leafMat = new MeshBasicNodeMaterial({
     map: species.leafMap,
     color: tintHex,
     vertexColors: true,
     alphaTest: 0.30,
     side: THREE.DoubleSide,
-    roughness: 0.88,
-    metalness: 0.0,
   });
 
   const trunkMesh = new THREE.Mesh(species.trunkGeom, trunkMat);

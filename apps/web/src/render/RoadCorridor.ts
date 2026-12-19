@@ -203,6 +203,10 @@ export class RoadCorridor {
     }
   }
 
+  public upgradePbrTexturesToKtx2(): Promise<number> {
+    return this.materials?.upgradePbrTexturesToKtx2?.() ?? Promise.resolve(0);
+  }
+
   public build(
     route: RoutePackage,
     origin: FloatingOrigin,
@@ -215,6 +219,7 @@ export class RoadCorridor {
     if (rawStations.length < 2) return;
 
     this.materials = createRoadMaterialSuite();
+    void this.materials.upgradePbrTexturesToKtx2?.();
 
     // Smoothly densify route stations to ~2.5m Catmull-Rom spacing so curves, lane lines,
     // and guardrails sweep smoothly with zero polygonal kinks!
@@ -460,8 +465,24 @@ export class RoadCorridor {
     const uvs: number[] = [];
     const idx: number[] = [];
     let cursor = 0;
-    const crownM = 0.045; // Subtle realistic drainage crown at road centerline
     const vScale = SURFACE_UV_REPEAT[targetSurface];
+
+    // 7-vertex cross-section profile: rolled gutter edges, worn wheel tracks & central drainage crown
+    const xFracs = [-1.0, -0.72, -0.40, 0.0, 0.40, 0.72, 1.0] as const;
+    const uFracs = [0.0, 0.14, 0.30, 0.50, 0.70, 0.86, 1.0] as const;
+    const yProfile = [-0.016, 0.012, 0.014, 0.048, 0.014, 0.012, -0.016] as const;
+    const cols = xFracs.length;
+
+    const pushCrossSection = (c: THREE.Vector3, r: THREE.Vector3, hw: number, bankSlope: number, v: number) => {
+      for (let k = 0; k < cols; k++) {
+        const xf = xFracs[k]!;
+        const xOff = xf * hw;
+        // Superelevation banks inward through curves (+bankSlope lifts outer side relative to inner side)
+        const bankY = xOff * bankSlope;
+        pos.push(c.x + r.x * xOff, c.y + yProfile[k]! + bankY, c.z + r.z * xOff);
+        uvs.push(uFracs[k]!, v);
+      }
+    };
 
     for (let i = 0; i < stations.length - 1; i++) {
       const s0 = stations[i]!;
@@ -479,26 +500,20 @@ export class RoadCorridor {
       const hw1 = s1.roadWidthM * 0.5;
       const v0 = s0.distanceM * vScale;
       const v1 = s1.distanceM * vScale;
+      const bank0 = Math.max(-0.075, Math.min(0.075, -s0.curvature * 14.0));
+      const bank1 = Math.max(-0.075, Math.min(0.075, -s1.curvature * 14.0));
 
-      // 3-vertex cross section: Left, Center (crowned), Right
-      pos.push(
-        c0.x - r0.x * hw0, c0.y, c0.z - r0.z * hw0,
-        c0.x, c0.y + crownM, c0.z,
-        c0.x + r0.x * hw0, c0.y, c0.z + r0.z * hw0,
-        c1.x - r1.x * hw1, c1.y, c1.z - r1.z * hw1,
-        c1.x, c1.y + crownM, c1.z,
-        c1.x + r1.x * hw1, c1.y, c1.z + r1.z * hw1,
-      );
-      uvs.push(0, v0, 0.5, v0, 1, v0, 0, v1, 0.5, v1, 1, v1);
+      pushCrossSection(c0, r0, hw0, bank0, v0);
+      pushCrossSection(c1, r1, hw1, bank1, v1);
 
-      // Left lane strip + Right lane strip
-      idx.push(
-        cursor, cursor + 1, cursor + 3,
-        cursor + 1, cursor + 4, cursor + 3,
-        cursor + 1, cursor + 2, cursor + 4,
-        cursor + 2, cursor + 5, cursor + 4,
-      );
-      cursor += 6;
+      for (let k = 0; k < cols - 1; k++) {
+        const a = cursor + k;
+        const b = cursor + k + 1;
+        const c = cursor + cols + k;
+        const d = cursor + cols + k + 1;
+        idx.push(a, b, c, b, d, c);
+      }
+      cursor += cols * 2;
     }
 
     if (cursor === 0) return;
@@ -903,13 +918,13 @@ export class RoadCorridor {
           0, 1, v0, v1,
         );
 
-        // Tapered reinforced-concrete valley support piers every 18m extending 24m down into gorges
+        // Tapered reinforced-concrete valley support piers every 18m extending 38m down into steep gorges
         if (s0.distanceM - lastPierDist >= 18) {
           lastPierDist = s0.distanceM;
           const yaw = Math.atan2(c1.x - c0.x, c1.z - c0.z);
           for (const side of [-1, 1]) {
             const pOff = hw0 * 0.52 * side;
-            dummy.position.set(c0.x + r0.x * pOff, c0.y - 13.2, c0.z + r0.z * pOff);
+            dummy.position.set(c0.x + r0.x * pOff, c0.y - 20.2, c0.z + r0.z * pOff);
             dummy.rotation.set(0, yaw, 0);
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
@@ -958,7 +973,7 @@ export class RoadCorridor {
     }
 
     if (pierMatrices.length > 0) {
-      const pierGeom = new THREE.BoxGeometry(1.15, 24.0, 1.45);
+      const pierGeom = new THREE.CylinderGeometry(0.68, 1.08, 38.0, 8);
       const pierInst = new THREE.InstancedMesh(pierGeom, concreteMat, pierMatrices.length);
       for (let i = 0; i < pierMatrices.length; i++) {
         pierInst.setMatrixAt(i, pierMatrices[i]!);
@@ -982,9 +997,10 @@ export class RoadCorridor {
     const pos: number[] = [];
     const idx: number[] = [];
     let cursor = 0;
-    const archSteps = 10;
+    const archSteps = 24;
 
     const pillarMatrices: THREE.Matrix4[] = [];
+    const portalMatrices: THREE.Matrix4[] = [];
     const luminaireMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
     let lastLightDist = -100;
@@ -1006,6 +1022,18 @@ export class RoadCorridor {
       const isGallery = s0.structure === 'gallery';
       const startAngle = isGallery ? Math.PI * 0.14 : 0;
       const endAngle = Math.PI;
+      const yaw = Math.atan2(f0.x, f0.z);
+
+      // Emit concrete portal collar / headwall at tunnel entrance & exit
+      const prevStruct = i > 0 ? stations[i - 1]!.structure : 'normal';
+      const nextStruct = i + 1 < stations.length ? stations[i + 1]!.structure : 'normal';
+      if (!isGallery && (prevStruct !== 'tunnel' || nextStruct !== 'tunnel')) {
+        dummy.position.set(c0.x, c0.y + height * 0.56, c0.z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.set(radius0 * 2.25, height * 1.18, 1.35);
+        dummy.updateMatrix();
+        portalMatrices.push(dummy.matrix.clone());
+      }
 
       for (let a = 0; a < archSteps; a++) {
         const ang0 = startAngle + (a / archSteps) * (endAngle - startAngle);
@@ -1029,8 +1057,6 @@ export class RoadCorridor {
         idx.push(cursor, cursor + 2, cursor + 1, cursor + 1, cursor + 2, cursor + 3);
         cursor += 4;
       }
-
-      const yaw = Math.atan2(f0.x, f0.z);
 
       // Rhythmic concrete valley-side support pillars along Swiss avalanche galleries
       if (isGallery && s0.distanceM - lastPillarDist >= 8) {
@@ -1068,6 +1094,30 @@ export class RoadCorridor {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.group.add(mesh);
+    }
+
+    if (portalMatrices.length > 0) {
+      // Concrete tunnel portal headwall arch ring (hollow torus-arch frame so rider rides cleanly through!)
+      const frameShape = new THREE.Shape();
+      frameShape.moveTo(-0.56, -0.5);
+      frameShape.lineTo(0.56, -0.5);
+      frameShape.lineTo(0.56, 0.52);
+      frameShape.lineTo(-0.56, 0.52);
+      frameShape.closePath();
+      const archHole = new THREE.Path();
+      archHole.absarc(0, -0.5, 0.44, 0, Math.PI, false);
+      archHole.lineTo(-0.44, -0.5);
+      archHole.closePath();
+      frameShape.holes.push(archHole);
+      const portalGeom = new THREE.ExtrudeGeometry(frameShape, { depth: 1.0, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.03, bevelSegments: 2 });
+      portalGeom.translate(0, 0, -0.5);
+      const pInst = new THREE.InstancedMesh(portalGeom, concreteMat, portalMatrices.length);
+      for (let i = 0; i < portalMatrices.length; i++) pInst.setMatrixAt(i, portalMatrices[i]!);
+      pInst.instanceMatrix.needsUpdate = true;
+      pInst.castShadow = true;
+      pInst.receiveShadow = true;
+      this.disposables.push(portalGeom);
+      this.group.add(pInst);
     }
 
     if (pillarMatrices.length > 0) {

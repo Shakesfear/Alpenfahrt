@@ -44,10 +44,11 @@ def build_4k_swiss_gravel():
     if not mpc:
         raise RuntimeError("MPC_AlpenWeather not found")
 
-    t_grav_d = unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_Diff")
-    t_grav_n = unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_Normal")
-    t_grav_r = unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_Roughness")
-    t_grav_ao = unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_AO")
+    # Prefer V4's actual scanned 2K/4K gravel_road texture set, falling back to aerial_grass_rock if unavailable
+    t_grav_d = unreal.load_asset("/Game/AlpenRide/Textures/gravel_road/T_Diff") or unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_Diff")
+    t_grav_n = unreal.load_asset("/Game/AlpenRide/Textures/gravel_road/T_Normal") or unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_Normal")
+    t_grav_r = unreal.load_asset("/Game/AlpenRide/Textures/gravel_road/T_Roughness") or unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_Roughness")
+    t_grav_ao = unreal.load_asset("/Game/AlpenRide/Textures/gravel_road/T_AO") or unreal.load_asset("/Game/AlpenRide/Textures/aerial_grass_rock/T_AO")
     t_soil_d = unreal.load_asset("/Game/AlpenRide/Textures/forest_floor/T_Diff")
     t_soil_n = unreal.load_asset("/Game/AlpenRide/Textures/forest_floor/T_Normal")
     t_grass_d = unreal.load_asset("/Game/AlpenRide/Textures/leafy_grass/T_Diff")
@@ -62,6 +63,7 @@ def build_4k_swiss_gravel():
 
     tc = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1080, -240)
     wpos = mat_lib.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -1080, 60)
+    time_n = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTime, -1080, 160)
     snow_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1080, 260)
     snow_p.set_editor_property("collection", mpc)
     snow_p.set_editor_property("parameter_name", "SnowParams")
@@ -186,22 +188,33 @@ return float4(col, rough);
     n_hlsl = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, 620)
     n_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
     n_hlsl.set_editor_property("description", "Swiss4KGravelNormal")
-    n_hlsl.set_editor_property("inputs", make_custom_inputs(["GN", "SN", "GrassN", "UV", "WP", "SnowP"]))
+    n_hlsl.set_editor_property("inputs", make_custom_inputs(["GN", "SN", "GrassN", "UV", "WP", "T", "SnowP"]))
     n_hlsl.set_editor_property("code", """
 float3 gravelN = normalize(float3(GN.xy * 1.45 + SN.xy * 0.65, GN.z));
 float edgeDist = min(UV.x, 1.0 - UV.x);
 float edgeGrass = smoothstep(0.12, 0.0, edgeDist) * 0.75;
 float3 nrm = normalize(lerp(gravelN, GrassN, edgeGrass));
 float wetness = saturate(SnowP.z);
+float rutMask = max(saturate(1.0 - abs(UV.x - 0.26) * 6.5), saturate(1.0 - abs(UV.x - 0.74) * 6.5));
 float puddleN = 0.5 + 0.5 * sin(WP.x * 0.0052 + sin(WP.y * 0.0049) * 2.0) * cos(WP.y * 0.0041 - WP.x * 0.0033);
-float puddleMask = smoothstep(0.56, 0.78, puddleN) * wetness;
-return normalize(lerp(nrm, float3(0.0, 0.0, 1.0), puddleMask * 0.88));
+float puddleMask = smoothstep(0.56, 0.78, puddleN + rutMask * 0.22) * wetness;
+float2 cell = floor(WP.xy / 45.0);
+float2 f = frac(WP.xy / 45.0) - 0.5;
+float rnd = frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+float phase = frac(T * 1.45 + rnd);
+float d = length(f);
+float ring = sin((d - phase * 0.45) * 42.0) * exp(-d * 7.5) * (1.0 - phase) * step(d, 0.48);
+float2 rDir = f / max(d, 0.001);
+float3 rippleN = normalize(float3(rDir.x * ring * 0.14, rDir.y * ring * 0.14, 1.0));
+float3 puddleTarget = lerp(float3(0.0, 0.0, 1.0), rippleN, saturate(wetness * 1.2));
+return normalize(lerp(nrm, puddleTarget, puddleMask * 0.90));
 """)
     must_connect_expr(s_gn, "", n_hlsl, "GN")
     must_connect_expr(s_sn, "", n_hlsl, "SN")
     must_connect_expr(s_grsn, "", n_hlsl, "GrassN")
     must_connect_expr(tc, "", n_hlsl, "UV")
     must_connect_expr(wpos, "", n_hlsl, "WP")
+    must_connect_expr(time_n, "", n_hlsl, "T")
     must_connect_expr(snow_p, "", n_hlsl, "SnowP")
     must_connect_prop(n_hlsl, "", unreal.MaterialProperty.MP_NORMAL)
 

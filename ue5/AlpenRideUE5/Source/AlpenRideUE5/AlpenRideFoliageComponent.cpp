@@ -38,6 +38,15 @@ void UAlpenRideFoliageComponent::CreateSubobjects(AActor* Owner, USceneComponent
     BeechCanopyTrees = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("BeechCanopyTrees"), true, 400000);
     PineSaplingTrees = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("PineSaplingTrees"), true, 400000);
     OrchardTrees = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("OrchardTrees"), true, 240000);
+    // Stop tree WPO from invalidating VSM static shadow pages beyond 95 m (keeps static cache effective!)
+    for (UInstancedStaticMeshComponent* T : {
+        FirTreesA.Get(), FirTreesB.Get(), YoungFirs.Get(),
+        PineTreesA.Get(), PineTreesB.Get(),
+        BroadleafTreesA.Get(), BroadleafTreesB.Get(), BeechCanopyTrees.Get(),
+        PineSaplingTrees.Get(), OrchardTrees.Get() })
+    {
+        if (T) T->WorldPositionOffsetDisableDistance = 9500;
+    }
 
     RoadsideShrubs = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("RoadsideShrubs"), false, 32000);
     HedgeShrubs = AlpenRideMath::MakeFoliageISM(Owner, Root, TEXT("HedgeShrubs"), false, 36000);
@@ -75,6 +84,9 @@ void UAlpenRideFoliageComponent::EnsureAssetsLoaded()
         }
     };
 
+    // Use high-detail photoscanned CC0 Poly Haven assets directly.
+    // Procedural Blender base meshes live under /Game/AlpenRide/Foliage/SwissSpecies/<name>/StaticMeshes/<name>
+    // and are intentionally kept inactive until bark/leaf alpha textures are authored on them.
     AssignMesh(FirTreesA, TEXT("/Game/AlpenRide/Foliage/fir_tree_01/fir_tree_01_1k/StaticMeshes/fir_tree_01_a_LOD0.fir_tree_01_a_LOD0"));
     AssignMesh(FirTreesB, TEXT("/Game/AlpenRide/Foliage/fir_tree_01/fir_tree_01_1k/StaticMeshes/fir_tree_01_b_LOD0.fir_tree_01_b_LOD0"));
     AssignMesh(YoungFirs, TEXT("/Game/AlpenRide/Foliage/fir_sapling_medium/fir_sapling_medium_2k/StaticMeshes/fir_sapling_medium_a_LOD0.fir_sapling_medium_a_LOD0"));
@@ -339,19 +351,25 @@ void UAlpenRideFoliageComponent::FetchForestChunkBinary(const FString& RouteId, 
     const uint32 ReqGen = ForestGeneration;
 
     const FString Url = FString::Printf(
-        TEXT("http://127.0.0.1:3001/api/routes/%s/ue5-forest-bin?distM=%.1f"), *RouteId, CenterDistM);
+        TEXT("%s/api/routes/%s/ue5-forest-bin?distM=%.1f"),
+        *AlpenRideMath::GetApiBaseUrl(),
+        *AlpenRideMath::UrlEncodePathSegment(RouteId),
+        CenterDistM);
     TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
     Req->SetURL(Url);
     Req->SetVerb(TEXT("GET"));
+    Req->SetTimeout(25.0f);
     Req->OnProcessRequestComplete().BindWeakLambda(this, [this, RouteId, CenterDistM, ReqGen](FHttpRequestPtr, FHttpResponsePtr Res, bool bOk)
     {
+        if (ActiveRouteId != RouteId || ForestGeneration != ReqGen) return;
         bForestFetchInFlight = false;
         if (!bOk || !Res.IsValid() || Res->GetResponseCode() != 200)
         {
+            // Roll back LastForestFetchDistM so the next tick retries instead of skipping 650 m
+            LastForestFetchDistM = -1e9;
             UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Failed to fetch /ue5-forest-bin for %s at %.0fm"), *RouteId, CenterDistM);
             return;
         }
-        if (ActiveRouteId != RouteId || ForestGeneration != ReqGen) return;
 
         // Copy raw binary ARF1 bytes and unpack completely OFF the GameThread (0.0ms GameThread parse hitch!)
         TArray<uint8> RawBytes = Res->GetContent();
@@ -412,9 +430,9 @@ void UAlpenRideFoliageComponent::FetchForestChunkBinary(const FString& RouteId, 
                     Item.Kind = (Sp == 0) ? (0 + Var) : ((Sp == 1) ? (2 + Var) : (4 + Var));
                 }
 
-                const int64 KLat = FMath::RoundToInt64(Lat * 50000.0);
-                const int64 KLon = FMath::RoundToInt64(Lon * 50000.0);
-                Item.CellKey = (KLat << 32) ^ (KLon & 0xFFFFFFFFLL);
+                const uint64 KLat = static_cast<uint64>(FMath::RoundToInt64(Lat * 50000.0));
+                const uint64 KLon = static_cast<uint64>(FMath::RoundToInt64(Lon * 50000.0));
+                Item.CellKey = static_cast<int64>((KLat << 32) ^ (KLon & 0xFFFFFFFFULL));
                 Decoded.Add(Item);
             }
 
@@ -502,7 +520,10 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
             double SnowLineM = (W.FreezingLevelM > 100.0f) ? W.FreezingLevelM : 2600.0;
             if (W.Preset == TEXT("high_pass_snow"))
             {
-                SnowLineM = FMath::Min(SnowLineM, Route.OriginElevationM - 150.0);
+                const double RiderEleM = Bridge->GetLatestPose().ElevationM > 0.0
+                    ? Bridge->GetLatestPose().ElevationM
+                    : Route.OriginElevationM;
+                SnowLineM = FMath::Min(SnowLineM, RiderEleM - 150.0);
             }
             GrassMaxEleM = FMath::Min(GrassMaxEleM, SnowLineM + 80.0);
         }

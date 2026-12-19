@@ -6,16 +6,15 @@
   "description": "Production browser-based Swiss indoor cycling simulator with swisstopo 3D, Tacx NEO Bike BLE, weather, and realistic cycling physics.",
   "workspaces": [
     "packages/*",
-    "apps/*",
-    "tools/*"
+    "apps/*"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && npm run build --workspace=@swiss-cycling/web",
+    "build:web": "npm run build --workspace=@swiss-cycling/web",
     "typecheck": "tsc -b --dry && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",
     "dev:api": "dotnet run --project backend/src/AlpenRide.Api/AlpenRide.Api.csproj -c Release",
-    "dev:api:node": "npm run start --workspace=@swiss-cycling/api",
     "dev:web": "npm run dev --workspace=@swiss-cycling/web",
     "start:lan": "powershell -ExecutionPolicy Bypass -File start-lan-host.ps1",
     "test:backend": "dotnet test backend/AlpenRide.sln",

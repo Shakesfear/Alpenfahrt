@@ -33,11 +33,15 @@ public static class QuantizedMeshDecoder
         float maxHeight = BinaryPrimitives.ReadSingleLittleEndian(data.Slice(28, 4));
 
         int offset = HeaderSizeBytes;
-        int vertexCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
+        uint vertexCountU = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
         offset += 4;
 
-        if (vertexCount <= 0 || offset + vertexCount * 6 + 4 > data.Length)
-            throw new InvalidDataException($"Invalid quantized mesh vertexCount={vertexCount}.");
+        if (vertexCountU == 0 || vertexCountU > 2_000_000)
+            throw new InvalidDataException($"Invalid quantized mesh vertexCount={vertexCountU}.");
+        int vertexCount = (int)vertexCountU;
+        long vertexBytes = (long)vertexCount * 6L;
+        if (offset + vertexBytes + 4L > data.Length)
+            throw new InvalidDataException($"Truncated quantized mesh vertex buffer (vertexCount={vertexCount}).");
 
         var uNorm = new float[vertexCount];
         var vNorm = new float[vertexCount];
@@ -68,9 +72,16 @@ public static class QuantizedMeshDecoder
         int rem = offset % align;
         if (rem != 0) offset += align - rem;
 
-        int triCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
+        if (offset + 4 > data.Length)
+            throw new InvalidDataException("Truncated quantized mesh index header.");
+
+        uint triCountU = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
         offset += 4;
-        int idxCount = triCount * 3;
+        long idxCountL = (long)triCountU * 3L;
+        int elemSize = is32Bit ? 4 : 2;
+        if (triCountU > 4_000_000 || offset + idxCountL * elemSize > data.Length)
+            throw new InvalidDataException($"Invalid quantized mesh triangleCount={triCountU}.");
+        int idxCount = (int)idxCountL;
         var indices = new uint[idxCount];
 
         uint highest = 0;
@@ -80,7 +91,11 @@ public static class QuantizedMeshDecoder
             {
                 uint code = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4));
                 offset += 4;
+                if (code > highest)
+                    throw new InvalidDataException("Invalid high-water-mark index code.");
                 uint idx = highest - code;
+                if (idx >= vertexCountU)
+                    throw new InvalidDataException($"Triangle index {idx} out of bounds.");
                 indices[i] = idx;
                 if (code == 0) highest++;
             }
@@ -91,7 +106,11 @@ public static class QuantizedMeshDecoder
             {
                 uint code = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset, 2));
                 offset += 2;
+                if (code > highest)
+                    throw new InvalidDataException("Invalid high-water-mark index code.");
                 uint idx = highest - code;
+                if (idx >= vertexCountU)
+                    throw new InvalidDataException($"Triangle index {idx} out of bounds.");
                 indices[i] = idx;
                 if (code == 0) highest++;
             }

@@ -60,9 +60,19 @@ def build_weather_mpc():
     # X=WindSpeedMs, Y=WindDirRad, Z=CloudCover, W=SunElevDeg
     p_wind.set_editor_property("default_value", unreal.LinearColor(4.5, 0.8, 0.35, 38.0))
 
-    mpc.set_editor_property("vector_parameters", [p_snow, p_wind])
+    p_season = existing.get("SeasonParams", unreal.CollectionVectorParameter())
+    p_season.set_editor_property("parameter_name", "SeasonParams")
+    # X=SeasonIndex(0=Summer,1=Autumn,2=Winter), Y=AutumnLarchBlend[0..1], Z=SnowlineBiasCm, W=WildflowerBloom[0..1]
+    p_season.set_editor_property("default_value", unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
+
+    p_region = existing.get("RegionParams", unreal.CollectionVectorParameter())
+    p_region.set_editor_property("parameter_name", "RegionParams")
+    # X=OriginElevationM (matches M_SwissBuildings3D altM = RegionP.x + WP.z * 0.01)
+    p_region.set_editor_property("default_value", unreal.LinearColor(1175.0, 0.0, 0.0, 0.0))
+
+    mpc.set_editor_property("vector_parameters", [p_snow, p_wind, p_season, p_region])
     eal.save_asset(mpc_path, only_if_is_dirty=False)
-    unreal.log(f"[AlpenPhoto] Built & saved {mpc_path} (SnowParams + WindCloudParams)")
+    unreal.log(f"[AlpenPhoto] Built & saved {mpc_path} (SnowParams + WindCloudParams + SeasonParams + RegionParams)")
     return mpc
 
 
@@ -227,17 +237,27 @@ return float3(dir2.x * gust * ampCm, dir2.y * gust * ampCm, -abs(gust) * ampCm *
     o_rand = mat_lib.create_material_expression(omat, unreal.MaterialExpressionPerInstanceRandom, -680, -80)
     o_wp = mat_lib.create_material_expression(omat, unreal.MaterialExpressionWorldPosition, -680, 40)
     o_wn = mat_lib.create_material_expression(omat, unreal.MaterialExpressionVertexNormalWS, -680, 160)
-    o_sp = mat_lib.create_material_expression(omat, unreal.MaterialExpressionCollectionParameter, -680, 280)
+    o_time = mat_lib.create_material_expression(omat, unreal.MaterialExpressionTime, -680, 260)
+    o_sp = mat_lib.create_material_expression(omat, unreal.MaterialExpressionCollectionParameter, -680, 360)
     o_sp.set_editor_property("collection", mpc)
     o_sp.set_editor_property("parameter_name", "SnowParams")
+    o_wind = mat_lib.create_material_expression(omat, unreal.MaterialExpressionCollectionParameter, -680, 460)
+    o_wind.set_editor_property("collection", mpc)
+    o_wind.set_editor_property("parameter_name", "WindCloudParams")
+    o_seas = mat_lib.create_material_expression(omat, unreal.MaterialExpressionCollectionParameter, -680, 560)
+    o_seas.set_editor_property("collection", mpc)
+    o_seas.set_editor_property("parameter_name", "SeasonParams")
 
     o_hlsl = mat_lib.create_material_expression(omat, unreal.MaterialExpressionCustom, -300, -220)
     o_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    o_hlsl.set_editor_property("description", "AlpinePineSnowColor")
-    o_hlsl.set_editor_property("inputs", make_custom_inputs(["BaseTex", "Tint", "R", "WP", "WN", "SnowP"]))
+    o_hlsl.set_editor_property("description", "AlpinePineSnowSeasonColor")
+    o_hlsl.set_editor_property("inputs", make_custom_inputs(["BaseTex", "Tint", "R", "WP", "WN", "SnowP", "SeasonP"]))
     o_hlsl.set_editor_property("code", """
 float3 col = BaseTex.rgb * Tint.rgb * lerp(float3(0.84, 0.94, 0.80), float3(1.10, 1.04, 0.86), R);
-float aboveSnow = smoothstep(-2000.0, 14000.0, WP.z - SnowP.x);
+// Seasonal hook: golden European Larch / autumn foliage shift driven cleanly by SeasonParams.y
+float autumn = saturate(SeasonP.y) * smoothstep(0.25, 0.72, R);
+col = lerp(col, col * float3(1.48, 1.02, 0.34), autumn * 0.85);
+float aboveSnow = smoothstep(-2000.0, 14000.0, WP.z - (SnowP.x + SeasonP.z));
 float snowCap = aboveSnow * saturate(SnowP.y) * smoothstep(0.15, 0.72, WN.z) * 0.78;
 return lerp(col, float3(0.85, 0.90, 0.96), snowCap);
 """)
@@ -247,6 +267,7 @@ return lerp(col, float3(0.85, 0.90, 0.96), snowCap);
     must_connect_expr(o_wp, "", o_hlsl, "WP")
     must_connect_expr(o_wn, "", o_hlsl, "WN")
     must_connect_expr(o_sp, "", o_hlsl, "SnowP")
+    must_connect_expr(o_seas, "", o_hlsl, "SeasonP")
     must_connect_prop(o_hlsl, "", unreal.MaterialProperty.MP_BASE_COLOR)
 
     o_sss_c = mat_lib.create_material_expression(omat, unreal.MaterialExpressionConstant3Vector, -300, 40)
@@ -266,6 +287,24 @@ return lerp(col, float3(0.85, 0.90, 0.96), snowCap);
     if fb_pn:
         o_nor.texture = fb_pn
     must_connect_prop(o_nor, "", unreal.MaterialProperty.MP_NORMAL)
+
+    # Coherent pivot-safe canopy wind sway (gated cleanly by WPO disable distance on ISMs!)
+    o_wpo = mat_lib.create_material_expression(omat, unreal.MaterialExpressionCustom, -300, 460)
+    o_wpo.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    o_wpo.set_editor_property("description", "AlpineConiferWindWPO")
+    o_wpo.set_editor_property("inputs", make_custom_inputs(["WP", "T", "R", "WindP"]))
+    o_wpo.set_editor_property("code", """
+float windSpd = clamp(WindP.x, 0.8, 22.0);
+float2 dir2 = float2(sin(WindP.y), -cos(WindP.y));
+float phase = dot(WP.xy * 0.0018, dir2) - T * (0.9 + windSpd * 0.14) + R * 6.283;
+float sway = (sin(phase) * 0.65 + sin(phase * 2.17) * 0.35) * clamp(1.5 + windSpd * 0.55, 1.5, 11.0);
+return float3(dir2.x * sway, dir2.y * sway, 0.0);
+""")
+    must_connect_expr(o_wp, "", o_wpo, "WP")
+    must_connect_expr(o_time, "", o_wpo, "T")
+    must_connect_expr(o_rand, "", o_wpo, "R")
+    must_connect_expr(o_wind, "", o_wpo, "WindP")
+    must_connect_prop(o_wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
 
     mat_lib.recompile_material(omat)
     eal.save_asset(opath, only_if_is_dirty=False)
@@ -317,9 +356,19 @@ def build_weather_road_material(name, tex_dir, base_uv_mul, is_cobble, mpc):
         raise RuntimeError(f"Missing road textures in {tex_dir}")
 
     tc = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -920, -180)
-    uv_scale = mat_lib.create_material_expression(mat, unreal.MaterialExpressionMultiply, -720, -180)
-    uv_scale.set_editor_property("const_b", base_uv_mul)
-    must_connect_expr(tc, "", uv_scale, "A")
+    wpos = mat_lib.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -920, 120)
+    time_n = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTime, -920, 260)
+
+    # Decouple road aggregate tiling from variable road widths (5.1-9m) via world-space UVs!
+    uv_scale = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -700, -180)
+    uv_scale.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    uv_scale.set_editor_property("inputs", make_custom_inputs(["WP", "UV"]))
+    if is_cobble:
+        uv_scale.set_editor_property("code", f"return UV * {base_uv_mul:.3f};")
+    else:
+        uv_scale.set_editor_property("code", "return WP.xy / 190.0;")
+    must_connect_expr(wpos, "", uv_scale, "WP")
+    must_connect_expr(tc, "", uv_scale, "UV")
 
     s_d = mat_lib.create_material_expression(mat, unreal.MaterialExpressionTextureSample, -480, -320)
     s_d.texture = t_diff
@@ -335,8 +384,7 @@ def build_weather_road_material(name, tex_dir, base_uv_mul, is_cobble, mpc):
     s_n.sampler_type = unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
     must_connect_expr(uv_scale, "", s_n, "UVs")
 
-    wpos = mat_lib.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -720, 120)
-    snow_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -720, 260)
+    snow_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -720, 380)
     snow_p.set_editor_property("collection", mpc)
     snow_p.set_editor_property("parameter_name", "SnowParams")
 
@@ -350,24 +398,30 @@ float3 col = Diff.rgb;
 float rough = clamp(Rough.r, 0.35, 0.94);
 float isCobble = {cobble_flag};
 
-// Subtle dual tire-wear tracks on asphalt (center-left & center-right wheel paths)
-float laneDistL = abs(UV.x - 0.32);
-float laneDistR = abs(UV.x - 0.68);
-float wearTrack = (1.0 - isCobble) * saturate(1.0 - min(laneDistL, laneDistR) * 7.5);
+// Subtle dual tire-wear tracks & gutter drainage lows (unified puddle mask across albedo/rough/normal!)
+float laneDistL = abs(UV.x - 0.30);
+float laneDistR = abs(UV.x - 0.70);
+float rutMask = saturate(1.0 - min(laneDistL, laneDistR) * 7.5);
+float wearTrack = (1.0 - isCobble) * rutMask;
+float gutterMask = saturate(max(smoothstep(0.14, 0.02, UV.x), smoothstep(0.86, 0.98, UV.x)));
 col *= lerp(1.0, 0.88, wearTrack);
 rough = lerp(rough, rough * 0.84, wearTrack);
 
-// Subtle weathered road-edge dust/gravel darkening near outer borders
-float edgeFrac = max(smoothstep(0.14, 0.0, UV.x), smoothstep(0.86, 1.0, UV.x));
-col = lerp(col, col * float3(0.92, 0.90, 0.84), edgeFrac * 0.45);
+// Mortar crevice darkening on cobblestone (Via Tremola parallax feel without extra texture fetches)
+float stoneLuma = dot(Diff.rgb, float3(0.299, 0.587, 0.114));
+float cobbleAO = lerp(1.0, lerp(0.58, 1.04, saturate(stoneLuma * 1.9)), isCobble);
+col *= cobbleAO;
 
-// Live Weather Wetness & Reflective Rain Puddles (Hardware Lumen sky/mountain reflections!)
+// Subtle weathered road-edge dust/gravel darkening near outer borders
+col = lerp(col, col * float3(0.92, 0.90, 0.84), gutterMask * 0.45);
+
+// Live Weather Wetness & Drainage-Driven Rain Puddles (wheel ruts + gutter lows!)
 float wetness = saturate(SnowP.z);
 float puddleN = 0.5 + 0.5 * sin(WP.x * 0.0045 + sin(WP.y * 0.0052) * 2.1) * cos(WP.y * 0.0038 - WP.x * 0.0029);
-float puddleMask = smoothstep(0.56, 0.78, puddleN + wearTrack * 0.14) * wetness;
-col *= lerp(1.0, 0.52, wetness * 0.75);
+float puddleMask = smoothstep(0.58, 0.80, puddleN + rutMask * 0.22 + gutterMask * 0.18) * wetness;
+col *= lerp(1.0, 0.50, wetness * 0.76);
 rough = lerp(rough, 0.24, wetness * 0.85);
-rough = lerp(rough, 0.05, puddleMask);
+rough = lerp(rough, 0.04, puddleMask);
 
 // Winter shoulder snow dusting above live SnowLineZCm (center riding lanes stay plowed & grippy!)
 float aboveSnow = smoothstep(-1500.0, 12000.0, WP.z - SnowP.x) * saturate(SnowP.y);
@@ -395,19 +449,32 @@ return float4(col, rough);
     must_connect_expr(road_hlsl, "", out_r, "")
     must_connect_prop(out_r, "", unreal.MaterialProperty.MP_ROUGHNESS)
 
-    # Flatten normal slightly inside wet puddles for crisp mirror reflections!
+    # Flatten normal inside unified rut/gutter puddles + animated concentric raindrop ripples!
     n_hlsl = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -140, 200)
     n_hlsl.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    n_hlsl.set_editor_property("description", "PuddleFlatNormal")
-    n_hlsl.set_editor_property("inputs", make_custom_inputs(["N", "WP", "SnowP"]))
+    n_hlsl.set_editor_property("description", "PuddleFlatNormalWithRainRipples")
+    n_hlsl.set_editor_property("inputs", make_custom_inputs(["N", "UV", "WP", "T", "SnowP"]))
     n_hlsl.set_editor_property("code", """
 float wetness = saturate(SnowP.z);
+float rutMask = saturate(1.0 - min(abs(UV.x - 0.30), abs(UV.x - 0.70)) * 7.5);
+float gutterMask = saturate(max(smoothstep(0.14, 0.02, UV.x), smoothstep(0.86, 0.98, UV.x)));
 float puddleN = 0.5 + 0.5 * sin(WP.x * 0.0045 + sin(WP.y * 0.0052) * 2.1) * cos(WP.y * 0.0038 - WP.x * 0.0029);
-float puddleMask = smoothstep(0.56, 0.78, puddleN) * wetness;
-return normalize(lerp(N, float3(0.0, 0.0, 1.0), puddleMask * 0.90));
+float puddleMask = smoothstep(0.58, 0.80, puddleN + rutMask * 0.22 + gutterMask * 0.18) * wetness;
+float2 cell = floor(WP.xy / 45.0);
+float2 f = frac(WP.xy / 45.0) - 0.5;
+float rnd = frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+float phase = frac(T * 1.45 + rnd);
+float d = length(f);
+float ring = sin((d - phase * 0.45) * 42.0) * exp(-d * 7.5) * (1.0 - phase) * step(d, 0.48);
+float2 rDir = f / max(d, 0.001);
+float3 rippleN = normalize(float3(rDir.x * ring * 0.14, rDir.y * ring * 0.14, 1.0));
+float3 puddleTarget = lerp(float3(0.0, 0.0, 1.0), rippleN, saturate(wetness * 1.2));
+return normalize(lerp(N, puddleTarget, puddleMask * 0.92));
 """)
     must_connect_expr(s_n, "", n_hlsl, "N")
+    must_connect_expr(tc, "", n_hlsl, "UV")
     must_connect_expr(wpos, "", n_hlsl, "WP")
+    must_connect_expr(time_n, "", n_hlsl, "T")
     must_connect_expr(snow_p, "", n_hlsl, "SnowP")
     must_connect_prop(n_hlsl, "", unreal.MaterialProperty.MP_NORMAL)
 
@@ -938,16 +1005,16 @@ float f2 = 0.5 + 0.5 * sin(p.x * 13.7 - p.y * 11.3 + 1.2) * cos(p.y * 14.9 + p.x
 float f3 = 0.5 + 0.5 * sin(p.x * 29.3 + p.y * 23.1) * cos(p.y * 27.7 - p.x * 19.4);
 float shape = f1 * 0.58 + f2 * 0.28 + f3 * 0.14;
 
-// Vertical cumulus profile (flat cloud base ~2400m, billowy rounded tops up to ~7600m)
-float normH = saturate((WP.z - 240000.0) / 480000.0);
+// Vertical cumulus profile aligned with VolumetricCloudComponent (base 2.8km, height 5.0km -> top 7.8km)
+float normH = saturate((WP.z - 280000.0) / 500000.0);
 float hProfile = smoothstep(0.0, 0.16, normH) * smoothstep(1.0, 0.42, normH);
 
 float thresh = lerp(0.76, 0.26, cover);
 float density = saturate((shape - thresh) / max(0.18, 1.0 - thresh)) * hProfile;
-float extinction = density * lerp(0.008, 0.032, cover);
+float extinction = clamp(density * lerp(0.008, 0.032, cover), 0.0, 0.08);
 
 // Stormy blue-gray cloud albedo under heavy cover, crisp bright white cumulus in fair Alpine sun!
-float3 cloudAlb = lerp(float3(0.96, 0.97, 0.99), float3(0.58, 0.63, 0.72), smoothstep(0.55, 0.95, cover));
+float3 cloudAlb = clamp(lerp(float3(0.96, 0.97, 0.99), float3(0.58, 0.63, 0.72), smoothstep(0.55, 0.95, cover)), 0.0, 1.0);
 return float4(cloudAlb, extinction);
 """)
     must_connect_expr(wpos, "", cloud_hlsl, "WP")

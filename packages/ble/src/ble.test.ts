@@ -426,4 +426,82 @@ describe('BleDeviceManager ERG Mode & Status', () => {
       }
     }
   });
+
+  it('does not flood GATT writes while stationary on non-asphalt surfaces', async () => {
+    const mgr = new BleDeviceManager();
+    const writes: Uint8Array[] = [];
+    const internal = mgr as unknown as {
+      trainerStatus: { state: string; roadFeelEnabled: boolean };
+      ftmsControlChar: {
+        writeValueWithoutResponse: (d: Uint8Array) => Promise<void>;
+        properties: { writeWithoutResponse: boolean };
+      };
+      tacxFecWriteChar: {
+        writeValueWithoutResponse: (d: Uint8Array) => Promise<void>;
+        properties: { writeWithoutResponse: boolean };
+      };
+      lastSentGradePct: number;
+      lastSentHeadwindMs: number;
+      lastSentSurface: string;
+      lastSimSentMs: number;
+    };
+    internal.trainerStatus.state = 'connected';
+    internal.trainerStatus.roadFeelEnabled = true;
+    const sink = {
+      properties: { writeWithoutResponse: true },
+      writeValueWithoutResponse: async (d: Uint8Array) => {
+        writes.push(d);
+      },
+    };
+    internal.ftmsControlChar = sink;
+    internal.tacxFecWriteChar = sink;
+    internal.lastSentGradePct = 4.0;
+    internal.lastSentHeadwindMs = 0;
+    internal.lastSentSurface = 'asphalt';
+    internal.lastSimSentMs = performance.now();
+
+    for (let i = 0; i < 10; i++) {
+      mgr.sendSimulationTarget({
+        effectiveGrade: 0.04,
+        headwindMs: 0,
+        crr: 0.0095,
+        cw: 0.21,
+        surface: 'cobblestone',
+        speedMs: 0,
+      });
+      await Promise.resolve();
+    }
+    expect(writes).toHaveLength(0);
+  });
+
+  it('tracks power-channel freshness independently from speed-only channels', () => {
+    const mgr = new BleDeviceManager();
+    const oldMs = Date.now() - 5000;
+    const freshMs = Date.now();
+    mgr.ingestTrainerTelemetry('cps', 250, null, null, undefined, oldMs);
+    mgr.ingestTrainerTelemetry('ftms', null, null, 31.2, undefined, freshMs);
+    expect(mgr.getLivePowerW()).toBe(0);
+  });
+
+  it('exposes trainer-rebroadcast HR when no dedicated strap is paired and keeps FTMS average power separate', () => {
+    // Bit 0=0 (speed), Bit 7=0x0080 (avg power only), Bit 9=0x0200 (HR)
+    const buf = new ArrayBuffer(7);
+    const v = new DataView(buf);
+    v.setUint16(0, 0x0080 | 0x0200, true);
+    v.setUint16(2, 3000, true);
+    v.setInt16(4, 210, true); // Average Power
+    v.setUint8(6, 147); // HR
+    const parsed = parseIndoorBikeData(v);
+    expect(parsed.powerW).toBeNull();
+    expect(parsed.averagePowerW).toBe(210);
+    expect(parsed.heartRateBpm).toBe(147);
+
+    const mgr = new BleDeviceManager();
+    const internal = mgr as unknown as {
+      onFtmsIndoorBikeData: (ev: { target: { value: DataView } }) => void;
+    };
+    internal.onFtmsIndoorBikeData({ target: { value: v } });
+    expect(mgr.getLiveHeartRateBpm()).toBe(147);
+    mgr.dispose();
+  });
 });

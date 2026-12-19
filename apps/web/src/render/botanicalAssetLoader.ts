@@ -20,6 +20,7 @@ export interface PolyHavenGltfAsset {
   map: THREE.Texture | null;
   normalMap: THREE.Texture | null;
   roughnessMap: THREE.Texture | null;
+  alphaMap: THREE.Texture | null;
   dispose: () => void;
 }
 
@@ -293,6 +294,7 @@ export async function loadPolyHavenGltfAsset(
   url: string,
   targetMaxDimM: number,
   anchorBottom = true,
+  alphaMapUrl?: string,
 ): Promise<PolyHavenGltfAsset | null> {
   if (typeof window === 'undefined' || !window.location?.protocol?.startsWith('http')) {
     return null;
@@ -341,16 +343,31 @@ export async function loadPolyHavenGltfAsset(
       map.anisotropy = 4;
     }
 
+    let alphaMap: THREE.Texture | null = null;
+    if (alphaMapUrl) {
+      try {
+        alphaMap = await new THREE.TextureLoader().loadAsync(alphaMapUrl);
+        alphaMap.flipY = false; // Align with glTF UV convention
+        alphaMap.colorSpace = THREE.NoColorSpace;
+        alphaMap.anisotropy = 4;
+      } catch (err) {
+        console.warn(`[AlpenRide] Optional alpha mask skipped (${alphaMapUrl}):`, err);
+        alphaMap = null;
+      }
+    }
+
     return {
       geometry: geom,
       map,
       normalMap,
       roughnessMap,
+      alphaMap,
       dispose: () => {
         geom.dispose();
         map?.dispose();
         normalMap?.dispose();
         roughnessMap?.dispose();
+        alphaMap?.dispose();
       },
     };
   } catch (err) {

@@ -16,7 +16,10 @@ public sealed class LanCertificateTests
             Assert.True(File.Exists(first.PfxPath));
             Assert.True(File.Exists(first.CerPath));
             Assert.True(first.Certificate.HasPrivateKey);
-            Assert.True(first.Certificate.NotAfter > DateTimeOffset.UtcNow.AddYears(4));
+            Assert.True(first.Certificate.NotAfter > DateTimeOffset.UtcNow.AddDays(365));
+            Assert.True(first.Certificate.NotAfter <= DateTimeOffset.UtcNow.AddYears(3));
+            Assert.False(string.IsNullOrWhiteSpace(first.Sha256Fingerprint));
+            Assert.True(File.Exists(Path.Combine(tempDir, "alpenride-lan.pwd")));
 
             var sanExt = first.Certificate.Extensions["2.5.29.17"];
             Assert.NotNull(sanExt);

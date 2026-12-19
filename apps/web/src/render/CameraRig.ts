@@ -1455,4 +1455,30 @@ export class CameraRig {
       this.cockpitGroup.visible = false;
     }
   }
+
+  public dispose(): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+    const collect = (obj: THREE.Object3D) => {
+      obj.traverse((node) => {
+        if (node instanceof THREE.Mesh || node instanceof THREE.Line || node instanceof THREE.Points) {
+          if (node.geometry) geometries.add(node.geometry);
+          const mats = Array.isArray(node.material) ? node.material : [node.material];
+          for (const m of mats) {
+            if (!m) continue;
+            materials.add(m);
+            for (const val of Object.values(m)) {
+              if (val instanceof THREE.Texture) textures.add(val);
+            }
+          }
+        }
+      });
+    };
+    collect(this.riderGroup);
+    collect(this.cockpitGroup);
+    for (const g of geometries) g.dispose();
+    for (const m of materials) m.dispose();
+    for (const t of textures) t.dispose();
+  }
 }

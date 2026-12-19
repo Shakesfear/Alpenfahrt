@@ -37,7 +37,27 @@ import {
   vec4,
 } from 'three/tsl';
 import { SHARED_AERIAL_UNIFORMS } from './aerialPerspective.js';
-import { createInPlaceScannedTexture, SCANNED_PBR_URLS } from './scannedPbrAssets.js';
+import {
+  createInPlaceScannedTexture,
+  isKtx2SupportReady,
+  loadOptionalKtx2Texture,
+  SCANNED_KTX2_URLS,
+  SCANNED_PBR_URLS,
+} from './scannedPbrAssets.js';
+
+const buildingKtx2Upgraders = new WeakMap<THREE.Material, () => Promise<number>>();
+
+/**
+ * Atomically upgrades a SwissBuildings3D material's roof & stucco TextureNodes to
+ * hardware-compressed 1024x1024 KTX2 UASTC textures (zero shader recompile, JPG fallback retained).
+ */
+export function upgradeSwissBuildingsTexturesToKtx2(
+  mat: THREE.Material | null,
+): Promise<number> {
+  if (!mat) return Promise.resolve(0);
+  const upgrader = buildingKtx2Upgraders.get(mat);
+  return upgrader ? upgrader() : Promise.resolve(0);
+}
 
 export interface SwissBuildingsTslUniforms {
   uOriginElevationM: ReturnType<typeof uniform<number>>;
@@ -94,6 +114,11 @@ export function createSwissBuildings3DMaterial(
     srgb: true,
     fallbackFill: '#e8e6e1',
   });
+  const roofTexNode = texture(scannedRoofTex);
+  const stuccoTexNode = texture(scannedStuccoTex);
+  const ktx2Owned: THREE.CompressedTexture[] = [];
+  let matDisposed = false;
+  let ktx2Started = false;
 
   // Evaluate the full architectural surface once in a single TSL Fn returning packed data:
   // Actually compute shared outputs cleanly via one structured TSL shader graph!
@@ -129,7 +154,7 @@ export function createSwissBuildings3DMaterial(
     If(isRoof.greaterThan(0.5), () => {
       // Real photo-scanned Swiss terracotta clay roof tiles + alpine slate variation
       const roofUv = positionWorld.xz.mul(0.32);
-      const scannedRoof = texture(scannedRoofTex, roofUv).rgb;
+      const scannedRoof = roofTexNode.sample(roofUv).rgb;
       const tileUv = positionWorld.xz.mul(2.3);
       const row = floor(tileUv.y);
       const stagger = mod(row, 2.0).mul(0.5);
@@ -168,8 +193,10 @@ export function createSwissBuildings3DMaterial(
       const plasterGrain = plasterN0.sub(0.5).mul(0.07);
 
       const isAlpineTimber = absEle.greaterThan(1050.0).and(bSeed.lessThan(0.62)).or(bSeed.lessThan(0.09));
-      const isStone = absEle.greaterThan(1850.0).and(bSeed.greaterThan(0.62));
+      const isTicinoStone = absEle.greaterThan(1480.0).and(bSeed.greaterThan(0.72)).or(absEle.greaterThan(1850.0).and(bSeed.greaterThan(0.62)));
+      const isEngadinPlaster = absEle.greaterThan(1350.0).and(bSeed.greaterThanEqual(0.55)).and(bSeed.lessThanEqual(0.72));
       const isModernSwiss = absEle.lessThan(920.0).and(bSeed.greaterThan(0.34));
+      const isStone = isTicinoStone;
 
       const wallCol = vec3(0.93, 0.92, 0.89).toVar();
 
@@ -180,14 +207,22 @@ export function createSwissBuildings3DMaterial(
         const sfY = fract(wallV.mul(2.6));
         const sfX = fract(sOffX);
         const mortar = smoothstep(0.0, 0.09, sfY).mul(smoothstep(0.0, 0.08, sfX));
-        const sv = float(0.44).add(bHash21Tsl(vec2(sCol, sRow)).mul(0.16));
-        wallCol.assign(vec3(sv.add(0.02), sv.add(0.01), sv).mul(float(0.68).add(mortar.mul(0.32))));
+        const sv = float(0.42).add(bHash21Tsl(vec2(sCol, sRow)).mul(0.18));
+        // Ticino gneiss stonework cool-grey mineral variation
+        wallCol.assign(vec3(sv.add(0.015), sv.add(0.012), sv.add(0.008)).mul(float(0.68).add(mortar.mul(0.32))));
         outNormPerturb.assign(
           vec2(
             float(0.5).sub(sfX).mul(float(1.0).sub(smoothstep(0.06, 0.16, min(sfX, float(1.0).sub(sfX))))),
             float(0.5).sub(sfY).mul(float(1.0).sub(smoothstep(0.08, 0.18, min(sfY, float(1.0).sub(sfY))))),
           ).mul(0.65),
         );
+      }).ElseIf(isEngadinPlaster, () => {
+        // Engadin thick lime-plaster facade with subtle sgraffito band near floor heights
+        const stuccoSample = stuccoTexNode.sample(vec2(wallU, wallV).mul(0.24)).rgb;
+        const sgraffBand = smoothstep(0.18, 0.24, abs(fract(wallV.div(3.0)).sub(0.04)));
+        const engTint = mix(vec3(0.92, 0.89, 0.82), vec3(0.84, 0.80, 0.72), bSeed2.mul(0.6));
+        wallCol.assign(engTint.mul(mix(vec3(0.76, 0.74, 0.70), vec3(1.0, 1.0, 1.0), sgraffBand)).mul(float(0.82).add(stuccoSample.r.mul(0.28))));
+        outNormPerturb.assign(vec2(plasterN0.sub(plasterNx), plasterN0.sub(plasterNy)).mul(2.1));
       }).ElseIf(isAlpineTimber, () => {
         const plankIdx = floor(wallV.mul(4.4));
         const plankF = fract(wallV.mul(4.4));
@@ -204,7 +239,7 @@ export function createSwissBuildings3DMaterial(
         outNormPerturb.assign(mix(woodBump, stuccoBump, groundPlaster));
       }).Else(() => {
         // Real photo-scanned Swiss stucco plaster micro-texture tinted for modern white/grey vs classic warm stucco
-        const stuccoSample = texture(scannedStuccoTex, vec2(wallU, wallV).mul(0.28)).rgb;
+        const stuccoSample = stuccoTexNode.sample(vec2(wallU, wallV).mul(0.28)).rgb;
         const stuccoDetail = mix(vec3(1.0, 1.0, 1.0), stuccoSample.div(vec3(0.78, 0.77, 0.75)), 0.55);
         const tintWhite = vec3(0.95, 0.95, 0.93);
         const tintModernGrey = vec3(0.78, 0.79, 0.80);
@@ -445,13 +480,23 @@ export function createSwissBuildings3DMaterial(
   );
   mat.normalNode = transformNormalToView(perturbedNorm);
 
-  // Warm multi-temperature dusk/night Swiss chalet window glow (deterministic per window bay!)
+  // Warm multi-temperature dusk/night Swiss chalet window glow aligned identically with daytime bay margins!
   const bIdGlow = floor(aBldgId.add(0.5));
-  const bayCell = vec2(floor(aWallBounds.x.div(2.55)), floor(aWallBounds.z.div(3.0)));
+  const gEdgeMargin = float(0.45);
+  const gUsableW = max(float(0.0), aWallBounds.y.sub(gEdgeMargin.mul(2.0)));
+  const gNumBays = max(float(1.0), floor(gUsableW.div(2.55)));
+  const gBayW = gUsableW.div(gNumBays);
+  const gBayU = aWallBounds.x.sub(gEdgeMargin).div(gBayW);
+  const gBayV = aWallBounds.z.sub(0.15).div(3.0);
+  const gInBounds = step(gEdgeMargin, aWallBounds.x)
+    .mul(step(gEdgeMargin, aWallBounds.y.sub(aWallBounds.x)))
+    .mul(step(0.55, aWallBounds.z))
+    .mul(step(0.62, aWallBounds.w));
+  const bayCell = vec2(floor(gBayU), floor(gBayV));
   const bPair = vec2(mod(bIdGlow, 257.0), floor(bIdGlow.div(257.0)).add(1.0));
   const glowRand = bHash21Tsl(bayCell.mul(7.3).add(bPair));
   const tempRand = bHash21Tsl(bayCell.mul(13.1).add(bPair.mul(2.3)));
-  const litWindow = step(0.38, glowRand).mul(winMask);
+  const litWindow = step(0.38, glowRand).mul(winMask).mul(gInBounds);
   const lampColor = mix(
     vec3(1.0, 0.68, 0.30), // cozy 2600K chalet tungsten
     vec3(1.0, 0.88, 0.64), // warm 3400K Swiss living room LED
@@ -460,6 +505,35 @@ export function createSwissBuildings3DMaterial(
   const roomIntensity = float(0.55).add(glowRand.mul(0.65));
   mat.emissiveNode = lampColor.mul(litWindow).mul(roomIntensity).mul(uniforms.uWindowGlow);
 
+  buildingKtx2Upgraders.set(mat, async () => {
+    if (ktx2Started || matDisposed || !isKtx2SupportReady()) return 0;
+    ktx2Started = true;
+    const jobs: ReadonlyArray<[ReturnType<typeof texture>, string, boolean]> = [
+      [roofTexNode, SCANNED_KTX2_URLS.roofDiff, true],
+      [stuccoTexNode, SCANNED_KTX2_URLS.stuccoDiff, true],
+    ];
+    let upgraded = 0;
+    for (const [node, url, srgb] of jobs) {
+      const ktxTex = await loadOptionalKtx2Texture(url, srgb);
+      if (!ktxTex) continue;
+      if (matDisposed) {
+        ktxTex.dispose();
+        return upgraded;
+      }
+      ktx2Owned.push(ktxTex);
+      node.value = ktxTex;
+      upgraded++;
+    }
+    return upgraded;
+  });
+
+  mat.userData['disposeTextures'] = () => {
+    matDisposed = true;
+    for (const kt of ktx2Owned) kt.dispose();
+    ktx2Owned.length = 0;
+    scannedRoofTex.dispose();
+    scannedStuccoTex.dispose();
+  };
   return mat;
 }
 

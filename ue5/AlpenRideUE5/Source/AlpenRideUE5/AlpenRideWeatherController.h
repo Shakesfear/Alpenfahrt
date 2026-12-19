@@ -65,6 +65,7 @@ protected:
 private:
     void BuildStarfieldAndPrecip();
     void UpdateWeatherMPC();
+    void ComputeAlpineSolarAngles(float LocalHour, bool bUseLiveDate, float& OutElevDeg, float& OutAzimDeg) const;
     void ApplyWeather(const FAlpenRideWeatherState& Weather);
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
@@ -85,6 +86,8 @@ private:
     int32 PendingSkyRecaptureFrames = 0;
 
     FAlpenRideWeatherState CachedWeather;
+    double RouteOriginLat = 46.5284;
+    double RouteOriginLon = 8.6092;
     double RouteOriginElevationM = 1175.0;
     double RiderElevationM = 1175.0;
     double LastFogAnchorZ = -1e9;

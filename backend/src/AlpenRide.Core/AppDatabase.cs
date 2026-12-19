@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -11,6 +13,7 @@ public sealed class AppDatabase : IDisposable
 {
     private readonly SqliteConnection _conn;
     private readonly object _sync = new();
+    private readonly byte[] _secretKey;
 
     public AppDatabase(string dbPath = ":memory:")
     {
@@ -19,10 +22,11 @@ public sealed class AppDatabase : IDisposable
             var dir = Path.GetDirectoryName(Path.GetFullPath(dbPath));
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         }
+        _secretKey = LoadOrCreateSecretKey(dbPath);
 
         var connStr = dbPath == ":memory:"
             ? "Data Source=:memory:"
-            : $"Data Source={dbPath};Cache=Shared";
+            : $"Data Source={dbPath};";
 
         _conn = new SqliteConnection(connStr);
         _conn.Open();
@@ -30,7 +34,7 @@ public sealed class AppDatabase : IDisposable
         using var pragma = _conn.CreateCommand();
         pragma.CommandText = dbPath == ":memory:"
             ? "PRAGMA synchronous = NORMAL;"
-            : "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
+            : "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;";
         pragma.ExecuteNonQuery();
 
         InitSchema();
@@ -240,8 +244,42 @@ public sealed class AppDatabase : IDisposable
         }
     }
 
+    private static readonly HashSet<string> AllowedCacheTables = new(StringComparer.Ordinal)
+    {
+        "overpass_cache", "weather_cache", "buildings_cache",
+    };
+
+    private static readonly HashSet<string> AllowedCacheKeyCols = new(StringComparer.Ordinal)
+    {
+        "corridor_key", "grid_key", "bbox_key",
+    };
+
+    private static void ValidateCacheTable(string table, string keyCol)
+    {
+        if (!AllowedCacheTables.Contains(table) || !AllowedCacheKeyCols.Contains(keyCol))
+            throw new ArgumentException($"Unsupported cache target: {table}.{keyCol}");
+    }
+
+    public int PruneExpiredCache()
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        int removed = 0;
+        lock (_sync)
+        {
+            foreach (var tbl in new[] { "overpass_cache", "weather_cache", "buildings_cache", "map_tiles_cache" })
+            {
+                using var cmd = _conn.CreateCommand();
+                cmd.CommandText = $"DELETE FROM {tbl} WHERE expires_at < $now";
+                cmd.Parameters.AddWithValue("$now", now);
+                removed += cmd.ExecuteNonQuery();
+            }
+        }
+        return removed;
+    }
+
     public string? GetExpiringJson(string table, string keyCol, string key)
     {
+        ValidateCacheTable(table, keyCol);
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         lock (_sync)
         {
@@ -252,13 +290,22 @@ public sealed class AppDatabase : IDisposable
             if (!reader.Read()) return null;
             var json = reader.GetString(0);
             var exp = reader.GetInt64(1);
-            if (now > exp) return null;
+            reader.Close();
+            if (now > exp)
+            {
+                using var del = _conn.CreateCommand();
+                del.CommandText = $"DELETE FROM {table} WHERE {keyCol} = $k";
+                del.Parameters.AddWithValue("$k", key);
+                del.ExecuteNonQuery();
+                return null;
+            }
             return json;
         }
     }
 
     public void PutExpiringJson(string table, string keyCol, string key, string json, long ttlMs)
     {
+        ValidateCacheTable(table, keyCol);
         var exp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + ttlMs;
         lock (_sync)
         {
@@ -285,7 +332,15 @@ public sealed class AppDatabase : IDisposable
             cmd.Parameters.AddWithValue("$k", tileKey);
             using var reader = cmd.ExecuteReader();
             if (!reader.Read()) return null;
-            if (now > reader.GetInt64(2)) return null;
+            if (now > reader.GetInt64(2))
+            {
+                reader.Close();
+                using var del = _conn.CreateCommand();
+                del.CommandText = "DELETE FROM map_tiles_cache WHERE tile_key = $k";
+                del.Parameters.AddWithValue("$k", tileKey);
+                del.ExecuteNonQuery();
+                return null;
+            }
             var ct = reader.GetString(0);
             var bytes = (byte[])reader.GetValue(1);
             return (ct, bytes);
@@ -920,7 +975,71 @@ public sealed class AppDatabase : IDisposable
         return updated;
     }
 
-    // === Strava OAuth2 & Sync State Persistence ===
+    // === Strava OAuth2 & Sync State Persistence (AES-256-GCM secret encryption at rest) ===
+    private const string EncryptedPrefix = "aesgcm:v1:";
+
+    private static byte[] LoadOrCreateSecretKey(string dbPath)
+    {
+        var envKey = Environment.GetEnvironmentVariable("ALPENRIDE_SECRET_KEY");
+        if (!string.IsNullOrWhiteSpace(envKey))
+        {
+            return SHA256.HashData(Encoding.UTF8.GetBytes(envKey));
+        }
+        if (dbPath == ":memory:")
+        {
+            return RandomNumberGenerator.GetBytes(32);
+        }
+        var keyDir = Path.GetDirectoryName(Path.GetFullPath(dbPath)) ?? Directory.GetCurrentDirectory();
+        var keyPath = Path.Combine(keyDir, ".alpenride-secrets.key");
+        if (File.Exists(keyPath))
+        {
+            try
+            {
+                var existing = Convert.FromBase64String(File.ReadAllText(keyPath).Trim());
+                if (existing.Length == 32) return existing;
+            }
+            catch
+            {
+                // Regenerate below if corrupted
+            }
+        }
+        var key = RandomNumberGenerator.GetBytes(32);
+        File.WriteAllText(keyPath, Convert.ToBase64String(key));
+        return key;
+    }
+
+    private string EncryptSecretPayload(string plaintext)
+    {
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var ptBytes = Encoding.UTF8.GetBytes(plaintext);
+        var ctBytes = new byte[ptBytes.Length];
+        var tag = new byte[16];
+        using var aes = new AesGcm(_secretKey, 16);
+        aes.Encrypt(nonce, ptBytes, ctBytes, tag);
+        var packed = new byte[12 + 16 + ctBytes.Length];
+        Buffer.BlockCopy(nonce, 0, packed, 0, 12);
+        Buffer.BlockCopy(tag, 0, packed, 12, 16);
+        Buffer.BlockCopy(ctBytes, 0, packed, 28, ctBytes.Length);
+        return EncryptedPrefix + Convert.ToBase64String(packed);
+    }
+
+    private string DecryptSecretPayload(string stored)
+    {
+        if (!stored.StartsWith(EncryptedPrefix, StringComparison.Ordinal))
+        {
+            return stored; // Legacy plaintext row backward compatibility
+        }
+        var packed = Convert.FromBase64String(stored.Substring(EncryptedPrefix.Length));
+        if (packed.Length < 28) throw new CryptographicException("Invalid encrypted secret payload.");
+        var nonce = packed.AsSpan(0, 12);
+        var tag = packed.AsSpan(12, 16);
+        var ct = packed.AsSpan(28);
+        var pt = new byte[ct.Length];
+        using var aes = new AesGcm(_secretKey, 16);
+        aes.Decrypt(nonce, ct, tag, pt);
+        return Encoding.UTF8.GetString(pt);
+    }
+
     public StravaAuthRecord GetStravaAuth()
     {
         lock (_sync)
@@ -930,8 +1049,23 @@ public sealed class AppDatabase : IDisposable
             var raw = cmd.ExecuteScalar() as string;
             if (!string.IsNullOrEmpty(raw))
             {
-                var parsed = JsonSerializer.Deserialize<StravaAuthRecord>(raw, AlpenJson.Options);
-                if (parsed != null) return parsed;
+                try
+                {
+                    var json = DecryptSecretPayload(raw);
+                    var parsed = JsonSerializer.Deserialize<StravaAuthRecord>(json, AlpenJson.Options);
+                    if (parsed != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(parsed.ClientId))
+                            parsed.ClientId = Environment.GetEnvironmentVariable("STRAVA_CLIENT_ID") ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(parsed.ClientSecret))
+                            parsed.ClientSecret = Environment.GetEnvironmentVariable("STRAVA_CLIENT_SECRET") ?? string.Empty;
+                        return parsed;
+                    }
+                }
+                catch
+                {
+                    // Treat undecryptable row as unconfigured instead of crashing startup
+                }
             }
             return new StravaAuthRecord
             {
@@ -944,6 +1078,7 @@ public sealed class AppDatabase : IDisposable
     public void SaveStravaAuth(StravaAuthRecord auth)
     {
         var json = JsonSerializer.Serialize(auth, AlpenJson.Options);
+        var encrypted = EncryptSecretPayload(json);
         lock (_sync)
         {
             using var cmd = _conn.CreateCommand();
@@ -952,7 +1087,7 @@ public sealed class AppDatabase : IDisposable
                 VALUES (1, $j, $t)
                 ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at
                 """;
-            cmd.Parameters.AddWithValue("$j", json);
+            cmd.Parameters.AddWithValue("$j", encrypted);
             cmd.Parameters.AddWithValue("$t", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             cmd.ExecuteNonQuery();
         }

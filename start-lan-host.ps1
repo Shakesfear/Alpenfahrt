@@ -43,7 +43,7 @@ Write-Host ''
 $env:LAN_HOST = '1'
 $env:PORT = "$HttpPort"
 $env:HTTPS_PORT = "$HttpsPort"
-$env:CYCLING_DB_PATH = (Join-Path $RepoRoot 'apps\api\data\cycling-cache.sqlite')
+$env:CYCLING_DB_PATH = (Join-Path $RepoRoot 'data\cycling-cache.sqlite')
 $env:WEB_DIST_DIR = (Join-Path $RepoRoot 'apps\web\dist')
 
 dotnet $ApiDll

@@ -22,6 +22,9 @@ coverage/
 .cache/
 *.pfx
 *.cer
+*.pwd
+*.key
+data/
 apps/api/data/certs/
 
 # Env & OS

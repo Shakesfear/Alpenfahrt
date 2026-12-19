@@ -8,6 +8,7 @@ export interface IndoorBikeData {
   speedKmh: number | null;
   cadenceRpm: number | null;
   powerW: number | null;
+  averagePowerW: number | null;
   resistanceLevel: number | null;
   heartRateBpm: number | null;
 }
@@ -37,6 +38,7 @@ export function parseIndoorBikeData(data: DataView): IndoorBikeData {
     speedKmh: null,
     cadenceRpm: null,
     powerW: null,
+    averagePowerW: null,
     resistanceLevel: null,
     heartRateBpm: null,
   };
@@ -79,12 +81,9 @@ export function parseIndoorBikeData(data: DataView): IndoorBikeData {
     result.powerW = Math.max(0, data.getInt16(offset, true));
     offset += 2;
   }
-  // Bit 7: Average Power present (sint16)
+  // Bit 7: Average Power present (sint16) — keep separate so stopping never keeps powerW > 0
   if ((flags & 0x0080) !== 0 && canRead(2)) {
-    const avgP = Math.max(0, data.getInt16(offset, true));
-    if (result.powerW === null) {
-      result.powerW = avgP;
-    }
+    result.averagePowerW = Math.max(0, data.getInt16(offset, true));
     offset += 2;
   }
   // Bit 8: Expended Energy present (uint16 total + uint16/hr + uint8/min = 5 bytes)

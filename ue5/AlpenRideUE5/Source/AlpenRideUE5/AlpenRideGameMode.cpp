@@ -3,6 +3,7 @@
 #include "AlpenRideRoadBuilderActor.h"
 #include "AlpenRideLivingWorldActor.h"
 #include "AlpenRideWeatherController.h"
+#include "AlpenRideMathHelpers.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
 #include "CesiumUrlTemplateRasterOverlay.h"
@@ -65,16 +66,9 @@ void AAlpenRideGameMode::StartPlay()
             DLC->SetAtmosphereSunLightIndex(0);
             DLC->LightSourceAngle = 0.72f;
             DLC->SetVolumetricScatteringIntensity(0.85f);
-            DLC->bEnableLightShaftOcclusion = true;
-            DLC->bEnableLightShaftBloom = true;
             DLC->CastShadows = true;
             DLC->ContactShadowLength = 0.08f;
             DLC->ContactShadowCastingIntensity = 0.85f;
-            DLC->DynamicShadowDistanceMovableLight = 36000.0f;
-            DLC->DynamicShadowCascades = 4;
-            DLC->CascadeDistributionExponent = 2.6f;
-            DLC->ShadowBias = 0.45f;
-            DLC->ShadowSlopeBias = 0.55f;
         }
     }
 
@@ -92,7 +86,7 @@ void AAlpenRideGameMode::StartPlay()
         SLC->RecaptureSky();
     }
 
-    // 4. Ray-Marched 3D Volumetric Alpine Clouds (Engine multi-scattering material — avoids NaN blackouts!)
+    // 4. Ray-Marched 3D Volumetric Alpine Clouds (Engine multi-scattering material — avoids NaN blackouts from custom MD_VOLUME!)
     AVolumetricCloud* Clouds = World->SpawnActor<AVolumetricCloud>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
     if (Clouds)
     {
@@ -119,15 +113,22 @@ void AAlpenRideGameMode::StartPlay()
         Fog->GetComponent()->SetFogMaxOpacity(0.42f);
         Fog->GetComponent()->SetFogInscatteringColor(FLinearColor(0.50f, 0.72f, 0.96f));
         Fog->GetComponent()->SetVolumetricFog(true);
+        Fog->GetComponent()->SetVolumetricFogDistance(32000.0f);
         Fog->GetComponent()->SetVolumetricFogScatteringDistribution(0.25f);
     }
 
-    // 6. Cinematic ACES Filmic PostProcessVolume (rich contrast, vivid Alpine color, SSAO grounding, zero motion blur!)
+    // 6. Cinematic ACES Filmic PostProcessVolume (rich contrast, vivid Alpine color, SSAO grounding, smooth eye adaptation, zero motion blur!)
     APostProcessVolume* PPV = World->SpawnActor<APostProcessVolume>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
     if (PPV)
     {
         PPV->bUnbound = true;
         FPostProcessSettings& S = PPV->Settings;
+        S.bOverride_AutoExposureMethod = true;
+        S.AutoExposureMethod = EAutoExposureMethod::AEM_Histogram;
+        S.bOverride_AutoExposureSpeedUp = true;
+        S.AutoExposureSpeedUp = 2.6f;
+        S.bOverride_AutoExposureSpeedDown = true;
+        S.AutoExposureSpeedDown = 1.4f;
         S.bOverride_AutoExposureBias = true;
         S.AutoExposureBias = -0.05f;
         S.bOverride_BloomIntensity = true;
@@ -152,10 +153,12 @@ void AAlpenRideGameMode::StartPlay()
         S.VignetteIntensity = 0.18f;
     }
 
-    // Silence yellow dev HUD warnings (e.g. RT pool) so the RTX 5090 stream is 100% cinematic
+    // Hide viewport-corner debug text in streamed video (VSM/texture warnings still log to AlpenRideUE5.log!)
     if (GEngine)
     {
         GEngine->Exec(World, TEXT("DisableAllScreenMessages"));
+        // Avoid PixelCapture GPU fence deadlock under DX12 + Lumen / RenderOffScreen
+        GEngine->Exec(World, TEXT("PixelStreaming2.CaptureUseFence 0"));
     }
 
     // 7. Cesium Georeference centered on Switzerland (swisstopo terrain & buildings use orthometric height directly: +0.0m!)
@@ -215,7 +218,9 @@ void AAlpenRideGameMode::StartPlay()
             SwissTerrain, TEXT("SwissLandcoverMaskOverlay"));
         if (LandcoverMask)
         {
-            LandcoverMask->TemplateUrl = TEXT("http://127.0.0.1:3001/api/landcover/{z}/{x}/{reverseY}.png");
+            LandcoverMask->TemplateUrl = FString::Printf(
+                TEXT("%s/api/landcover/{z}/{x}/{reverseY}.png"),
+                *AlpenRideMath::GetApiBaseUrl());
             LandcoverMask->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
             LandcoverMask->MaterialLayerKey = TEXT("Overlay1");
             LandcoverMask->MinimumLevel = 12;
