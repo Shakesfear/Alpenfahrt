@@ -22,6 +22,29 @@ struct FSwissTrafficVehicle
     uint8 Style = 0;         // 0=Silver Sedan, 1=Dark Sedan, 2=White Van, 3=Yellow Swiss PostBus
 };
 
+struct FAlpineBird
+{
+    double AnchorDistM = 0.0;
+    float AnchorLatM = 0.0f;
+    float HeightM = 45.0f;
+    float OrbitRadiusM = 28.0f;
+    float OrbitSpeedRad = 0.35f;
+    float PhaseRad = 0.0f;
+    float WingSpanM = 1.6f;
+    float FlapFreqHz = 3.8f;
+    uint8 Species = 0; // 0=Soaring buzzard/chough, 1=Darting meadow swallow
+};
+
+struct FAlpineAnimal
+{
+    FVector GroundPos = FVector::ZeroVector;
+    float YawDeg = 0.0f;
+    float Scale = 1.0f;
+    float GrazePhase = 0.0f;
+    float GrazeSpeed = 0.32f;
+    uint8 Kind = 0; // 0=Braunvieh brown cow, 1=Fleckvieh cream cow, 2=Alpine sheep
+};
+
 /**
  * Brings the Swiss cycling world to life inside UE 5.9 (#7):
  * 1. Spline-following AI Swiss Traffic (silver/dark sedans, white vans, and iconic yellow
@@ -75,6 +98,37 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> VehicleTaillightISM;
 
+    // Articulated Alpine Birds (body + flapping left/right wings) & Grazing Swiss Meadow Animals
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> BirdBodyISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> BirdWingLISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> BirdWingRISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowBodyBrownISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowBodyCreamISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> AnimalHeadBrownISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> AnimalHeadCreamISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> AnimalLegDarkISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowBellBrassISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> SheepBodyWhiteISM;
+
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
@@ -116,6 +170,11 @@ private:
     void SeedTrafficAroundRider(double CenterDistM);
     void ClearAllTrafficInstances();
     void UpdateTraffic(float DeltaTime);
+    void BuildWildlifeAssets();
+    void SeedBirdsAroundRider(double CenterDistM);
+    void ClearAllWildlifeInstances();
+    void UpdateBirds(float DeltaTime);
+    void UpdateAnimals(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
     void SetGhostVisible(bool bVisible);
     void UpdatePrGhostCyclist(float DeltaTime);
@@ -123,6 +182,14 @@ private:
 
     TWeakObjectPtr<AAlpenRideRoadBuilderActor> CachedRoadBuilder;
     TArray<FSwissTrafficVehicle> Vehicles;
+    TArray<FAlpineBird> Birds;
+    TArray<FAlpineAnimal> Animals;
+    TSet<int32> AttemptedHerdSlots;
+    FVector TrackedRoadOriginPt = FVector::ZeroVector;
+    bool bHasTrackedRoadOrigin = false;
+    float WildlifeTimeSec = 0.0f;
+    float AnimalUpdateAccumSec = 0.0f;
+    int32 LastHerdSeedSlot = INDEX_NONE;
 
     double RouteTotalDistanceM = 0.0;
     double RiderDistanceM = 0.0;

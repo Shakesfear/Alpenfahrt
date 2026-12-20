@@ -11,6 +11,7 @@ import {
   ExerciseSummaryModal,
   type FinishedRideSummary,
 } from './components/ExerciseSummaryModal.js';
+import { LandingScreen } from './components/LandingScreen.js';
 import { MiniMapOverlay } from './components/MiniMapOverlay.js';
 import { StreetRefCard } from './components/StreetRefCard.js';
 import { RiderProfileModal } from './components/RiderProfileModal.js';
@@ -185,6 +186,13 @@ export const App: React.FC = () => {
   // Keep the display awake while riding (prevents Windows/macOS screensaver & display sleep like Zwift)
   useScreenWakeLock(true);
 
+  const [showLanding, setShowLanding] = useState<boolean>(() => {
+    try {
+      return !new URLSearchParams(window.location.search).has('nolanding');
+    } catch {
+      return true;
+    }
+  });
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [showProfiler, setShowProfiler] = useState(false);
   const [showRiderModal, setShowRiderModal] = useState(false);
@@ -1424,6 +1432,41 @@ export const App: React.FC = () => {
     ? (sceneRef.current?.getGhostState().distanceM ?? null)
     : null;
 
+  const activeRouteSummary: RouteSummaryItem | null = useMemo(() => {
+    if (activeRoute) {
+      const matched = routes.find((r) => r.id === activeRoute.id);
+      if (matched) return matched;
+      let totalAscentM = 0;
+      let maxElevationM = 0;
+      for (let i = 0; i < activeRoute.stations.length; i++) {
+        const ele = activeRoute.stations[i]!.elevationM;
+        if (ele > maxElevationM) maxElevationM = ele;
+        if (i > 0) {
+          const diff = ele - activeRoute.stations[i - 1]!.elevationM;
+          if (diff > 0) totalAscentM += diff;
+        }
+      }
+      return {
+        id: activeRoute.id,
+        name: activeRoute.name,
+        region: null,
+        isBundled: false,
+        totalDistanceM: activeRoute.totalDistanceM,
+        totalAscentM,
+        maxElevationM,
+      };
+    }
+    return routes[0] ?? null;
+  }, [activeRoute, routes]);
+
+  const openTechnicalOverview = () => {
+    window.open(
+      '/technical-overview.html',
+      'alpenride-tech',
+      'noopener,noreferrer,width=1140,height=840',
+    );
+  };
+
   return (
     <div className="viewport-root">
       <div ref={containerRef} className="canvas-container" />
@@ -1757,13 +1800,32 @@ export const App: React.FC = () => {
 
       {/* Top Right: Collapsible BLE Devices, Route, GPX & Weather Drawer */}
       <div className="hud-top-right">
-        <button
-          className="drawer-toggle glass-panel"
-          aria-expanded={drawerOpen}
-          onClick={() => setDrawerOpen((v) => !v)}
-        >
-          {drawerOpen ? 'Hide Controls' : 'Sensors & Routes'}
-        </button>
+        <div className="hud-top-right-actions">
+          <button
+            type="button"
+            className="drawer-toggle drawer-toggle-subtle glass-panel"
+            onClick={() => setShowLanding(true)}
+            title="Show welcome landing screen"
+          >
+            Home
+          </button>
+          <button
+            type="button"
+            className="drawer-toggle drawer-toggle-tech glass-panel"
+            onClick={openTechnicalOverview}
+            title="Open technical architecture & engineering overview in a new HTML window"
+          >
+            Tech Info
+          </button>
+          <button
+            type="button"
+            className="drawer-toggle glass-panel"
+            aria-expanded={drawerOpen}
+            onClick={() => setDrawerOpen((v) => !v)}
+          >
+            {drawerOpen ? 'Hide Controls' : 'Sensors & Routes'}
+          </button>
+        </div>
 
         {drawerOpen && (
           <div className="control-drawer glass-panel">
@@ -2659,6 +2721,22 @@ export const App: React.FC = () => {
             sceneRef.current?.jumpToDistance(0);
             handleStartRecording();
           }}
+        />
+      )}
+
+      {/* Welcome Landing Screen (renders above initializing 3D stream for instant entry) */}
+      {showLanding && (
+        <LandingScreen
+          route={activeRouteSummary}
+          renderEngine={renderEngine}
+          ue5Ready={ue5Stats.webrtcState === 'connected'}
+          ue5Connecting={
+            ue5Stats.ue5StreamerConnected ||
+            ue5Stats.webrtcState === 'signaling'
+          }
+          loadingRoute={loadingRoute}
+          onEnter={() => setShowLanding(false)}
+          onOpenTechInfo={openTechnicalOverview}
         />
       )}
     </div>

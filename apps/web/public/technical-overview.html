@@ -1,0 +1,762 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AlpenRide — Technical Background & Architecture</title>
+    <style>
+      :root {
+        --bg: #070d18;
+        --bg-soft: #0c1424;
+        --card: rgba(14, 23, 39, 0.86);
+        --card-border: rgba(148, 163, 184, 0.16);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --accent-2: #22c55e;
+        --swiss: #dc2626;
+        --warn: #f59e0b;
+        --code-bg: rgba(15, 23, 42, 0.9);
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        background:
+          radial-gradient(1200px 520px at 80% -10%, rgba(56, 189, 248, 0.14), transparent 60%),
+          radial-gradient(900px 460px at 10% 0%, rgba(220, 38, 38, 0.12), transparent 55%),
+          linear-gradient(180deg, #060b14 0%, #091221 45%, #070d18 100%);
+        color: var(--text);
+        line-height: 1.6;
+        min-height: 100vh;
+      }
+
+      .page {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 36px 24px 64px;
+      }
+
+      /* Header */
+      .hero {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 28px 30px;
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 18px;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+        margin-bottom: 24px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .swiss-cross {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+        background: var(--swiss);
+        color: #fff;
+        font-size: 30px;
+        font-weight: 900;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        box-shadow: 0 8px 20px rgba(220, 38, 38, 0.35);
+      }
+
+      h1 {
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        line-height: 1.15;
+      }
+
+      .subtitle {
+        color: var(--muted);
+        font-size: 14.5px;
+        margin-top: 4px;
+      }
+
+      .hero-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 9px 15px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+
+      .btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(56, 189, 248, 0.45);
+      }
+
+      .btn-primary {
+        background: linear-gradient(135deg, #0284c7, #2563eb);
+        border-color: rgba(125, 211, 252, 0.4);
+      }
+
+      .btn-primary:hover {
+        background: linear-gradient(135deg, #0369a1, #1d4ed8);
+      }
+
+      /* Jump Nav */
+      .toc {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 24px;
+      }
+
+      .toc a {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #cbd5e1;
+        text-decoration: none;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+      }
+
+      .toc a:hover {
+        color: #fff;
+        border-color: rgba(56, 189, 248, 0.5);
+        background: rgba(56, 189, 248, 0.12);
+      }
+
+      /* KPI Strip */
+      .kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 14px;
+        margin-bottom: 24px;
+      }
+
+      .kpi {
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        padding: 16px 18px;
+      }
+
+      .kpi-label {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .kpi-value {
+        font-size: 24px;
+        font-weight: 800;
+        margin-top: 4px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .kpi-note {
+        font-size: 12px;
+        color: #cbd5e1;
+        margin-top: 2px;
+      }
+
+      /* Sections */
+      section {
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        border-radius: 16px;
+        padding: 24px 26px;
+        margin-bottom: 20px;
+      }
+
+      h2 {
+        font-size: 19px;
+        font-weight: 750;
+        margin-bottom: 12px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      h2 .badge {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--accent);
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        padding: 2px 8px;
+        border-radius: 999px;
+      }
+
+      h3 {
+        font-size: 14.5px;
+        font-weight: 700;
+        color: #e2e8f0;
+        margin-bottom: 6px;
+      }
+
+      p {
+        color: #cbd5e1;
+        font-size: 14px;
+        margin-bottom: 10px;
+      }
+
+      p:last-child {
+        margin-bottom: 0;
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+        gap: 14px;
+        margin-top: 12px;
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 14px;
+        margin-top: 12px;
+      }
+
+      .subcard {
+        background: rgba(7, 13, 24, 0.65);
+        border: 1px solid rgba(148, 163, 184, 0.12);
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+
+      .subcard ul {
+        padding-left: 18px;
+        color: #cbd5e1;
+        font-size: 13.5px;
+      }
+
+      .subcard li {
+        margin-bottom: 5px;
+      }
+
+      .subcard li:last-child {
+        margin-bottom: 0;
+      }
+
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12.2px;
+        background: var(--code-bg);
+        color: #7dd3fc;
+        padding: 1.5px 6px;
+        border-radius: 5px;
+        border: 1px solid rgba(56, 189, 248, 0.18);
+      }
+
+      /* Diagram */
+      .diagram-wrap {
+        margin-top: 12px;
+        background: rgba(5, 10, 19, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.14);
+        border-radius: 12px;
+        padding: 14px;
+        overflow-x: auto;
+      }
+
+      .diagram-wrap svg {
+        width: 100%;
+        min-width: 720px;
+        height: auto;
+        display: block;
+      }
+
+      /* Formula block */
+      .formula {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 13px;
+        background: rgba(5, 10, 19, 0.85);
+        border: 1px solid rgba(56, 189, 248, 0.22);
+        border-radius: 10px;
+        padding: 12px 15px;
+        color: #e0f2fe;
+        margin: 12px 0;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+
+      /* Table */
+      .table-wrap {
+        overflow-x: auto;
+        margin-top: 12px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+
+      th,
+      td {
+        padding: 10px 12px;
+        text-align: left;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      }
+
+      th {
+        font-size: 11.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.03);
+      }
+
+      td.num,
+      th.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      tr.total-row td {
+        font-weight: 800;
+        color: #f8fafc;
+        border-top: 2px solid rgba(56, 189, 248, 0.35);
+        border-bottom: none;
+        background: rgba(56, 189, 248, 0.07);
+      }
+
+      .bar-cell {
+        width: 160px;
+      }
+
+      .bar-track {
+        width: 100%;
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+
+      .bar-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #38bdf8, #2563eb);
+      }
+
+      .bar-fill.ue {
+        background: linear-gradient(90deg, #ef4444, #f97316);
+      }
+
+      .bar-fill.cs {
+        background: linear-gradient(90deg, #22c55e, #10b981);
+      }
+
+      .bar-fill.scr {
+        background: linear-gradient(90deg, #a855f7, #6366f1);
+      }
+
+      .tag-ok {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        color: #bbf7d0;
+        background: rgba(34, 197, 94, 0.16);
+        border: 1px solid rgba(34, 197, 94, 0.35);
+        border-radius: 999px;
+        padding: 1px 8px;
+      }
+
+      .footer {
+        margin-top: 28px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <header class="hero">
+        <div class="brand">
+          <span class="swiss-cross" aria-hidden="true">+</span>
+          <div>
+            <h1>AlpenRide Technical Background</h1>
+            <p class="subtitle">
+              Real-world Swiss indoor cycling simulator · Unreal Engine 5.9 + WebGPU · Strictly CC0 / Open Data
+            </p>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="/?nolanding=1">Return to Ride</a>
+          <button class="btn" type="button" onclick="window.close()">Close Window</button>
+        </div>
+      </header>
+
+      <nav class="toc" aria-label="Page sections">
+        <a href="#overview">System Architecture</a>
+        <a href="#rendering">Dual Rendering Engine</a>
+        <a href="#opendata">Swiss Open Data Pipeline</a>
+        <a href="#physics">Physics &amp; Web BLE</a>
+        <a href="#engineering">Engineering Highlights</a>
+        <a href="#codebase">Codebase Footprint</a>
+      </nav>
+
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-label">Codebase Size</div>
+          <div class="kpi-value">80,136 LOC</div>
+          <div class="kpi-note">185 source files · 72,217 non-empty</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Target Output</div>
+          <div class="kpi-value">4K · 60 FPS</div>
+          <div class="kpi-note">UE 5.9 NVENC WebRTC + WebGPU</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Physics Loop</div>
+          <div class="kpi-value">60 Hz</div>
+          <div class="kpi-note">Aero, grade, rolling &amp; live wind</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Data License</div>
+          <div class="kpi-value">100% Open</div>
+          <div class="kpi-note">swisstopo, OSM, BAFU, Open-Meteo</div>
+        </div>
+      </div>
+
+      <section id="overview">
+        <h2>System Architecture <span class="badge">End-to-End</span></h2>
+        <p>
+          AlpenRide separates sensor I/O, physics, and HUD from high-end 3D rendering so your smart bike connects
+          directly from the browser via Web Bluetooth while a local RTX workstation streams photorealistic Swiss Alpine
+          scenery over low-latency WebRTC. If the workstation engine is offline, the browser seamlessly runs a local
+          Three.js WebGPU/WebGL2 fallback against the exact same backend APIs.
+        </p>
+
+        <div class="diagram-wrap" role="img" aria-label="AlpenRide system architecture diagram">
+          <svg viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e" />
+              </marker>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+              </marker>
+            </defs>
+
+            <!-- Hardware -->
+            <rect x="18" y="34" width="165" height="90" rx="12" fill="#0f172a" stroke="#22c55e" stroke-opacity="0.65" stroke-width="1.5" />
+            <text x="100" y="60" text-anchor="middle" fill="#86efac" font-size="11" font-weight="700">HARDWARE (BLE)</text>
+            <text x="100" y="81" text-anchor="middle" fill="#f1f5f9" font-size="12.5" font-weight="600">Tacx NEO / FTMS</text>
+            <text x="100" y="99" text-anchor="middle" fill="#94a3b8" font-size="11">HRM 0x180D · Road Feel</text>
+            <text x="100" y="114" text-anchor="middle" fill="#94a3b8" font-size="11">ERG + Grade Sim</text>
+
+            <!-- Browser Client -->
+            <rect x="228" y="20" width="210" height="122" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.8" stroke-width="1.6" />
+            <text x="333" y="45" text-anchor="middle" fill="#7dd3fc" font-size="11" font-weight="700">BROWSER CLIENT (REACT + TS)</text>
+            <text x="333" y="67" text-anchor="middle" fill="#f8fafc" font-size="12.5" font-weight="600">HUD · Minimap · Workouts</text>
+            <text x="333" y="87" text-anchor="middle" fill="#cbd5e1" font-size="11">60 Hz Physics &amp; PR Ghost</text>
+            <text x="333" y="105" text-anchor="middle" fill="#cbd5e1" font-size="11">Zustand State · Web BLE</text>
+            <text x="333" y="123" text-anchor="middle" fill="#94a3b8" font-size="11">Local WebGPU / WebGL2 Fallback</text>
+
+            <!-- Backend API -->
+            <rect x="488" y="20" width="195" height="122" rx="12" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.7" stroke-width="1.5" />
+            <text x="585" y="45" text-anchor="middle" fill="#fcd34d" font-size="11" font-weight="700">BACKEND (.NET 9 API)</text>
+            <text x="585" y="67" text-anchor="middle" fill="#f8fafc" font-size="12.5" font-weight="600">AlpenRide.Api</text>
+            <text x="585" y="87" text-anchor="middle" fill="#cbd5e1" font-size="11">REST :3001 / HTTPS :3443</text>
+            <text x="585" y="105" text-anchor="middle" fill="#cbd5e1" font-size="11">WebSocket /ws/sim &amp; Signal</text>
+            <text x="585" y="123" text-anchor="middle" fill="#94a3b8" font-size="11">FIT / GPX · Strava · PMC/PDC</text>
+
+            <!-- Open Data -->
+            <rect x="725" y="20" width="177" height="122" rx="12" fill="#0f172a" stroke="#a855f7" stroke-opacity="0.65" stroke-width="1.5" />
+            <text x="813" y="45" text-anchor="middle" fill="#d8b4fe" font-size="11" font-weight="700">OPEN DATA SOURCES</text>
+            <text x="813" y="67" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">swisstopo &amp; BAFU</text>
+            <text x="813" y="86" text-anchor="middle" fill="#cbd5e1" font-size="10.8">swissALTI3D · SWISSIMAGE</text>
+            <text x="813" y="103" text-anchor="middle" fill="#cbd5e1" font-size="10.8">swissBUILDINGS3D · VHM</text>
+            <text x="813" y="120" text-anchor="middle" fill="#94a3b8" font-size="10.8">OSM · Open-Meteo · Panoramax</text>
+
+            <!-- SQLite Cache -->
+            <rect x="488" y="176" width="195" height="68" rx="12" fill="#0f172a" stroke="#64748b" stroke-opacity="0.7" stroke-width="1.5" />
+            <text x="585" y="203" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="700">SQLite Asset &amp; Ride Cache</text>
+            <text x="585" y="222" text-anchor="middle" fill="#94a3b8" font-size="11">cycling-cache.sqlite (Tiles · Rides · PRs)</text>
+
+            <!-- UE5 Workstation -->
+            <rect x="208" y="176" width="230" height="68" rx="12" fill="#0f172a" stroke="#ef4444" stroke-opacity="0.8" stroke-width="1.6" />
+            <text x="323" y="201" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="700">UE 5.9 WORKSTATION ENGINE</text>
+            <text x="323" y="220" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">Cesium · Lumen · Nanite · Wildlife</text>
+            <text x="323" y="236" text-anchor="middle" fill="#94a3b8" font-size="10.5">D3D12 NVENC · H.264 / AV1 · Pixel Streaming 2</text>
+
+            <!-- Arrows -->
+            <line x1="183" y1="79" x2="225" y2="79" stroke="#22c55e" stroke-width="2" marker-end="url(#arrowGreen)" />
+            <line x1="438" y1="72" x2="485" y2="72" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+            <line x1="488" y1="92" x2="441" y2="92" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrowAmber)" />
+            <line x1="725" y1="81" x2="686" y2="81" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrow)" />
+            <line x1="585" y1="142" x2="585" y2="173" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#arrowAmber)" />
+            <line x1="488" y1="208" x2="441" y2="208" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrow)" />
+            <line x1="305" y1="176" x2="305" y2="145" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+            <text x="275" y="164" fill="#7dd3fc" font-size="10" font-weight="700">WebRTC</text>
+            <line x1="362" y1="142" x2="362" y2="173" stroke="#f59e0b" stroke-width="1.6" marker-end="url(#arrowAmber)" />
+            <text x="369" y="164" fill="#fcd34d" font-size="10" font-weight="700">Pose</text>
+          </svg>
+        </div>
+      </section>
+
+      <section id="rendering">
+        <h2>Dual Rendering Engine <span class="badge">UE 5.9 + WebGPU</span></h2>
+        <div class="grid-2">
+          <div class="subcard">
+            <h3>Unreal Engine 5.9 Workstation Mode (Default)</h3>
+            <ul>
+              <li>Streams crisp <strong>4K (3840×2160)</strong> or ultrawide frames at 60 FPS using <strong>Pixel Streaming 2</strong> over local WebRTC (<code>H.264</code> / <code>AV1</code>).</li>
+              <li><code>CesiumForUnreal</code> streams real-world terrain &amp; aerial imagery with frustum culling and tuned screen-space error (<code>SSE 14.0</code> terrain, <code>3.5</code> orthoimagery, <code>12.0</code> buildings).</li>
+              <li>Procedural road/side-road ribbon builder, 3D cyclist with biomechanical IK + tilting head-unit cockpit, oncoming Swiss PostBus &amp; traffic, PR Phantom Ghost, and overhead interval arch.</li>
+              <li>Animated Alpine wildlife: thermal soaring buzzard/chough flocks, darting swallows, and grounded grazing Swiss <em>Braunvieh</em> / <em>Fleckvieh</em> cows and Alpine sheep.</li>
+              <li>Dynamic sky, clouds, volumetric fog, rain/snow, and wind-driven lake ripples synced to live weather and time of day.</li>
+            </ul>
+          </div>
+          <div class="subcard">
+            <h3>Local Browser WebGPU / WebGL2 Mode</h3>
+            <ul>
+              <li>Runs standalone inside Chromium/modern browsers via <code>Three.js</code> with automatic WebGPU → WebGL2 fallback.</li>
+              <li>Consumes the exact same <code>RoutePackage</code>, elevation tiles, building footprints, road surfaces, and weather state.</li>
+              <li>Uses compressed <code>KTX2 / Basis</code> textures and <code>Draco</code> geometry for fast asset load and steady 4K performance.</li>
+              <li>Zero external GPU workstation required — ideal for quick checks, portable laptops, or fallback continuity mid-ride.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="opendata">
+        <h2>Swiss Open Data Pipeline <span class="badge">CC0 / Free</span></h2>
+        <p>
+          All geographic, elevation, building, foliage, imagery, and weather layers come exclusively from free or CC0
+          open-data services — cached locally in <code>data/cycling-cache.sqlite</code> so repeat rides load instantly.
+        </p>
+        <div class="grid-3">
+          <div class="subcard">
+            <h3>Terrain &amp; Imagery</h3>
+            <ul>
+              <li><strong>swisstopo <code>swissALTI3D</code></strong> high-precision elevation model.</li>
+              <li><strong>swisstopo <code>SWISSIMAGE</code></strong> orthophoto ground textures.</li>
+              <li><strong>OpenStreetMap</strong> basemap tiles for the interactive route minimap.</li>
+            </ul>
+          </div>
+          <div class="subcard">
+            <h3>Vector World &amp; Forests</h3>
+            <ul>
+              <li><strong><code>swissBUILDINGS3D</code></strong> &amp; <strong><code>swissTLM3D</code></strong> for Swiss houses, roads, bridges, tunnels, and lakes.</li>
+              <li><strong>BAFU LiDAR VHM</strong> real canopy heights packed into <code>ARF1</code> binary forest chunks.</li>
+              <li><strong>Panoramax</strong> open street-level reference photos on demand.</li>
+            </ul>
+          </div>
+          <div class="subcard">
+            <h3>Live Atmosphere &amp; Wind</h3>
+            <ul>
+              <li><strong>Open-Meteo</strong> live wind speed/direction, temperature, precipitation, cloud cover, and solar elevation.</li>
+              <li><strong>Physics &amp; Lake Coupling:</strong> wind affects aero drag and raises realistic wave chopping on Alpine lakes.</li>
+              <li>Manual Alpine presets (Morning, Foehn, Fog, Thunderstorm, Snow, Golden Hour, Night).</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="physics">
+        <h2>Cycling Physics, Web BLE &amp; Training Stack <span class="badge">60 Hz</span></h2>
+        <p>
+          Every simulation tick integrates longitudinal cycling forces from rider mass, bike weight, live power,
+          virtual gearing, surface rolling resistance, elevation-adjusted air density, and headwind/tailwind vector:
+        </p>
+        <div class="formula">
+          P_net = P_rider − v · (m·g·sin(θ) + C_rr(surface)·m·g·cos(θ) + ½·ρ(elev)·C_dA·(v + v_wind)²)
+        </div>
+        <div class="grid-2">
+          <div class="subcard">
+            <h3>Hardware &amp; Virtual Controls</h3>
+            <ul>
+              <li>Direct <strong>Web Bluetooth (FTMS)</strong> connection to smart bikes/trainers (e.g., Tacx NEO Bike) with automatic reconnect &amp; GATT cleanup on reload.</li>
+              <li>Real-time slope simulation, <strong>NEO Road Feel</strong> on cobbles/gravel, and ERG target-watt locking.</li>
+              <li>Heart Rate Monitor (<code>0x180D</code>) zones with battery reporting, plus virtual 13-speed gearing (<code>34×34</code> to <code>50×11</code>) via <code>[</code> / <code>]</code>.</li>
+              <li>Screen Wake Lock keeps the monitor active during long rides just like Zwift.</li>
+            </ul>
+          </div>
+          <div class="subcard">
+            <h3>Workouts, Ghost &amp; Exports</h3>
+            <ul>
+              <li>Zwift <code>.zwo</code> structured workout importer/player with zone countdown audio cues and 3D overhead interval gate.</li>
+              <li><strong>PR Phantom Ghost</strong> races your fastest recorded ride on the same route with live distance &amp; time-gap bar.</li>
+              <li>6-month <strong>PMC / PDC</strong> analytics (CTL/ATL/TSB, eFTP estimation, Coggan zone distribution) and training plan builder.</li>
+              <li>Automatic server persistence of <code>.FIT</code> &amp; <code>.GPX</code> files (including full GPS route trackpoints) and one-click Strava upload.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="engineering">
+        <h2>Key Engineering Highlights <span class="badge">Production Fixes</span></h2>
+        <div class="grid-2">
+          <div class="subcard">
+            <h3>Floating-Origin Rebasing (Every 4 km)</h3>
+            <p>
+              Large Swiss tours span 60–100+ km, which degrades 32-bit float precision far from origin. Both terrain and
+              procedural actors rebase cleanly around the rider while tracking origin shifts so meshes, traffic, and
+              grazing herds never jitter or float.
+            </p>
+          </div>
+          <div class="subcard">
+            <h3>Zero-Hitch Cornering (Collision Queue)</h3>
+            <p>
+              Profiling isolated yaw-turn frame drops to synchronous Chaos physics removal across thousands of Cesium
+              tiles. Switching tilesets to <code>QueryOnly</code>, distance-gating (<code>150 / 550 / 700 m</code>), and
+              draining disables through a budgeted queue eliminated cornering hitches.
+            </p>
+          </div>
+          <div class="subcard">
+            <h3>Iterative Visible-Terrain Ray Piercing</h3>
+            <p>
+              Hidden fading Cesium tiles waiting for collision cleanup still intercepted single- and multi-line traces,
+              floating trees above valleys. <code>AlpenRideMath::TraceVisibleTerrain</code> iteratively ignores hidden
+              components and cross-checks DTM2 elevation tolerances.
+            </p>
+          </div>
+          <div class="subcard">
+            <h3>Native D3D12 NVENC Streaming</h3>
+            <p>
+              Removing CUDA D3D12 interop from Pixel Streaming eliminated long-session <code>CUDA 700</code> illegal
+              address crashes while keeping hardware-locked bitrate and fence-synchronized 60 FPS capture stable across
+              multi-hour rides.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="codebase">
+        <h2>Codebase Footprint <span class="badge">Verified Tally</span></h2>
+        <p>
+          Counts exclude generated outputs and dependencies (<code>node_modules</code>, <code>dist</code>,
+          <code>bin</code>, <code>obj</code>, <code>Plugins</code>, <code>Intermediate</code>, <code>Saved</code>,
+          <code>Binaries</code>, <code>Content</code>, <code>DerivedDataCache</code>, <code>.git</code>, and
+          <code>data</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Layer / Language</th>
+                <th class="num">Files</th>
+                <th class="num">Total Lines</th>
+                <th class="num">Non-Empty</th>
+                <th class="bar-cell">Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Frontend &amp; Packages (<code>.ts</code> / <code>.tsx</code>)</td>
+                <td class="num">71</td>
+                <td class="num">34,860</td>
+                <td class="num">31,821</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width: 43.5%"></div></div></td>
+              </tr>
+              <tr>
+                <td>Backend API (<code>C# .NET 9</code>)</td>
+                <td class="num">25</td>
+                <td class="num">14,477</td>
+                <td class="num">13,182</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill cs" style="width: 18.1%"></div></div></td>
+              </tr>
+              <tr>
+                <td>UE 5.9 Engine (<code>.cpp</code> / <code>.h</code>)</td>
+                <td class="num">24</td>
+                <td class="num">11,529</td>
+                <td class="num">10,308</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill ue" style="width: 14.4%"></div></div></td>
+              </tr>
+              <tr>
+                <td>Automation &amp; Tooling (<code>.ps1</code> / <code>.mjs</code> / <code>.py</code>)</td>
+                <td class="num">31</td>
+                <td class="num">11,148</td>
+                <td class="num">9,696</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill scr" style="width: 13.9%"></div></div></td>
+              </tr>
+              <tr>
+                <td>Stylesheets (<code>.css</code>)</td>
+                <td class="num">1</td>
+                <td class="num">3,211</td>
+                <td class="num">2,787</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width: 4.0%"></div></div></td>
+              </tr>
+              <tr>
+                <td>Frontend Unit Tests (<code>.test.ts</code>)</td>
+                <td class="num">28</td>
+                <td class="num">3,090</td>
+                <td class="num">2,782</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill" style="width: 3.9%"></div></div></td>
+              </tr>
+              <tr>
+                <td>Backend Unit Tests (<code>.cs</code>)</td>
+                <td class="num">5</td>
+                <td class="num">1,821</td>
+                <td class="num">1,641</td>
+                <td class="bar-cell"><div class="bar-track"><div class="bar-fill cs" style="width: 2.3%"></div></div></td>
+              </tr>
+              <tr class="total-row">
+                <td>Total Repository Source</td>
+                <td class="num">185</td>
+                <td class="num">80,136</td>
+                <td class="num">72,217</td>
+                <td class="bar-cell"><span class="tag-ok">100%</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <div>
+          <strong>AlpenRide</strong> · Open-data Swiss indoor cycling simulator · Zero proprietary map/mesh licenses
+        </div>
+        <div>
+          Data credits: © swisstopo · © OpenStreetMap contributors · BAFU · Open-Meteo · Panoramax
+        </div>
+      </footer>
+    </div>
+  </body>
+</html>

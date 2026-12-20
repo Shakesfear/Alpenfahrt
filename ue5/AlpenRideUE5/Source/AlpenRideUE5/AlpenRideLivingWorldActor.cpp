@@ -3,6 +3,7 @@
 #include "AlpenRideRoadBuilderActor.h"
 #include "AlpenRideCyclistComponent.h"
 #include "AlpenRideMathHelpers.h"
+#include "Cesium3DTileset.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SpotLightComponent.h"
@@ -59,6 +60,28 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     };
     TrafficHeadlightA = MakeTrafficBeam(TEXT("TrafficHeadlightBeamA"));
     TrafficHeadlightB = MakeTrafficBeam(TEXT("TrafficHeadlightBeamB"));
+
+    auto MakeWildlifeISM = [&](const TCHAR* Name, bool bShadow, int32 EndCullCm) -> UInstancedStaticMeshComponent*
+    {
+        UInstancedStaticMeshComponent* C = CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
+        C->SetupAttachment(Root);
+        C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        C->SetCastShadow(bShadow);
+        C->bAffectDistanceFieldLighting = false;
+        C->bDisallowNanite = true;
+        C->SetCullDistances(0, EndCullCm);
+        return C;
+    };
+    BirdBodyISM = MakeWildlifeISM(TEXT("AlpineBirdBody"), false, 60000);
+    BirdWingLISM = MakeWildlifeISM(TEXT("AlpineBirdWingL"), false, 60000);
+    BirdWingRISM = MakeWildlifeISM(TEXT("AlpineBirdWingR"), false, 60000);
+    CowBodyBrownISM = MakeWildlifeISM(TEXT("SwissCowBodyBrown"), true, 38000);
+    CowBodyCreamISM = MakeWildlifeISM(TEXT("SwissCowBodyCream"), true, 38000);
+    AnimalHeadBrownISM = MakeWildlifeISM(TEXT("SwissAnimalHeadBrown"), true, 38000);
+    AnimalHeadCreamISM = MakeWildlifeISM(TEXT("SwissAnimalHeadCream"), true, 38000);
+    AnimalLegDarkISM = MakeWildlifeISM(TEXT("SwissAnimalLegDark"), false, 28000);
+    CowBellBrassISM = MakeWildlifeISM(TEXT("SwissCowBellBrass"), false, 18000);
+    SheepBodyWhiteISM = MakeWildlifeISM(TEXT("AlpineSheepBodyWhite"), true, 32000);
 
     // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -262,6 +285,392 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
             WorkoutArchRoot->SetVisibility(false, true);
         }
     }
+
+    BuildWildlifeAssets();
+}
+
+void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
+{
+    UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+
+    auto SetupMat = [](UInstancedStaticMeshComponent* Comp, UStaticMesh* Mesh, UMaterialInterface* Mat)
+    {
+        if (Comp && Mesh)
+        {
+            Comp->SetStaticMesh(Mesh);
+            if (Mat) Comp->SetMaterial(0, Mat);
+        }
+    };
+
+    // Matte natural Alpine feather & coat palettes (zero neon shine)
+    UMaterialInterface* FeatherMat = MakeColorMat(FLinearColor(0.055f, 0.050f, 0.048f));
+    UMaterialInterface* BraunviehMat = MakeColorMat(FLinearColor(0.24f, 0.14f, 0.085f));
+    UMaterialInterface* FleckviehMat = MakeColorMat(FLinearColor(0.76f, 0.72f, 0.64f));
+    UMaterialInterface* DarkHoofMat = MakeColorMat(FLinearColor(0.06f, 0.055f, 0.052f));
+    UMaterialInterface* BrassBellMat = MakeColorMat(FLinearColor(0.84f, 0.64f, 0.16f));
+    UMaterialInterface* WoolMat = MakeColorMat(FLinearColor(0.82f, 0.80f, 0.75f));
+
+    SetupMat(BirdBodyISM, Sphere, FeatherMat);
+    SetupMat(BirdWingLISM, Cube, FeatherMat);
+    SetupMat(BirdWingRISM, Cube, FeatherMat);
+    SetupMat(CowBodyBrownISM, Sphere, BraunviehMat);
+    SetupMat(CowBodyCreamISM, Sphere, FleckviehMat);
+    SetupMat(AnimalHeadBrownISM, Sphere, BraunviehMat);
+    SetupMat(AnimalHeadCreamISM, Sphere, FleckviehMat);
+    SetupMat(AnimalLegDarkISM, Cyl, DarkHoofMat);
+    SetupMat(CowBellBrassISM, Cyl, BrassBellMat);
+    SetupMat(SheepBodyWhiteISM, Sphere, WoolMat);
+}
+
+void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
+{
+    auto ClearOne = [](UInstancedStaticMeshComponent* Comp)
+    {
+        if (Comp && Comp->GetInstanceCount() > 0) Comp->ClearInstances();
+    };
+    ClearOne(BirdBodyISM);
+    ClearOne(BirdWingLISM);
+    ClearOne(BirdWingRISM);
+    ClearOne(CowBodyBrownISM);
+    ClearOne(CowBodyCreamISM);
+    ClearOne(AnimalHeadBrownISM);
+    ClearOne(AnimalHeadCreamISM);
+    ClearOne(AnimalLegDarkISM);
+    ClearOne(CowBellBrassISM);
+    ClearOne(SheepBodyWhiteISM);
+}
+
+void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
+{
+    Birds.Reset(18);
+    if (RouteTotalDistanceM < 80.0) return;
+
+    // Two soaring thermal flocks of buzzards / Alpine choughs ahead (10 birds total)
+    for (int32 f = 0; f < 2; ++f)
+    {
+        const double AnchorD = FMath::Clamp(CenterDistM + 105.0 + f * 155.0, 20.0, FMath::Max(30.0, RouteTotalDistanceM - 20.0));
+        const float AnchorLat = (f == 0) ? -22.0f : 34.0f;
+        for (int32 b = 0; b < 5; ++b)
+        {
+            FAlpineBird Bird;
+            Bird.AnchorDistM = AnchorD;
+            Bird.AnchorLatM = AnchorLat + (b - 2) * 5.0f;
+            Bird.HeightM = 30.0f + f * 16.0f + (b * 4.5f);
+            Bird.OrbitRadiusM = 20.0f + b * 6.5f;
+            Bird.OrbitSpeedRad = (f == 0 ? 0.34f : -0.29f) * (0.90f + 0.05f * b);
+            Bird.PhaseRad = b * 1.256f + f * 0.9f;
+            Bird.WingSpanM = 1.65f + (b % 3) * 0.28f;
+            Bird.FlapFreqHz = 3.4f + (b % 3) * 0.45f;
+            Bird.Species = 0;
+            Birds.Add(Bird);
+        }
+    }
+
+    // One darting meadow swallow/songbird flock (8 nimble birds weaving lower above pastures)
+    const double SwAnchor = FMath::Clamp(CenterDistM + 68.0, 15.0, FMath::Max(25.0, RouteTotalDistanceM - 15.0));
+    for (int32 b = 0; b < 8; ++b)
+    {
+        FAlpineBird Bird;
+        Bird.AnchorDistM = SwAnchor;
+        Bird.AnchorLatM = -8.0f + (b % 4) * 4.2f;
+        Bird.HeightM = 9.0f + (b % 3) * 3.8f;
+        Bird.OrbitRadiusM = 11.0f + (b % 4) * 3.2f;
+        Bird.OrbitSpeedRad = 0.72f + (b % 3) * 0.11f;
+        Bird.PhaseRad = b * 0.785f;
+        Bird.WingSpanM = 0.72f + (b % 2) * 0.12f;
+        Bird.FlapFreqHz = 7.4f + (b % 3) * 0.9f;
+        Bird.Species = 1;
+        Birds.Add(Bird);
+    }
+}
+
+void AAlpenRideLivingWorldActor::UpdateBirds(float DeltaTime)
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !BirdBodyISM || !BirdWingLISM || !BirdWingRISM) return;
+
+    const bool bIsNight = (CurrentTimeOfDayHours < 6.2f || CurrentTimeOfDayHours > 20.4f);
+    if (bIsNight)
+    {
+        if (BirdBodyISM->GetInstanceCount() > 0) BirdBodyISM->ClearInstances();
+        if (BirdWingLISM->GetInstanceCount() > 0) BirdWingLISM->ClearInstances();
+        if (BirdWingRISM->GetInstanceCount() > 0) BirdWingRISM->ClearInstances();
+        return;
+    }
+
+    if (Birds.Num() == 0)
+    {
+        SeedBirdsAroundRider(RiderDistanceM);
+    }
+
+    // Recycle flocks ahead once the rider passes behind them
+    for (FAlpineBird& Bird : Birds)
+    {
+        if (Bird.AnchorDistM < RiderDistanceM - 95.0)
+        {
+            const double JumpAhead = (Bird.Species == 0) ? 310.0 : 195.0;
+            Bird.AnchorDistM = FMath::Clamp(RiderDistanceM + JumpAhead, 20.0, FMath::Max(30.0, RouteTotalDistanceM - 20.0));
+        }
+    }
+
+    TArray<FTransform> BodyX, WingLX, WingRX;
+    BodyX.Reserve(Birds.Num());
+    WingLX.Reserve(Birds.Num());
+    WingRX.Reserve(Birds.Num());
+
+    for (int32 i = 0; i < Birds.Num(); ++i)
+    {
+        const FAlpineBird& B = Birds[i];
+        FVector Pos, Fwd, Right;
+        float HalfWCm = 250.0f;
+        FString RoadClass, Surface, Structure;
+        double EleM = 500.0;
+        if (!RB->SampleRouteFrame(B.AnchorDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
+        {
+            continue;
+        }
+
+        const float Theta = B.PhaseRad + WildlifeTimeSec * B.OrbitSpeedRad;
+        const float CosT = FMath::Cos(Theta);
+        const float SinT = FMath::Sin(Theta);
+        const float BobM = (B.Species == 0)
+            ? FMath::Sin(WildlifeTimeSec * 0.55f + i * 1.1f) * 2.8f
+            : FMath::Sin(WildlifeTimeSec * 1.9f + i * 0.9f) * 2.2f;
+
+        const FVector Anchor = Pos + Right * (B.AnchorLatM * 100.0f) + FVector(0.0, 0.0, (B.HeightM + BobM) * 100.0f);
+        const FVector OrbitOffset = (Fwd * CosT + Right * SinT) * (B.OrbitRadiusM * 100.0f);
+        const FVector BirdPos = Anchor + OrbitOffset;
+
+        // Forward tangent of orbit (flip sign with OrbitSpeedRad direction)
+        const float DirSign = (B.OrbitSpeedRad >= 0.0f) ? 1.0f : -1.0f;
+        const FVector Tan = ((-Fwd * SinT + Right * CosT) * DirSign).GetSafeNormal();
+        const float PitchDeg = (B.Species == 0)
+            ? FMath::Cos(WildlifeTimeSec * 0.55f + i * 1.1f) * 5.0f
+            : FMath::Cos(WildlifeTimeSec * 1.9f + i * 0.9f) * 10.0f;
+        const float BankDeg = DirSign * (B.Species == 0 ? 22.0f : 32.0f);
+        const FRotator BirdRot(PitchDeg, Tan.Rotation().Yaw, BankDeg);
+        const FQuat BirdQ = BirdRot.Quaternion();
+
+        // Natural soar-and-flap cycle: soaring hawks glide ~65% of the time with gentle dihedral!
+        float WingDeg = 8.0f;
+        if (B.Species == 0)
+        {
+            const float Cycle = FMath::Fmod(WildlifeTimeSec * 0.30f + i * 0.73f, 1.0f);
+            if (Cycle < 0.32f)
+            {
+                WingDeg = 6.0f + FMath::Sin(WildlifeTimeSec * B.FlapFreqHz * 2.0f * PI + i) * 34.0f;
+            }
+            else
+            {
+                WingDeg = 9.0f + FMath::Sin(WildlifeTimeSec * 1.1f + i) * 3.5f;
+            }
+        }
+        else
+        {
+            WingDeg = FMath::Sin(WildlifeTimeSec * B.FlapFreqHz * 2.0f * PI + i * 0.8f) * 42.0f;
+        }
+
+        const float SpanCm = B.WingSpanM * 100.0f;
+        const float HalfWingCm = SpanCm * 0.5f;
+        const float ChordCm = SpanCm * 0.17f;
+        const float BodyLenCm = SpanCm * 0.36f;
+
+        BodyX.Add(FTransform(BirdQ, BirdPos, FVector(BodyLenCm * 0.01f, ChordCm * 0.0042f, ChordCm * 0.0040f)));
+
+        const FQuat WingLQ = BirdQ * FRotator(0.0f, 10.0f, -WingDeg).Quaternion();
+        const FQuat WingRQ = BirdQ * FRotator(0.0f, -10.0f, WingDeg).Quaternion();
+        const FVector WingLPos = BirdPos + WingLQ.RotateVector(FVector(0.0, -HalfWingCm * 0.52f, 0.0));
+        const FVector WingRPos = BirdPos + WingRQ.RotateVector(FVector(0.0, HalfWingCm * 0.52f, 0.0));
+        const FVector WingScale(ChordCm * 0.01f, HalfWingCm * 0.01f, 0.018f * B.WingSpanM);
+
+        WingLX.Add(FTransform(WingLQ, WingLPos, WingScale));
+        WingRX.Add(FTransform(WingRQ, WingRPos, WingScale));
+    }
+
+    BirdBodyISM->ClearInstances();
+    BirdWingLISM->ClearInstances();
+    BirdWingRISM->ClearInstances();
+    if (BodyX.Num() > 0)
+    {
+        BirdBodyISM->AddInstances(BodyX, false);
+        BirdWingLISM->AddInstances(WingLX, false);
+        BirdWingRISM->AddInstances(WingRX, false);
+    }
+}
+
+void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    UWorld* World = GetWorld();
+    if (!RB || !World || !CowBodyBrownISM || !CowBodyCreamISM || !SheepBodyWhiteISM) return;
+
+    // Detect floating-origin rebases even when rider distance barely moved
+    const TArray<FVector>& Centers = RB->GetCachedRoadCenters();
+    if (Centers.Num() > 0)
+    {
+        if (!bHasTrackedRoadOrigin || FVector::DistSquared(Centers[0], TrackedRoadOriginPt) > 10000.0 * 10000.0)
+        {
+            bHasTrackedRoadOrigin = true;
+            TrackedRoadOriginPt = Centers[0];
+            Animals.Reset();
+            AttemptedHerdSlots.Reset();
+            LastHerdSeedSlot = INDEX_NONE;
+            ClearAllWildlifeInstances();
+        }
+    }
+
+    // Prune animals far behind or ahead
+    const int32 RiderSlot = FMath::FloorToInt(RiderDistanceM / 95.0);
+    if (Animals.Num() > 0)
+    {
+        FVector RiderPos, RiderFwd, RiderRight;
+        float DummyW = 250.0f;
+        FString RC, Surf, Str;
+        double REle = 500.0;
+        if (RB->SampleRouteFrame(RiderDistanceM, RiderPos, RiderFwd, RiderRight, DummyW, RC, Surf, Str, REle))
+        {
+            Animals.RemoveAll([&](const FAlpineAnimal& A)
+            {
+                return FVector::DistSquared2D(A.GroundPos, RiderPos) > 42000.0 * 42000.0;
+            });
+        }
+    }
+
+    // Incrementally try placing grazing herds along slots [-1 .. +4] around rider (~95 m spacing, max 4 raycasts/frame)
+    int32 TracesThisTick = 0;
+    FCollisionQueryParams QP(SCENE_QUERY_STAT(AlpenRideAnimalGround), true, this);
+    QP.bReturnPhysicalMaterial = false;
+    const int32 MaxSlot = FMath::FloorToInt(RouteTotalDistanceM / 95.0);
+    for (int32 Slot = FMath::Max(1, RiderSlot - 1); Slot <= FMath::Min(MaxSlot - 1, RiderSlot + 4) && TracesThisTick < 4; ++Slot)
+    {
+        if (AttemptedHerdSlots.Contains(Slot) || Animals.Num() >= 28) continue;
+        AttemptedHerdSlots.Add(Slot);
+
+        const double SlotDistM = Slot * 95.0 + ((Slot * 29) % 23);
+        FVector Pos, Fwd, Right;
+        float HalfWCm = 250.0f;
+        FString RoadClass, Surface, Structure;
+        double EleM = 500.0;
+        if (!RB->SampleRouteFrame(SlotDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM)) continue;
+        if (Structure == TEXT("tunnel") || Structure == TEXT("bridge")) continue;
+
+        const float Side = ((Slot & 1) == 0) ? 1.0f : -1.0f;
+        const float BaseOffM = 14.0f + ((Slot * 17) % 22);
+        const int32 CenterIdx = RB->FindStationIndexNearDist(SlotDistM);
+        const bool bSheepHerd = (EleM >= 1150.0) && ((Slot % 2) == 0);
+        const int32 HerdCount = bSheepHerd ? 4 : 3;
+
+        for (int32 m = 0; m < HerdCount && TracesThisTick < 4; ++m)
+        {
+            const uint32 H = static_cast<uint32>(Slot * 73856093 ^ m * 19349663);
+            const float AlongM = ((H & 0xFFu) / 255.0f - 0.5f) * 18.0f;
+            const float LatM = BaseOffM + (((H >> 8) & 0xFFu) / 255.0f) * 12.0f;
+            const FVector Probe = Pos + Fwd * (AlongM * 100.0f) + Right * (Side * LatM * 100.0f);
+
+            ++TracesThisTick;
+            FHitResult Hit;
+            if (!AlpenRideMath::TraceVisibleTerrain(
+                    World, ACesium3DTileset::StaticClass(),
+                    Probe + FVector(0.0, 0.0, 4500.0), Probe - FVector(0.0, 0.0, 4500.0),
+                    Pos.Z, 1200.0, QP, Hit, true))
+            {
+                continue;
+            }
+            if (Hit.ImpactNormal.Z < 0.80f) continue;
+            if (RB->IsTooCloseToAnyRoad(Hit.Location, CenterIdx, 420.0f)) continue;
+
+            FAlpineAnimal A;
+            A.GroundPos = Hit.Location;
+            A.YawDeg = ((H >> 16) & 0xFFu) / 255.0f * 360.0f;
+            A.Scale = bSheepHerd
+                ? (0.90f + ((H >> 24) & 0x1Fu) / 31.0f * 0.24f)
+                : (0.92f + ((H >> 24) & 0x1Fu) / 31.0f * 0.22f);
+            A.GrazePhase = ((H >> 12) & 0xFFu) / 255.0f * 6.283f;
+            A.GrazeSpeed = 0.25f + (m % 3) * 0.09f;
+            A.Kind = bSheepHerd ? 2 : static_cast<uint8>((H >> 4) & 1u);
+            Animals.Add(A);
+        }
+    }
+
+    // Rebuild lightweight animal ISMs at ~15 Hz so grazing head nods stay smooth with near-zero GameThread cost
+    AnimalUpdateAccumSec += DeltaTime;
+    if (AnimalUpdateAccumSec < 0.066f && CowBodyBrownISM->GetInstanceCount() + CowBodyCreamISM->GetInstanceCount() + SheepBodyWhiteISM->GetInstanceCount() > 0)
+    {
+        return;
+    }
+    AnimalUpdateAccumSec = 0.0f;
+
+    TArray<FTransform> CowBrX, CowCrX, HeadBrX, HeadCrX, LegX, BellX, SheepX;
+    for (const FAlpineAnimal& A : Animals)
+    {
+        const FQuat BaseQ(FVector::UpVector, FMath::DegreesToRadians(A.YawDeg));
+        const float S = A.Scale;
+        const float Graze = 0.5f + 0.5f * FMath::Sin(WildlifeTimeSec * A.GrazeSpeed * 2.0f * PI + A.GrazePhase);
+
+        if (A.Kind == 2) // Alpine woolly sheep
+        {
+            const FVector BodyPos = A.GroundPos + FVector(0.0, 0.0, 62.0 * S);
+            SheepX.Add(FTransform(BaseQ, BodyPos, FVector(1.05f * S, 0.56f * S, 0.54f * S)));
+
+            const FVector HeadLoc = BodyPos + BaseQ.RotateVector(FVector(58.0 * S, 0.0, FMath::Lerp(14.0, -34.0, Graze) * S));
+            HeadCrX.Add(FTransform(BaseQ * FRotator(FMath::Lerp(5.0f, 45.0f, Graze), 0.0f, 0.0f).Quaternion(), HeadLoc, FVector(0.34f * S, 0.24f * S, 0.26f * S)));
+
+            for (int32 lx = -1; lx <= 1; lx += 2)
+            {
+                for (int32 ly = -1; ly <= 1; ly += 2)
+                {
+                    const FVector LegPos = A.GroundPos + BaseQ.RotateVector(FVector(lx * 30.0 * S, ly * 16.0 * S, 26.0 * S));
+                    LegX.Add(FTransform(BaseQ, LegPos, FVector(0.08f * S, 0.08f * S, 0.54f * S)));
+                }
+            }
+        }
+        else // Swiss Braunvieh (0) or Fleckvieh (1) cow with nodding head & brass cowbell!
+        {
+            const FVector BodyPos = A.GroundPos + FVector(0.0, 0.0, 126.0 * S);
+            const FTransform BodyXf(BaseQ, BodyPos, FVector(2.15f * S, 0.90f * S, 0.92f * S));
+            const FVector HeadLoc = BodyPos + BaseQ.RotateVector(FVector(122.0 * S, 0.0, FMath::Lerp(22.0, -68.0, Graze) * S));
+            const FTransform HeadXf(BaseQ * FRotator(FMath::Lerp(-5.0f, 42.0f, Graze), 0.0f, 0.0f).Quaternion(), HeadLoc, FVector(0.62f * S, 0.42f * S, 0.44f * S));
+            if (A.Kind == 0)
+            {
+                CowBrX.Add(BodyXf);
+                HeadBrX.Add(HeadXf);
+            }
+            else
+            {
+                CowCrX.Add(BodyXf);
+                HeadCrX.Add(HeadXf);
+            }
+
+            // Iconic brass Swiss cowbell dangling beneath the cow's neck!
+            const FVector BellPos = BodyPos + BaseQ.RotateVector(FVector(94.0 * S, 0.0, FMath::Lerp(-36.0, -78.0, Graze) * S));
+            BellX.Add(FTransform(BaseQ * FRotator(FMath::Sin(WildlifeTimeSec * 2.2f + A.GrazePhase) * 8.0f, 0.0f, 0.0f).Quaternion(), BellPos, FVector(0.11f * S, 0.13f * S, 0.18f * S)));
+
+            for (int32 lx = -1; lx <= 1; lx += 2)
+            {
+                for (int32 ly = -1; ly <= 1; ly += 2)
+                {
+                    const FVector LegPos = A.GroundPos + BaseQ.RotateVector(FVector(lx * 64.0 * S, ly * 28.0 * S, 50.0 * S));
+                    LegX.Add(FTransform(BaseQ, LegPos, FVector(0.14f * S, 0.14f * S, 1.02f * S)));
+                }
+            }
+        }
+    }
+
+    auto ApplyBatch = [](UInstancedStaticMeshComponent* Comp, const TArray<FTransform>& Xforms)
+    {
+        if (!Comp) return;
+        Comp->ClearInstances();
+        if (Xforms.Num() > 0) Comp->AddInstances(Xforms, false);
+    };
+    ApplyBatch(CowBodyBrownISM, CowBrX);
+    ApplyBatch(CowBodyCreamISM, CowCrX);
+    ApplyBatch(AnimalHeadBrownISM, HeadBrX);
+    ApplyBatch(AnimalHeadCreamISM, HeadCrX);
+    ApplyBatch(AnimalLegDarkISM, LegX);
+    ApplyBatch(CowBellBrassISM, BellX);
+    ApplyBatch(SheepBodyWhiteISM, SheepX);
 }
 
 void AAlpenRideLivingWorldActor::BeginPlay()
@@ -317,6 +726,11 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     SmoothPrGhostDistM = -1.0;
     SetGhostVisible(false);
     SeedTrafficAroundRider(0.0);
+    SeedBirdsAroundRider(0.0);
+    Animals.Reset();
+    AttemptedHerdSlots.Reset();
+    bHasTrackedRoadOrigin = false;
+    ClearAllWildlifeInstances();
 }
 
 void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
@@ -346,6 +760,10 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
     if (bJump && bHasRoute)
     {
         SeedTrafficAroundRider(RiderDistanceM);
+        SeedBirdsAroundRider(RiderDistanceM);
+        Animals.Reset();
+        AttemptedHerdSlots.Reset();
+        ClearAllWildlifeInstances();
         PacerDistanceM = FMath::Clamp(RiderDistanceM + 45.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
     }
 }
@@ -383,7 +801,10 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
 
     const double LW0 = FPlatformTime::Seconds();
     const float SafeDt = FMath::Clamp(DeltaTime, 0.0f, 0.1f);
+    WildlifeTimeSec += SafeDt;
     UpdateTraffic(SafeDt);
+    UpdateBirds(SafeDt);
+    UpdateAnimals(SafeDt);
     UpdatePacerCyclist(SafeDt);
     UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();

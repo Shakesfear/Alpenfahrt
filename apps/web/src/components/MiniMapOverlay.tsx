@@ -55,8 +55,8 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
     elevationM: number;
   } | null>(null);
 
-  const width = expanded ? 330 : 236;
-  const height = expanded ? 250 : 178;
+  const width = expanded ? 460 : 320;
+  const height = expanded ? 340 : 240;
 
   // Downsample polyline for crisp fast 2D drawing even on 100 km GPX files
   const sampledPoints = useMemo(() => {
