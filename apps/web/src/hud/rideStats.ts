@@ -7,6 +7,8 @@ export interface RideAveragesAccumulator {
   movingSec: number;
   powerSum: number;
   speedSum: number;
+  cadenceSec: number;
+  cadenceSum: number;
   hrSec: number;
   hrSum: number;
 }
@@ -14,6 +16,7 @@ export interface RideAveragesAccumulator {
 export interface RideAveragesSnapshot {
   movingSec: number;
   avgPowerW: number | null;
+  avgCadenceRpm: number | null;
   avgHeartRateBpm: number | null;
   avgSpeedKmh: number | null;
 }
@@ -35,6 +38,8 @@ export function createRideAverages(): RideAveragesAccumulator {
     movingSec: 0,
     powerSum: 0,
     speedSum: 0,
+    cadenceSec: 0,
+    cadenceSum: 0,
     hrSec: 0,
     hrSum: 0,
   };
@@ -44,6 +49,8 @@ export function resetRideAverages(acc: RideAveragesAccumulator): void {
   acc.movingSec = 0;
   acc.powerSum = 0;
   acc.speedSum = 0;
+  acc.cadenceSec = 0;
+  acc.cadenceSum = 0;
   acc.hrSec = 0;
   acc.hrSum = 0;
 }
@@ -54,11 +61,16 @@ export function accumulateRideAverages(
   powerW: number,
   speedMs: number,
   heartRateBpm: number | null,
+  cadenceRpm: number | null = null,
 ): void {
   if (!Number.isFinite(dtSec) || dtSec <= 0) return;
   acc.movingSec += dtSec;
   acc.powerSum += Math.max(0, Number.isFinite(powerW) ? powerW : 0) * dtSec;
   acc.speedSum += Math.max(0, Number.isFinite(speedMs) ? speedMs : 0) * dtSec;
+  if (cadenceRpm !== null && Number.isFinite(cadenceRpm) && cadenceRpm > 0) {
+    acc.cadenceSec += dtSec;
+    acc.cadenceSum += cadenceRpm * dtSec;
+  }
   if (heartRateBpm !== null && Number.isFinite(heartRateBpm) && heartRateBpm > 20) {
     acc.hrSec += dtSec;
     acc.hrSum += heartRateBpm * dtSec;
@@ -70,6 +82,7 @@ export function getRideAveragesSnapshot(acc: RideAveragesAccumulator): RideAvera
     return {
       movingSec: 0,
       avgPowerW: null,
+      avgCadenceRpm: null,
       avgHeartRateBpm: null,
       avgSpeedKmh: null,
     };
@@ -77,6 +90,7 @@ export function getRideAveragesSnapshot(acc: RideAveragesAccumulator): RideAvera
   return {
     movingSec: acc.movingSec,
     avgPowerW: acc.powerSum / acc.movingSec,
+    avgCadenceRpm: acc.cadenceSec >= MIN_AVG_WINDOW_SEC ? acc.cadenceSum / acc.cadenceSec : null,
     avgHeartRateBpm: acc.hrSec >= MIN_AVG_WINDOW_SEC ? acc.hrSum / acc.hrSec : null,
     avgSpeedKmh: (acc.speedSum / acc.movingSec) * 3.6,
   };

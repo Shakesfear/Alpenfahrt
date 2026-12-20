@@ -344,7 +344,12 @@ public sealed class WeatherService
         if (cachedJson != null)
         {
             var cached = JsonSerializer.Deserialize<WeatherState>(cachedJson, AlpenJson.Options);
-            if (cached != null) return (cached, true, "open-meteo-cache");
+            if (cached != null)
+            {
+                var nowLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, GetZurichTimeZone());
+                cached.TimeOfDayHours = nowLocal.Hour + nowLocal.Minute / 60.0;
+                return (cached, true, "open-meteo-cache");
+            }
         }
 
         try

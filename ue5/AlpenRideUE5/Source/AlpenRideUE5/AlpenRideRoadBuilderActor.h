@@ -183,6 +183,7 @@ private:
     void BuildRoadChunkGeometry(FRoadChunkSlot& Slot, int32 ChunkIdx);
     void RebuildRoadsideFurniture();
     void GroundRoadNearRider();
+    void ReportLoadProgress();
     void EnsureAssetsLoaded();
     UMaterialInstanceDynamic* MakeTintedMaterial(const FLinearColor& Color);
 
@@ -194,8 +195,16 @@ private:
 
     float StreamAccumSec = 0.0f;
     float GrassAccumSec = 0.0f;
+    float TreeReverifyAccumSec = 0.0f;
     float SideRoadAccumSec = 0.0f;
     float RoadGroundAccumSec = 0.0f;
+    float LoadReportAccumSec = 0.0f;
+    uint32 LastObservedSideRoadVersion = 0;
+    int32 LoadReadyStreak = 0;
+    int32 LoadChecksCount = 0;
+    int32 LastReportedTreesPlaced = -1;
+    int32 ForestIdleTicks = 0;
+    bool bLoadReadyReported = true;
 
     TArray<FRoadChunkSlot> ChunkSlots;
     bool bFurnitureDirty = true;

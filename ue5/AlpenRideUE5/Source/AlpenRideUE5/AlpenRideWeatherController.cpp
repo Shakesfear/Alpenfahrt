@@ -397,7 +397,7 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     Inst->SetVectorParameterValue(TEXT("SnowParams"), FLinearColor(SnowLineZCm, SnowAmount, Wetness, NightGlow));
 
     // Drive live wind waves on grass/trees/water + dynamic Volumetric Alpine Cloud coverage!
-    const float WindSpd = FMath::Clamp(CachedWeather.WindSpeedMs, 0.8f, 24.0f);
+    const float WindSpd = FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f);
     const float WindDirRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
     float CloudCover = FMath::Clamp(CachedWeather.CloudCover, 0.0f, 1.0f);
     if (bIsStorm) CloudCover = FMath::Max(CloudCover, 0.92f);

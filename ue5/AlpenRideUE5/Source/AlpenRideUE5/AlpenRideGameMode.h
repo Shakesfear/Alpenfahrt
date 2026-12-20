@@ -20,4 +20,5 @@ public:
 
 protected:
     virtual void StartPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 };

@@ -35,9 +35,10 @@ body,
   position: absolute;
   top: 16px;
   left: 16px;
-  padding: 14px 16px;
-  width: 575px;
+  padding: 16px 18px;
+  width: 700px;
   max-width: calc(100vw - 32px);
+  background: rgba(9, 14, 26, 0.84);
 }
 
 .brand-row {
@@ -48,13 +49,13 @@ body,
 }
 
 .swiss-badge {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 6px;
   background: #dc2626;
   color: #fff;
   font-weight: 900;
-  font-size: 20px;
+  font-size: 21px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -62,21 +63,21 @@ body,
 }
 
 .brand-title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.12em;
 }
 
 .brand-sub {
-  font-size: 11px;
+  font-size: 12px;
   color: #94a3b8;
 }
 
 .perf-pill {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  padding: 4px 8px;
+  padding: 5px 10px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   color: #cbd5e1;
@@ -85,11 +86,23 @@ body,
 .metrics-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  gap: 9px;
+}
+
+.metrics-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.metrics-grid-4 {
+  grid-template-columns: repeat(4, 1fr);
 }
 
 .metrics-grid-5 {
   grid-template-columns: repeat(5, 1fr);
+}
+
+.metrics-grid-secondary {
+  margin-top: 9px;
 }
 
 .metric-card.hr-live {
@@ -120,43 +133,53 @@ body,
 }
 
 .metric-card {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 10px;
-  padding: 8px 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.metric-card-secondary {
+  padding: 9px 12px;
 }
 
 .metric-card.accent {
-  background: rgba(225, 29, 72, 0.16);
-  border-color: rgba(225, 29, 72, 0.4);
+  background: rgba(225, 29, 72, 0.18);
+  border-color: rgba(225, 29, 72, 0.45);
 }
 
 .metric-label {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: #94a3b8;
+  color: #cbd5e1;
 }
 
 .metric-value {
-  font-size: 21px;
+  font-size: 28px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   margin-top: 2px;
-  line-height: 1.15;
+  line-height: 1.12;
+  white-space: nowrap;
+}
+
+.metric-value-secondary {
+  font-size: 23px;
 }
 
 .metric-unit {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   color: #94a3b8;
-  margin-left: 3px;
+  margin-left: 4px;
 }
 
 .metric-sub {
-  font-size: 10px;
+  font-size: 12px;
   color: #cbd5e1;
-  margin-top: 2px;
+  margin-top: 3px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -165,30 +188,30 @@ body,
 .metric-avg {
   display: flex;
   align-items: baseline;
-  gap: 3px;
-  margin-top: 5px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11px;
+  gap: 5px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
   color: #e2e8f0;
   white-space: nowrap;
 }
 
 .metric-avg-label {
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.07em;
   color: #94a3b8;
 }
 
 .metric-avg strong {
-  font-weight: 700;
+  font-weight: 800;
   color: #f8fafc;
 }
 
 .metric-avg-unit {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   color: #94a3b8;
 }
@@ -346,13 +369,91 @@ body,
 }
 
 .chip {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.05em;
-  padding: 3px 8px;
+  padding: 4px 9px;
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.18);
   color: #e2e8f0;
+}
+
+/* Native 4K (100% scale, >= 2400 CSS px): scale top-left telemetry panel for effortless bike-saddle readability */
+@media (min-width: 2400px) {
+  .hud-top-left {
+    width: 960px;
+    padding: 20px 24px;
+    border-radius: 18px;
+  }
+  .brand-row {
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .swiss-badge {
+    width: 38px;
+    height: 38px;
+    font-size: 27px;
+  }
+  .brand-title {
+    font-size: 20px;
+  }
+  .brand-sub {
+    font-size: 14px;
+  }
+  .perf-pill {
+    font-size: 13px;
+    padding: 6px 12px;
+  }
+  .metrics-grid {
+    gap: 12px;
+  }
+  .metrics-grid-secondary {
+    margin-top: 12px;
+  }
+  .metric-card {
+    padding: 14px 16px;
+    border-radius: 12px;
+  }
+  .metric-card-secondary {
+    padding: 12px 16px;
+  }
+  .metric-label {
+    font-size: 14px;
+  }
+  .metric-value {
+    font-size: 40px;
+  }
+  .metric-value-secondary {
+    font-size: 32px;
+  }
+  .metric-unit {
+    font-size: 17px;
+  }
+  .metric-sub {
+    font-size: 15px;
+    margin-top: 4px;
+  }
+  .metric-avg {
+    font-size: 18px;
+    margin-top: 8px;
+    padding-top: 7px;
+    gap: 6px;
+  }
+  .metric-avg-label,
+  .metric-avg-unit {
+    font-size: 13px;
+  }
+  .ghost-delta-title,
+  .ghost-delta-ref {
+    font-size: 13px;
+  }
+  .ghost-delta-value {
+    font-size: 16px;
+  }
+  .chip {
+    font-size: 13px;
+    padding: 5px 11px;
+  }
 }
 
 .chip-paused {
@@ -907,6 +1008,20 @@ body,
   pointer-events: none;
 }
 
+.minimap-hover-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-size: 10px;
+  font-weight: 700;
+  color: #f8fafc;
+  pointer-events: none;
+}
+
 .perf-pill-btn {
   cursor: pointer;
   border: 1px solid rgba(56, 189, 248, 0.28);
@@ -1338,6 +1453,65 @@ body,
   font-weight: 700;
 }
 
+.ue5-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 42%, rgba(11, 20, 38, 0.56) 0%, rgba(5, 9, 18, 0.78) 100%);
+  backdrop-filter: blur(8px);
+  transition: opacity 0.45s ease;
+}
+
+.ue5-loading-overlay.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ue5-loading-overlay.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ue5-loading-card {
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ue5-loading-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ue5-skip-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.ue5-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.ue5-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #4ade80 100%);
+  transition: width 0.25s ease-out;
+}
+
 .hud-top-left,
 .hud-top-right,
 .hud-bottom {
@@ -1598,9 +1772,9 @@ body,
   gap: 8px;
 }
 
-@media (max-width: 1920px) and (min-width: 1480px) {
+@media (max-width: 1920px) and (min-width: 1620px) {
   .workout-hud {
-    left: 604px;
+    left: 732px;
     right: 356px;
     width: auto;
     min-width: 0;
@@ -1609,18 +1783,18 @@ body,
   }
 }
 
-@media (max-width: 1479px) {
+@media (max-width: 1619px) {
   .workout-hud {
-    top: 204px;
+    top: 326px;
     left: 50%;
     max-width: calc(100vw - 32px);
     min-width: 340px;
   }
   .workout-section-banner {
-    top: 430px;
+    top: 520px;
   }
   .workout-textevent-toast {
-    top: 426px;
+    top: 516px;
   }
 }
 

@@ -805,6 +805,7 @@ export class SceneManager {
           activePowerW,
           this.physics.getSpeedMs(),
           activeHeartRateBpm,
+          activeCadenceRpm,
         );
       }
 

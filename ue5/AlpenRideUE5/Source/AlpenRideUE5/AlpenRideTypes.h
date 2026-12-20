@@ -52,6 +52,13 @@ struct FAlpenRideRiderPose
     UPROPERTY(BlueprintReadOnly) float SpeedMs = 0.0f;
     UPROPERTY(BlueprintReadOnly) float PowerW = 240.0f;
     UPROPERTY(BlueprintReadOnly) float CadenceRpm = 85.0f;
+    UPROPERTY(BlueprintReadOnly) int32 HeartRateBpm = -1;
+    UPROPERTY(BlueprintReadOnly) FString GearLabel = TEXT("50x17");
+    UPROPERTY(BlueprintReadOnly) bool bErgActive = false;
+    UPROPERTY(BlueprintReadOnly) float AvgPowerW = -1.0f;
+    UPROPERTY(BlueprintReadOnly) float AvgCadenceRpm = -1.0f;
+    UPROPERTY(BlueprintReadOnly) float AvgSpeedKmh = -1.0f;
+    UPROPERTY(BlueprintReadOnly) int32 TotalElapsedSec = 0;
     UPROPERTY(BlueprintReadOnly) float LeanAngleRad = 0.0f;
     UPROPERTY(BlueprintReadOnly) FString Posture = TEXT("hoods");
     UPROPERTY(BlueprintReadOnly) FString CameraMode = TEXT("cockpit");

@@ -20,6 +20,7 @@ import {
 import { Ue5StreamViewport } from './components/Ue5StreamViewport.js';
 import { WorkoutHudOverlay } from './components/WorkoutHudOverlay.js';
 import { WorkoutLibraryModal } from './components/WorkoutLibraryModal.js';
+import { useScreenWakeLock } from './hooks/useScreenWakeLock.js';
 import { formatGapSeconds, formatGhostDistance, normalizeGhostSamples } from './hud/rideStats.js';
 import type { CameraMode } from './render/CameraRig.js';
 import type { GraphicsQuality } from './render/PostProcessingPipeline.js';
@@ -36,6 +37,9 @@ import {
   type Ue5StreamStats,
 } from './stream/Ue5BridgeClient.js';
 import {
+  loadLastRoutePref,
+  pickDefaultRouteId,
+  saveLastRouteId,
   useRideStore,
   VIRTUAL_GEAR_RATIOS,
   type RenderEngineMode,
@@ -93,6 +97,12 @@ function formatDuration(sec: number): string {
     return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   }
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function degToCompass(deg: number): string {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return dirs[idx]!;
 }
 
 /**
@@ -171,6 +181,9 @@ export const App: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bleManager = useMemo(() => new BleDeviceManager(), []);
 
+  // Keep the display awake while riding (prevents Windows/macOS screensaver & display sleep like Zwift)
+  useScreenWakeLock(true);
+
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [showProfiler, setShowProfiler] = useState(false);
   const [showRiderModal, setShowRiderModal] = useState(false);
@@ -232,6 +245,7 @@ export const App: React.FC = () => {
     bitrateMbps: 0,
     rttMs: 0,
     ue5GpuName: null,
+    loadProgress: null,
   });
   const ue5ClientRef = useRef<Ue5BridgeClient | null>(null);
   const [liveWeatherStatus, setLiveWeatherStatus] = useState<string | null>(null);
@@ -240,6 +254,9 @@ export const App: React.FC = () => {
   // Phase B4: Ride Session Recording & .FIT / .GPX Export state
   const [isRecording, setIsRecording] = useState(false);
   const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
+  const [totalElapsedSec, setTotalElapsedSec] = useState(0);
+  const totalElapsedSecRef = useRef<number>(0);
+  totalElapsedSecRef.current = totalElapsedSec;
   const [recordingDistM, setRecordingDistM] = useState(0);
   const [savingRide, setSavingRide] = useState(false);
   const [rideStatusMsg, setRideStatusMsg] = useState<string | null>(null);
@@ -477,9 +494,11 @@ export const App: React.FC = () => {
           setWeatherPresets(presetsData.presets);
         }
 
+        let loadedRides: SavedRideSummary[] = [];
         if (ridesRes && ridesRes.ok) {
           const ridesData = (await ridesRes.json()) as { rides: SavedRideSummary[] };
-          if (!cancelled) setSavedRides(ridesData.rides ?? []);
+          loadedRides = ridesData.rides ?? [];
+          if (!cancelled) setSavedRides(loadedRides);
         }
 
         if (profileRes && profileRes.ok) {
@@ -526,11 +545,9 @@ export const App: React.FC = () => {
           setRecoverableRide(cp);
         }
 
-        const preferred =
-          routesData.routes.find((r) => r.id === 'swiss-gotthard-tremola') ??
-          routesData.routes[0];
-        if (preferred) {
-          await fetchAndActivateRoute(preferred.id);
+        const preferredId = pickDefaultRouteId(routesData.routes, loadLastRoutePref(), loadedRides);
+        if (preferredId) {
+          await fetchAndActivateRoute(preferredId, { persist: false });
         }
       } catch (err) {
         if (!cancelled) {
@@ -806,12 +823,20 @@ export const App: React.FC = () => {
         lastBleDbgKey = bleStateKey;
         lastBleDbgSentMs = nowMs;
       }
+      const avgs = sceneRef.current?.getRideAverages();
+      const activeGearLabel = (VIRTUAL_GEAR_RATIOS[cur.virtualGearIdx] ?? VIRTUAL_GEAR_RATIOS[7]!).label;
       client.sendRiderPose(
         {
           type: 'rider_pose',
           ...pose,
           cameraMode: cur.cameraMode,
           showCockpit: cur.showCockpit,
+          gearLabel: activeGearLabel,
+          ergActive: cur.ergMode,
+          avgPowerW: avgs?.avgPowerW ?? null,
+          avgCadenceRpm: avgs?.avgCadenceRpm ?? null,
+          avgSpeedKmh: avgs?.avgSpeedKmh ?? null,
+          totalElapsedSec: totalElapsedSecRef.current,
           workoutActive: wkActive,
           workoutTargetW: wkActive ? wk.targetPowerW : 0,
           workoutBlockRemainingSec: wkActive ? Math.round(wk.stepRemainingSec) : 0,
@@ -901,6 +926,7 @@ export const App: React.FC = () => {
     if (recordedSamplesRef.current.length === 0) {
       recordingStartMsRef.current = Date.now();
       recordingActiveSecRef.current = 0;
+      setTotalElapsedSec(0);
     } else {
       recordingActiveSecRef.current += 1;
     }
@@ -940,6 +966,11 @@ export const App: React.FC = () => {
     if (!isRecording) return;
     const interval = window.setInterval(() => {
       const sample = captureRideSample();
+      if (recordedSamplesRef.current.length > 0 && recordingStartMsRef.current > 0) {
+        setTotalElapsedSec(
+          Math.max(0, Math.floor((Date.now() - recordingStartMsRef.current) / 1000)),
+        );
+      }
       if (sample && recordedSamplesRef.current.length % 10 === 0 && recordingRouteRef.current) {
         void saveRideCheckpoint({
           routeId: recordingRouteRef.current.id,
@@ -1048,6 +1079,7 @@ export const App: React.FC = () => {
     rideDistanceAccRef.current = 0;
     lastSampleRouteDistRef.current = null;
     setRecordingElapsedSec(0);
+    setTotalElapsedSec(0);
     setRecordingDistM(0);
     const waitingForPower = sceneRef.current?.isAutoPaused() ?? true;
     setRideStatusMsg(
@@ -1092,9 +1124,11 @@ export const App: React.FC = () => {
           workoutName?: string | null;
         };
         autoUploadQueued?: boolean;
+        serverFitFile?: string | null;
       };
       void clearRideCheckpoint();
       setRecoverableRide(null);
+      saveLastRouteId(payload.routeId);
       await refreshSavedRides();
 
       const savedRide = data.ride;
@@ -1117,13 +1151,22 @@ export const App: React.FC = () => {
           avgSpeedKmh: savedRide.avgSpeedKmh,
           avgHeartRateBpm: savedRide.avgHeartRateBpm,
           fitExportTriggered: triggered,
+          serverFitFile: data.serverFitFile ?? null,
           derivedTestFtpW: workoutSnapshotRef.current.derivedTestFtpW,
           stravaConnected: stravaStatus?.connected ?? false,
           autoUploadQueued: data.autoUploadQueued ?? false,
         });
-        setRideStatusMsg(`Exercise finished (${formatDuration(dur)}) — .FIT exported!`);
+        setRideStatusMsg(
+          data.serverFitFile
+            ? `Exercise finished (${formatDuration(dur)}) — saved to server Downloads (${data.serverFitFile})!`
+            : `Exercise finished (${formatDuration(dur)}) — .FIT exported!`,
+        );
       } else {
-        setRideStatusMsg(`Saved (${formatDuration(dur)}) — ready for .FIT / .GPX export`);
+        setRideStatusMsg(
+          data.serverFitFile
+            ? `Saved (${formatDuration(dur)}) — .FIT saved to server (${data.serverFitFile})`
+            : `Saved (${formatDuration(dur)}) — ready for .FIT / .GPX export`,
+        );
       }
     } catch (err) {
       setRideStatusMsg(err instanceof Error ? `Save failed: ${err.message}` : 'Save failed');
@@ -1141,6 +1184,7 @@ export const App: React.FC = () => {
     const samples = [...recordedSamplesRef.current];
     if (!meta || samples.length === 0) {
       setPaused(false);
+      setTotalElapsedSec(0);
       setRideStatusMsg('No active pedaling recorded (> 0 W) — nothing saved.');
       activeWorkoutMetaRef.current = { workoutName: null, planSessionId: null };
       return;
@@ -1248,7 +1292,7 @@ export const App: React.FC = () => {
     }
   }
 
-  async function fetchAndActivateRoute(id: string) {
+  async function fetchAndActivateRoute(id: string, opts?: { persist?: boolean }) {
     setLoadingRoute(true);
     setImportError(null);
     try {
@@ -1256,6 +1300,9 @@ export const App: React.FC = () => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { route: RoutePackage };
       setActiveRoute(data.route);
+      if (opts?.persist !== false) {
+        saveLastRouteId(data.route.id);
+      }
       sceneRef.current?.loadRoute(data.route);
       if (useRideStore.getState().paused && useRideStore.getState().powerW === 0) {
         setPaused(false);
@@ -1293,6 +1340,7 @@ export const App: React.FC = () => {
       }
       const data = (await res.json()) as { route: RoutePackage };
       setActiveRoute(data.route);
+      saveLastRouteId(data.route.id);
       sceneRef.current?.loadRoute(data.route);
       if (useRideStore.getState().paused && useRideStore.getState().powerW === 0) {
         setPaused(false);
@@ -1326,8 +1374,11 @@ export const App: React.FC = () => {
         cacheHit: boolean;
       };
       setWeather(data.weather);
+      const compass = degToCompass(data.weather.windFromDeg);
+      const hh = Math.floor(data.weather.timeOfDayHours);
+      const mm = String(Math.floor((data.weather.timeOfDayHours % 1) * 60)).padStart(2, '0');
       setLiveWeatherStatus(
-        `Live (${data.weather.temperatureC.toFixed(1)}°C · Snow >${Math.round(data.weather.freezingLevelM)}m · ${Math.round(data.weather.windSpeedMs * 3.6)} km/h wind)`,
+        `Live (${data.weather.temperatureC.toFixed(1)}°C · ${hh}:${mm} · ${Math.round(data.weather.windSpeedMs * 3.6)} km/h ${compass} · Snow >${Math.round(data.weather.freezingLevelM)}m)`,
       );
     } catch {
       setLiveWeatherStatus('Live weather unavailable — using preset');
@@ -1362,6 +1413,7 @@ export const App: React.FC = () => {
   const rideAverages = sceneRef.current?.getRideAverages() ?? {
     movingSec: 0,
     avgPowerW: null,
+    avgCadenceRpm: null,
     avgHeartRateBpm: null,
     avgSpeedKmh: null,
   };
@@ -1449,22 +1501,58 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        <div className="metrics-grid metrics-grid-5">
+        <div className="metrics-grid metrics-grid-4">
           <div className="metric-card accent">
             <div className="metric-label">
-              {trainerConnected ? 'TACX PWR' : 'POWER'}
+              {trainerConnected ? 'LIVE PWR' : 'POWER'}
             </div>
             <div className="metric-value">
               {displayedPowerW}
               <span className="metric-unit">W</span>
             </div>
             <div className="metric-sub">
-              {(displayedPowerW / Math.max(35, riderProfile.weightKg)).toFixed(2)} W/kg · {displayedCadence} rpm
+              {(displayedPowerW / Math.max(35, riderProfile.weightKg)).toFixed(2)} W/kg
             </div>
             <div className="metric-avg" title="Moving average power for this ride">
               <span className="metric-avg-label">AVG</span>
               <strong>{rideAverages.avgPowerW !== null ? Math.round(rideAverages.avgPowerW) : '--'}</strong>
               {rideAverages.avgPowerW !== null && <span className="metric-avg-unit">W</span>}
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-label">CADENCE</div>
+            <div className="metric-value">
+              {displayedCadence}
+              <span className="metric-unit">rpm</span>
+            </div>
+            <div className="metric-sub">Gear {activeGear.label}</div>
+            <div className="metric-avg" title="Average pedaling cadence for this ride">
+              <span className="metric-avg-label">AVG</span>
+              <strong>
+                {rideAverages.avgCadenceRpm !== null ? Math.round(rideAverages.avgCadenceRpm) : '--'}
+              </strong>
+              {rideAverages.avgCadenceRpm !== null && <span className="metric-avg-unit">rpm</span>}
+            </div>
+          </div>
+
+          <div className="metric-card">
+            <div className="metric-label">SPEED</div>
+            <div className="metric-value">
+              {speedKmh.toFixed(1)}
+              <span className="metric-unit">km/h</span>
+            </div>
+            <div className="metric-sub">
+              {telemetry?.isCornerBraking
+                ? 'Corner Assist'
+                : telemetry?.posture.replace('_', ' ') ?? 'hoods'}
+            </div>
+            <div className="metric-avg" title="Moving average speed for this ride">
+              <span className="metric-avg-label">AVG</span>
+              <strong>
+                {rideAverages.avgSpeedKmh !== null ? rideAverages.avgSpeedKmh.toFixed(1) : '--'}
+              </strong>
+              {rideAverages.avgSpeedKmh !== null && <span className="metric-avg-unit">km/h</span>}
             </div>
           </div>
 
@@ -1505,31 +1593,31 @@ export const App: React.FC = () => {
               {rideAverages.avgHeartRateBpm !== null && <span className="metric-avg-unit">bpm</span>}
             </div>
           </div>
+        </div>
 
-          <div className="metric-card">
-            <div className="metric-label">SPEED</div>
-            <div className="metric-value">
-              {speedKmh.toFixed(1)}
-              <span className="metric-unit">km/h</span>
+        <div className="metrics-grid metrics-grid-3 metrics-grid-secondary">
+          <div className="metric-card metric-card-secondary">
+            <div className="metric-label">TIME</div>
+            <div className="metric-value metric-value-secondary">
+              {formatDuration(totalElapsedSec)}
             </div>
             <div className="metric-sub">
-              {telemetry?.isCornerBraking
-                ? 'Corner Assist'
-                : telemetry?.posture.replace('_', ' ') ?? 'hoods'}
-            </div>
-            <div className="metric-avg" title="Moving average speed for this ride">
-              <span className="metric-avg-label">AVG</span>
-              <strong>
-                {rideAverages.avgSpeedKmh !== null ? rideAverages.avgSpeedKmh.toFixed(1) : '--'}
-              </strong>
-              {rideAverages.avgSpeedKmh !== null && <span className="metric-avg-unit">km/h</span>}
+              {totalElapsedSec - recordingElapsedSec >= 2
+                ? `Mov ${formatDuration(recordingElapsedSec)}`
+                : isRecording
+                  ? paused || autoPaused
+                    ? 'Paused'
+                    : 'Total elapsed'
+                  : totalElapsedSec > 0
+                    ? 'Finished'
+                    : 'Total · Ready'}
             </div>
           </div>
 
-          <div className="metric-card">
+          <div className="metric-card metric-card-secondary">
             <div className="metric-label">GRADE</div>
             <div
-              className="metric-value"
+              className="metric-value metric-value-secondary"
               style={{ color: gradePct >= 8 ? '#fb7185' : gradePct < -1 ? '#38bdf8' : '#f8fafc' }}
             >
               {gradePct >= 0 ? '+' : ''}
@@ -1539,9 +1627,9 @@ export const App: React.FC = () => {
             <div className="metric-sub">{Math.round(elevationM)} m ü. M.</div>
           </div>
 
-          <div className="metric-card">
+          <div className="metric-card metric-card-secondary">
             <div className="metric-label">DIST</div>
-            <div className="metric-value">
+            <div className="metric-value metric-value-secondary">
               {distKm.toFixed(2)}
               <span className="metric-unit">km</span>
             </div>
@@ -1627,9 +1715,9 @@ export const App: React.FC = () => {
                   ? `AUTO-PAUSED · Tacx ${bleStatus.trainer.state}...`
                   : trainerConnected
                     ? bleStatus.trainer.packetCount === 0
-                      ? 'AUTO-PAUSED · Tacx 0 pkts (pedal to wake / reconnect)'
-                      : 'AUTO-PAUSED · Pedal Tacx (> 0 W)'
-                    : 'AUTO-PAUSED · Connect Tacx or press W'}
+                      ? `AUTO-PAUSED · ${bleStatus.trainer.deviceName ?? 'Trainer'} 0 pkts (pedal to wake / reconnect)`
+                      : `AUTO-PAUSED · Pedal ${bleStatus.trainer.deviceName ?? 'Trainer'} (> 0 W)`
+                    : 'AUTO-PAUSED · Connect trainer or press W'}
               </span>
             ) : null}
             <span className={`chip chip-${telemetry.surface}`}>
@@ -2331,8 +2419,8 @@ export const App: React.FC = () => {
               <span className="mini-label">Sun</span>
               <input
                 type="range"
-                min={5.5}
-                max={23.5}
+                min={0}
+                max={23.75}
                 step={0.25}
                 value={weather.timeOfDayHours}
                 onChange={(e) =>
@@ -2341,7 +2429,41 @@ export const App: React.FC = () => {
               />
               <span className="slider-val">
                 {Math.floor(weather.timeOfDayHours)}:
-                {String(Math.round((weather.timeOfDayHours % 1) * 60)).padStart(2, '0')}
+                {String(Math.round((weather.timeOfDayHours % 1) * 60) % 60).padStart(2, '0')}
+              </span>
+            </div>
+
+            <div className="slider-row" style={{ marginTop: 4 }}>
+              <span className="mini-label">Wind</span>
+              <input
+                type="range"
+                min={0}
+                max={25}
+                step={0.5}
+                value={weather.windSpeedMs}
+                onChange={(e) =>
+                  setWeather({ ...weather, windSpeedMs: Number(e.target.value) })
+                }
+              />
+              <span className="slider-val">
+                {Math.round(weather.windSpeedMs * 3.6)} km/h
+              </span>
+            </div>
+
+            <div className="slider-row" style={{ marginTop: 4 }}>
+              <span className="mini-label">From</span>
+              <input
+                type="range"
+                min={0}
+                max={355}
+                step={5}
+                value={Math.round(weather.windFromDeg / 5) * 5 % 360}
+                onChange={(e) =>
+                  setWeather({ ...weather, windFromDeg: Number(e.target.value) })
+                }
+              />
+              <span className="slider-val">
+                {degToCompass(weather.windFromDeg)} {Math.round(weather.windFromDeg)}°
               </span>
             </div>
 
@@ -2365,7 +2487,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom Left: Live OpenStreetMap / swisstopo Route Mini-Map */}
+      {/* Bottom Left: Live OpenStreetMap / swisstopo Route Mini-Map (Full Route default, click to jump) */}
       {activeRoute && (
         <div className="hud-bottom-left">
           <MiniMapOverlay
@@ -2375,6 +2497,12 @@ export const App: React.FC = () => {
             headingRad={telemetry?.headingRad ?? 0}
             windFromDeg={weather.windFromDeg}
             windSpeedMs={weather.windSpeedMs}
+            onJumpToDistance={(d) => {
+              sceneRef.current?.jumpToDistance(d);
+              if (renderEngine === 'ue5') {
+                ue5ClientRef.current?.notifyJump(activeRoute.id);
+              }
+            }}
           />
         </div>
       )}
@@ -2386,7 +2514,12 @@ export const App: React.FC = () => {
             route={activeRoute}
             currentDistanceM={telemetry?.distanceM ?? 0}
             ghostDistanceM={ghostDistanceM}
-            onJumpToDistance={(d) => sceneRef.current?.jumpToDistance(d)}
+            onJumpToDistance={(d) => {
+              sceneRef.current?.jumpToDistance(d);
+              if (renderEngine === 'ue5') {
+                ue5ClientRef.current?.notifyJump(activeRoute.id);
+              }
+            }}
           />
         </div>
       )}

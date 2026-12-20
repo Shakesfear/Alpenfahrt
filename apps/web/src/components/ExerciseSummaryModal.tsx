@@ -14,6 +14,7 @@ export interface FinishedRideSummary {
   avgSpeedKmh: number;
   avgHeartRateBpm: number | null;
   fitExportTriggered: boolean;
+  serverFitFile?: string | null;
   derivedTestFtpW?: number | null;
   stravaConnected?: boolean;
   autoUploadQueued?: boolean;
@@ -93,9 +94,11 @@ export const ExerciseSummaryModal: React.FC<ExerciseSummaryModalProps> = ({
               Exercise Finished — {summary.workoutName ? `${summary.workoutName} · ${summary.routeName}` : summary.routeName}
             </div>
             <div className="modal-sub">
-              {summary.fitExportTriggered
-                ? 'Binary Garmin / Strava .FIT file exported automatically.'
-                : 'Ride saved to 6-month training history — download .FIT/.GPX or push to Strava below.'}
+              {summary.serverFitFile
+                ? `Saved .FIT automatically to server Downloads (${summary.serverFitFile}).`
+                : summary.fitExportTriggered
+                  ? 'Binary Garmin / Strava .FIT file exported automatically.'
+                  : 'Ride saved to 6-month training history — download .FIT/.GPX or push to Strava below.'}
             </div>
           </div>
           <button className="modal-close" onClick={onClose} aria-label="Close summary">

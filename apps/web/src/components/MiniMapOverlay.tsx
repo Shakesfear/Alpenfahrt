@@ -10,6 +10,7 @@ interface MiniMapOverlayProps {
   headingRad: number;
   windFromDeg: number;
   windSpeedMs: number;
+  onJumpToDistance?: (distanceM: number) => void;
 }
 
 type MapLayerStyle = 'osm' | 'swisstopo';
@@ -35,17 +36,24 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
   headingRad,
   windFromDeg,
   windSpeedMs,
+  onJumpToDistance,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tileCacheRef = useRef<Map<string, HTMLImageElement | 'loading' | 'error'>>(new Map());
   const stationScratchRef = useRef<RouteStation>({} as RouteStation);
 
   const [layer, setLayer] = useState<MapLayerStyle>('osm');
-  const [viewMode, setViewMode] = useState<MapViewMode>('follow');
+  const [viewMode, setViewMode] = useState<MapViewMode>('overview');
   const [followZoom, setFollowZoom] = useState<number>(15);
   const [expanded, setExpanded] = useState<boolean>(false);
   const [collapsed, setCollapsed] = useState<boolean>(false);
   const [tileTick, setTileTick] = useState<number>(0);
+  const [hoverTarget, setHoverTarget] = useState<{
+    lat: number;
+    lon: number;
+    distanceM: number;
+    elevationM: number;
+  } | null>(null);
 
   const width = expanded ? 330 : 236;
   const height = expanded ? 250 : 178;
@@ -54,13 +62,13 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
   const sampledPoints = useMemo(() => {
     const stations = route.stations;
     const step = Math.max(1, Math.floor(stations.length / 400));
-    const pts: Array<{ lat: number; lon: number; distanceM: number }> = [];
+    const pts: Array<{ lat: number; lon: number; distanceM: number; elevationM: number }> = [];
     for (let i = 0; i < stations.length; i += step) {
       const s = stations[i]!;
-      pts.push({ lat: s.lat, lon: s.lon, distanceM: s.distanceM });
+      pts.push({ lat: s.lat, lon: s.lon, distanceM: s.distanceM, elevationM: s.elevationM });
     }
     const last = stations[stations.length - 1]!;
-    pts.push({ lat: last.lat, lon: last.lon, distanceM: last.distanceM });
+    pts.push({ lat: last.lat, lon: last.lon, distanceM: last.distanceM, elevationM: last.elevationM });
     return pts;
   }, [route]);
 
@@ -266,6 +274,24 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
         ctx.restore();
       }
 
+      // 2c. Hover target dot along route (click to jump!)
+      if (hoverTarget && onJumpToDistance) {
+        const [hx, hy] = toScreen(hoverTarget.lat, hoverTarget.lon);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(hx, hy, 8.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(hx, hy, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // 3. Live Cyclist Position & Rotating Heading Arrow
       ctx.save();
       ctx.translate(rx, ry);
@@ -333,7 +359,43 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
     width,
     height,
     tileTick,
+    hoverTarget,
+    onJumpToDistance,
   ]);
+
+  const pickNearestRoutePoint = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas || sampledPoints.length === 0) return null;
+    const rect = canvas.getBoundingClientRect();
+    const mx = clientX - rect.left;
+    const my = clientY - rect.top;
+
+    const riderStation = sampleRouteAtDistance(
+      route,
+      currentDistanceM,
+      stationScratchRef.current,
+    );
+    const zoom = viewMode === 'follow' ? followZoom : routeFit.zoom;
+    const centerLat = viewMode === 'follow' ? riderStation.lat : routeFit.centerLat;
+    const centerLon = viewMode === 'follow' ? riderStation.lon : routeFit.centerLon;
+    const centerTile = lonLatToMercatorTileFrac(centerLon, centerLat, zoom);
+    const centerWorldX = centerTile.tx * TILE_SIZE;
+    const centerWorldY = centerTile.ty * TILE_SIZE;
+
+    let best: (typeof sampledPoints)[number] | null = null;
+    let bestD2 = Infinity;
+    for (const p of sampledPoints) {
+      const tf = lonLatToMercatorTileFrac(p.lon, p.lat, zoom);
+      const sx = tf.tx * TILE_SIZE - centerWorldX + width * 0.5;
+      const sy = tf.ty * TILE_SIZE - centerWorldY + height * 0.5;
+      const d2 = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = p;
+      }
+    }
+    return best;
+  };
 
   if (collapsed) {
     return (
@@ -422,8 +484,30 @@ export const MiniMapOverlay: React.FC<MiniMapOverlayProps> = ({
       <div className="minimap-canvas-wrap" style={{ width, height }}>
         <canvas
           ref={canvasRef}
-          style={{ width, height, display: 'block', borderRadius: 8 }}
+          style={{
+            width,
+            height,
+            display: 'block',
+            borderRadius: 8,
+            cursor: onJumpToDistance ? 'pointer' : 'default',
+          }}
+          title={onJumpToDistance ? 'Click anywhere on the route to jump there' : undefined}
+          onMouseMove={(e) => {
+            if (!onJumpToDistance) return;
+            setHoverTarget(pickNearestRoutePoint(e.clientX, e.clientY));
+          }}
+          onMouseLeave={() => setHoverTarget(null)}
+          onClick={(e) => {
+            if (!onJumpToDistance) return;
+            const target = pickNearestRoutePoint(e.clientX, e.clientY);
+            if (target) onJumpToDistance(target.distanceM);
+          }}
         />
+        {hoverTarget && onJumpToDistance && (
+          <span className="minimap-hover-badge">
+            {(hoverTarget.distanceM / 1000).toFixed(1)} km · {Math.round(hoverTarget.elevationM)} m
+          </span>
+        )}
         <span className="minimap-attr">
           {layer === 'osm' ? '© OpenStreetMap' : '© swisstopo'}
         </span>

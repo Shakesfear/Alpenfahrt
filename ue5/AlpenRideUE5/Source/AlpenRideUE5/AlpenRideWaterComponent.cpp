@@ -267,13 +267,13 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
         return;
     }
 
-    const bool bMovedFar = FVector::DistSquared2D(RefPos, LastWaterBuildPos) > 25000.0 * 25000.0;
+    const bool bMovedFar = FVector::DistSquared2D(RefPos, LastWaterBuildPos) > 60000.0 * 60000.0;
     if (bMovedFar)
     {
         WaterSettlePasses = 0;
         LastWaterBuildPos = RefPos;
     }
-    else if (WaterSettlePasses >= 2)
+    else if (WaterSettlePasses >= 1)
     {
         return;
     }
@@ -299,6 +299,13 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
     // ignores vertices coincident with A/B/C or collinear along tile boundaries so ears never falsely stall!
     auto PtInTriCCW = [&](const FVector2D& P, const FVector2D& A, const FVector2D& B, const FVector2D& C) -> bool
     {
+        // Fast AABB reject skips >95% of vertices before cross products in 200+ vertex lake ear-clipping
+        const double MinX = FMath::Min3(A.X, B.X, C.X);
+        const double MaxX = FMath::Max3(A.X, B.X, C.X);
+        if (P.X < MinX - 1.0 || P.X > MaxX + 1.0) return false;
+        const double MinY = FMath::Min3(A.Y, B.Y, C.Y);
+        const double MaxY = FMath::Max3(A.Y, B.Y, C.Y);
+        if (P.Y < MinY - 1.0 || P.Y > MaxY + 1.0) return false;
         if (FVector2D::DistSquared(P, A) < 1.0 || FVector2D::DistSquared(P, B) < 1.0 || FVector2D::DistSquared(P, C) < 1.0)
             return false;
         const double C1 = Cross2D(A, B, P);
@@ -377,10 +384,10 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
         if (AreaCm2 < 500.0) continue;
         if (Area2 < 0.0) Algo::Reverse(Ring3D);
 
-        // Large lakes (>= 80,000 m^2 = 8e8 cm^2, e.g., Lake Zurich/Obersee) sit directly on exact curved WGS84 DTM2 + 45cm
+        // Large lakes (>= 80,000 m^2 = 8e8 cm^2, e.g., Lake Zurich/Obersee) sit on exact curved WGS84 DTM2 + 70cm
         // so adjacent z=14 lake tiles stitch with 0.0mm vertical seam and coarse distant Cesium LOD NEVER pokes through!
         // Smaller near ponds/streams gently refine against Cesium swissALTI3D within +-120cm.
-        double DeltaZCm = 45.0;
+        double DeltaZCm = 70.0;
         if (DistSq < NearTraceRadSq && AreaCm2 < 8.0e8)
         {
             TArray<double> ZDiffs;

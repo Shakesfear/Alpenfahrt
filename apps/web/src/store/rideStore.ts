@@ -40,6 +40,71 @@ export const VIRTUAL_GEAR_RATIOS: ReadonlyArray<{
 export type RenderEngineMode = 'webgpu' | 'ue5';
 
 const WORLD_PREFS_KEY = 'alpenride_world_prefs_v1';
+const LAST_ROUTE_KEY = 'alpenride_last_route_id_v1';
+
+export interface LastRoutePref {
+  routeId: string;
+  savedAtUnixMs: number;
+}
+
+export function loadLastRoutePref(): LastRoutePref | null {
+  try {
+    const raw = localStorage.getItem(LAST_ROUTE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastRoutePref>;
+    if (typeof parsed.routeId === 'string' && parsed.routeId.length > 0) {
+      return {
+        routeId: parsed.routeId,
+        savedAtUnixMs:
+          typeof parsed.savedAtUnixMs === 'number' && Number.isFinite(parsed.savedAtUnixMs)
+            ? parsed.savedAtUnixMs
+            : 0,
+      };
+    }
+  } catch {
+    // ignore invalid storage
+  }
+  return null;
+}
+
+export function saveLastRouteId(routeId: string, savedAtUnixMs: number = Date.now()): void {
+  if (!routeId) return;
+  try {
+    localStorage.setItem(LAST_ROUTE_KEY, JSON.stringify({ routeId, savedAtUnixMs }));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function pickDefaultRouteId(
+  routes: ReadonlyArray<{ id: string }>,
+  lastPref: LastRoutePref | null,
+  savedRides: ReadonlyArray<{ routeId: string; startedAtUnixMs: number }>,
+): string | null {
+  if (routes.length === 0) return null;
+  const available = new Set(routes.map((r) => r.id));
+
+  let latestRide: { routeId: string; startedAtUnixMs: number } | null = null;
+  for (const ride of savedRides) {
+    if (!available.has(ride.routeId)) continue;
+    if (!latestRide || ride.startedAtUnixMs > latestRide.startedAtUnixMs) {
+      latestRide = ride;
+    }
+  }
+
+  const validPref = lastPref && available.has(lastPref.routeId) ? lastPref : null;
+
+  if (latestRide && (!validPref || latestRide.startedAtUnixMs > validPref.savedAtUnixMs)) {
+    return latestRide.routeId;
+  }
+  if (validPref) {
+    return validPref.routeId;
+  }
+  if (available.has('swiss-gotthard-tremola')) {
+    return 'swiss-gotthard-tremola';
+  }
+  return routes[0]!.id;
+}
 
 interface WorldVisibilityPrefs {
   showTraffic: boolean;
@@ -163,7 +228,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   showPrGhost: initialWorldPrefs.showPrGhost,
   conditionsAffectSpeed: initialWorldPrefs.conditionsAffectSpeed,
   graphicsQuality: 'high',
-  renderEngine: 'webgpu',
+  renderEngine: 'ue5',
   riderProfile: loadSavedRiderProfile(),
   ergMode: false,
   ergTargetW: 200,

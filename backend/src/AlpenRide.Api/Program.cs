@@ -732,6 +732,18 @@ app.MapGet("/api/routes/{id}/ue5-water", async (
     return Results.Json(payload, AlpenJson.Options);
 });
 
+// Rolling 3x3 MVT (~5.2km x 5.2km) surrounding normal roads, junctions & tracks with exact DTM2 vertex heights!
+app.MapGet("/api/routes/{id}/ue5-side-roads", async (
+    string id,
+    double? distM,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var payload = await vectorSvc.GetUe5SideRoadChunkAsync(id, distM ?? 0.0, ct);
+    if (payload == null) return Results.NotFound();
+    return Results.Json(payload, AlpenJson.Options);
+});
+
 // Official swisstopo MVT GIS landcover RGB PNG overlay for UE 5.9 Cesium M_SwissTerrainDetail (Overlay1)
 app.MapGet("/api/landcover/{z:int}/{x:int}/{y:int}.png", async (
     HttpContext ctx,
@@ -805,6 +817,32 @@ app.MapGet("/api/rides/{id}", (string id, AppDatabase database) =>
     return Results.Json(new { ride }, AlpenJson.Options);
 });
 
+var serverDownloadsDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
+if (string.IsNullOrWhiteSpace(serverDownloadsDir))
+{
+    var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    serverDownloadsDir = Path.Combine(
+        string.IsNullOrWhiteSpace(userProfile) ? AppContext.BaseDirectory : userProfile,
+        "Downloads");
+}
+
+(string FileName, int Bytes) SaveRideFitToServerDownloads(RideSession ride)
+{
+    var fitBytes = ActivityExporter.ExportFit(ride);
+    var safeName = SafeFileStem(ride.RouteName, ride.Id);
+    var startedLocal = ride.StartedAtUnixMs > 0
+        ? DateTimeOffset.FromUnixTimeMilliseconds(ride.StartedAtUnixMs).ToLocalTime()
+        : DateTimeOffset.Now;
+    var serverFileName = $"AlpenRide_{safeName}_{startedLocal:yyyyMMdd_HHmmss}.fit";
+    var targetDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
+    if (string.IsNullOrWhiteSpace(targetDir)) targetDir = serverDownloadsDir;
+    Directory.CreateDirectory(targetDir);
+    var serverPath = Path.Combine(targetDir, serverFileName);
+    File.WriteAllBytes(serverPath, fitBytes);
+    app.Logger.LogInformation("[FIT Export] Saved copy to server Downloads: {FileName} ({Bytes} bytes)", serverFileName, fitBytes.Length);
+    return (serverFileName, fitBytes.Length);
+}
+
 app.MapPost("/api/rides", async (
     HttpRequest req,
     AppDatabase database,
@@ -862,6 +900,23 @@ app.MapPost("/api/rides", async (
 
     database.SaveRide(ride);
 
+    // Automatically write a .FIT copy to the server's Downloads directory for every locally recorded ride
+    string? serverFitFile = null;
+    int serverFitBytes = 0;
+    if (string.IsNullOrWhiteSpace(ride.ExternalSource) || ride.ExternalSource == "local")
+    {
+        try
+        {
+            var saved = SaveRideFitToServerDownloads(ride);
+            serverFitFile = saved.FileName;
+            serverFitBytes = saved.Bytes;
+        }
+        catch (Exception ex)
+        {
+            app.Logger.LogWarning(ex, "[FIT Export] Automatic server save failed for {RideId}", ride.Id);
+        }
+    }
+
     if (!string.IsNullOrWhiteSpace(ride.PlanSessionId))
     {
         database.MarkPlanSessionCompleted(ride.PlanSessionId, true, ride.Id);
@@ -887,17 +942,8 @@ app.MapPost("/api/rides", async (
         });
     }
 
-    return Results.Created($"/api/rides/{ride.Id}", new { ride, autoUploadQueued });
+    return Results.Created($"/api/rides/{ride.Id}", new { ride, autoUploadQueued, serverFitFile, serverFitBytes });
 });
-
-var serverDownloadsDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
-if (string.IsNullOrWhiteSpace(serverDownloadsDir))
-{
-    var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    serverDownloadsDir = Path.Combine(
-        string.IsNullOrWhiteSpace(userProfile) ? AppContext.BaseDirectory : userProfile,
-        "Downloads");
-}
 
 app.MapGet("/api/rides/{id}/export.fit", (string id, AppDatabase database) =>
 {
@@ -912,19 +958,8 @@ app.MapPost("/api/rides/{id}/save-to-downloads", (string id, AppDatabase databas
 {
     var ride = database.GetRide(id);
     if (ride == null) return Results.NotFound(new { error = "Ride not found" });
-    var fitBytes = ActivityExporter.ExportFit(ride);
-    var safeName = SafeFileStem(ride.RouteName, ride.Id);
-    var startedLocal = ride.StartedAtUnixMs > 0
-        ? DateTimeOffset.FromUnixTimeMilliseconds(ride.StartedAtUnixMs).ToLocalTime()
-        : DateTimeOffset.Now;
-    var serverFileName = $"AlpenRide_{safeName}_{startedLocal:yyyyMMdd_HHmmss}.fit";
-    var targetDir = Environment.GetEnvironmentVariable("ALPENRIDE_DOWNLOADS_DIR");
-    if (string.IsNullOrWhiteSpace(targetDir)) targetDir = serverDownloadsDir;
-    Directory.CreateDirectory(targetDir);
-    var serverPath = Path.Combine(targetDir, serverFileName);
-    File.WriteAllBytes(serverPath, fitBytes);
-    app.Logger.LogInformation("[FIT Export] Saved copy to server Downloads: {FileName} ({Bytes} bytes)", serverFileName, fitBytes.Length);
-    return Results.Json(new { saved = true, fileName = serverFileName, bytes = fitBytes.Length }, AlpenJson.Options);
+    var (serverFileName, bytes) = SaveRideFitToServerDownloads(ride);
+    return Results.Json(new { saved = true, fileName = serverFileName, bytes }, AlpenJson.Options);
 });
 
 app.MapGet("/api/rides/{id}/export.gpx", (string id, AppDatabase database) =>

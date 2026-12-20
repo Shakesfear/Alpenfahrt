@@ -247,7 +247,10 @@ struct FPendingFoliageItem
 struct FPendingSideRoad
 {
     float WidthM = 5.0f;
+    uint8 ClassCode = 5;
+    bool bIsGravel = false;
     FVector CachedMidUnreal = FVector::ZeroVector;
+    FBox2D CachedBounds2D = FBox2D(ForceInit);
     TArray<FVector> CachedUnrealPts;
     TArray<FVector> Wgs84LonLatEle; // X=Lon, Y=Lat, Z=EleM
 };

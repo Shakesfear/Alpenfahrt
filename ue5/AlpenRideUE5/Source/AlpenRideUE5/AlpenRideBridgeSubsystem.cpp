@@ -13,6 +13,7 @@
 #include "TimerManager.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
 #include "HAL/IConsoleManager.h"
 
 namespace
@@ -176,6 +177,35 @@ void UAlpenRideBridgeSubsystem::SendUe5Status()
     Socket->Send(OutJson);
 }
 
+void UAlpenRideBridgeSubsystem::SendLoadProgress(
+    const FString& RouteId,
+    float TerrainPct,
+    float BuildingsPct,
+    float WaterPct,
+    int32 TreesPlaced,
+    int32 TreesPending,
+    bool bForestFetching,
+    bool bReady)
+{
+    if (!Socket.IsValid() || !Socket->IsConnected()) return;
+
+    TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
+    Obj->SetStringField(TEXT("type"), TEXT("ue5_load_progress"));
+    Obj->SetStringField(TEXT("routeId"), RouteId);
+    Obj->SetNumberField(TEXT("terrainPct"), FMath::Clamp(TerrainPct, 0.0f, 100.0f));
+    Obj->SetNumberField(TEXT("buildingsPct"), FMath::Clamp(BuildingsPct, 0.0f, 100.0f));
+    Obj->SetNumberField(TEXT("waterPct"), FMath::Clamp(WaterPct, 0.0f, 100.0f));
+    Obj->SetNumberField(TEXT("treesPlaced"), FMath::Max(0, TreesPlaced));
+    Obj->SetNumberField(TEXT("treesTotal"), FMath::Max(0, TreesPlaced + TreesPending));
+    Obj->SetBoolField(TEXT("forestFetching"), bForestFetching);
+    Obj->SetBoolField(TEXT("ready"), bReady);
+
+    FString OutJson;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutJson);
+    FJsonSerializer::Serialize(Obj, Writer);
+    Socket->Send(OutJson);
+}
+
 void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
 {
     TSharedPtr<FJsonObject> Root;
@@ -195,6 +225,27 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         LatestPose.SpeedMs = static_cast<float>(Root->GetNumberField(TEXT("speedMs")));
         LatestPose.PowerW = static_cast<float>(Root->GetNumberField(TEXT("powerW")));
         LatestPose.CadenceRpm = static_cast<float>(Root->GetNumberField(TEXT("cadenceRpm")));
+        LatestPose.HeartRateBpm = -1;
+        LatestPose.bErgActive = false;
+        LatestPose.AvgPowerW = -1.0f;
+        LatestPose.AvgCadenceRpm = -1.0f;
+        LatestPose.AvgSpeedKmh = -1.0f;
+        LatestPose.TotalElapsedSec = 0;
+        double OptNum = 0.0;
+        if (Root->TryGetNumberField(TEXT("heartRateBpm"), OptNum) && FMath::IsFinite(OptNum) && OptNum > 0.0)
+            LatestPose.HeartRateBpm = FMath::RoundToInt(OptNum);
+        FString GearStr;
+        if (Root->TryGetStringField(TEXT("gearLabel"), GearStr) && !GearStr.IsEmpty())
+            LatestPose.GearLabel = GearStr;
+        Root->TryGetBoolField(TEXT("ergActive"), LatestPose.bErgActive);
+        if (Root->TryGetNumberField(TEXT("avgPowerW"), OptNum) && FMath::IsFinite(OptNum) && OptNum >= 0.0)
+            LatestPose.AvgPowerW = static_cast<float>(OptNum);
+        if (Root->TryGetNumberField(TEXT("avgCadenceRpm"), OptNum) && FMath::IsFinite(OptNum) && OptNum >= 0.0)
+            LatestPose.AvgCadenceRpm = static_cast<float>(OptNum);
+        if (Root->TryGetNumberField(TEXT("avgSpeedKmh"), OptNum) && FMath::IsFinite(OptNum) && OptNum >= 0.0)
+            LatestPose.AvgSpeedKmh = static_cast<float>(OptNum);
+        if (Root->TryGetNumberField(TEXT("totalElapsedSec"), OptNum) && FMath::IsFinite(OptNum) && OptNum >= 0.0)
+            LatestPose.TotalElapsedSec = FMath::RoundToInt(OptNum);
         LatestPose.LeanAngleRad = static_cast<float>(Root->GetNumberField(TEXT("leanAngleRad")));
         Root->TryGetStringField(TEXT("posture"), LatestPose.Posture);
         Root->TryGetStringField(TEXT("cameraMode"), LatestPose.CameraMode);
@@ -283,6 +334,19 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         ReqH = FMath::Clamp(ReqH, 720, MaxHeight) & ~15;
         if (ReqW >= 1280 && ReqH >= 720 && (ReqW != LastViewportWidth || ReqH != LastViewportHeight))
         {
+            if (GEngine && GEngine->GameViewport)
+            {
+                FVector2D CurSize(0.0, 0.0);
+                GEngine->GameViewport->GetViewportSize(CurSize);
+                if (FMath::Abs(CurSize.X - ReqW) <= 16.0 && FMath::Abs(CurSize.Y - ReqH) <= 16.0)
+                {
+                    LastViewportWidth = ReqW;
+                    LastViewportHeight = ReqH;
+                    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Stream viewport already matches %dx%d — skipping r.SetRes"),
+                        ReqW, ReqH);
+                    return;
+                }
+            }
             LastViewportWidth = ReqW;
             LastViewportHeight = ReqH;
             if (GEngine)

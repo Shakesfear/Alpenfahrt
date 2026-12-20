@@ -14,29 +14,32 @@ import {
 describe('RideAveragesAccumulator', () => {
   it('returns null averages until at least 0.25 s of moving time accumulates and ignores invalid HR', () => {
     const acc = createRideAverages();
-    accumulateRideAverages(acc, 0.1, 200, 10, 150);
+    accumulateRideAverages(acc, 0.1, 200, 10, 150, 90);
     expect(getRideAveragesSnapshot(acc)).toEqual({
       movingSec: 0,
       avgPowerW: null,
+      avgCadenceRpm: null,
       avgHeartRateBpm: null,
       avgSpeedKmh: null,
     });
 
     resetRideAverages(acc);
-    // 2 s at 200 W, 10 m/s, HR 140
-    accumulateRideAverages(acc, 2, 200, 10, 140);
-    // 2 s coasting at 0 W, 12 m/s, HR dropped/off-body (0 / null)
-    accumulateRideAverages(acc, 1, 0, 12, null);
-    accumulateRideAverages(acc, 1, 0, 12, 12);
+    // 2 s at 200 W, 10 m/s, HR 140, 88 rpm
+    accumulateRideAverages(acc, 2, 200, 10, 140, 88);
+    // 2 s coasting at 0 W, 12 m/s, HR dropped/off-body (0 / null), 0 rpm / null
+    accumulateRideAverages(acc, 1, 0, 12, null, 0);
+    accumulateRideAverages(acc, 1, 0, 12, 12, null);
 
     const snap = getRideAveragesSnapshot(acc);
     expect(snap.movingSec).toBeCloseTo(4, 5);
     expect(snap.avgPowerW).toBeCloseTo(100, 5);
+    expect(snap.avgCadenceRpm).toBeCloseTo(88, 5);
     expect(snap.avgSpeedKmh).toBeCloseTo(11 * 3.6, 5);
     expect(snap.avgHeartRateBpm).toBeCloseTo(140, 5);
 
     resetRideAverages(acc);
     expect(getRideAveragesSnapshot(acc).avgPowerW).toBeNull();
+    expect(getRideAveragesSnapshot(acc).avgCadenceRpm).toBeNull();
   });
 });
 

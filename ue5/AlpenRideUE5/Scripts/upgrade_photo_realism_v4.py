@@ -303,12 +303,14 @@ return float4(col, r);
 
 
 # ==============================================================================
-# 1. UPGRADE M_SwissAlpineWater (SingleLayerWater + Gerstner Waves + Flow Maps!)
+# 1. UPGRADE M_SwissAlpineWater (Anti-Flicker Glacial Alpine Water + Flow Maps!)
 # ==============================================================================
 def upgrade_alpine_water_v4(mpc):
     mat, path = get_or_create_material("M_SwissAlpineWater")
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
-    slw_model = getattr(unreal.MaterialShadingModel, "MSM_SINGLE_LAYER_WATER", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    # Opaque DEFAULT_LIT avoids SingleLayerWater bleeding through flat swisstopo DTM2 lakebed
+    # orthophotos (only 70 cm below surface) and eliminates grazing-angle depth shimmer.
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
     # Procedural analytical wave gradient normals are tangent-space (+Z up on flat water meshes).
     mat.set_editor_property("tangent_space_normal", True)
 
@@ -320,23 +322,31 @@ def upgrade_alpine_water_v4(mpc):
     wind_p.set_editor_property("collection", mpc)
     wind_p.set_editor_property("parameter_name", "WindCloudParams")
 
-    # Pure dual-direction analytical Gerstner / rotated harmonic capillary normals (ZERO rock/stucco texture artifacts!)
+    # Pure dual-direction analytical harmonic ripples with distance + grazing-angle anti-aliasing
     w_nor = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -240, 180)
     w_nor.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    w_nor.set_editor_property("description", "SwissSingleLayerWaterGerstnerNormal")
+    w_nor.set_editor_property("description", "SwissAlpineWaterRippleNormal")
     w_nor.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "T", "WindP", "VC"]))
     w_nor.set_editor_property("code", """
-float distM = length(WP - CP) * 0.01;
-float windSpd = clamp(WindP.x, 1.0, 16.0);
+float3 toCam = CP - WP;
+float distCm = max(length(toCam), 1.0);
+float distM = distCm * 0.01;
+float nDotV = saturate(toCam.z / distCm);
+float grazingAA = smoothstep(0.03, 0.24, nDotV);
+
+float windSpd = clamp(WindP.x, 0.0, 25.0);
+float windNorm = saturate(windSpd / 18.0);
 float windDir = WindP.y;
 float isRiver = saturate(VC.b);
 float2 flowDir = VC.rg * 2.0 - 1.0;
 float flowLen = length(flowDir);
-float2 driftDir = (isRiver > 0.5 && flowLen > 0.1) ? (flowDir / flowLen) : float2(sin(windDir), -cos(windDir));
+// Meteorological WindFromDeg -> waves travel downwind (-sin, cos in LV95/UE XY plane).
+float2 windTravel = float2(-sin(windDir), cos(windDir));
+float2 driftDir = (isRiver > 0.5 && flowLen > 0.1) ? (flowDir / flowLen) : windTravel;
 float2 orthoDir = float2(-driftDir.y, driftDir.x);
 
 float2 pM = WP.xy * 0.01;
-float flowSpd = lerp(0.55 + windSpd * 0.12, 2.8 + windSpd * 0.10, isRiver);
+float flowSpd = lerp(0.22 + windSpd * 0.14, 2.8 + windSpd * 0.12, isRiver);
 float2 pFlow = pM - driftDir * (T * flowSpd);
 
 // 4 irrational-ratio non-collinear wave trains eliminate periodic banding & moire
@@ -345,19 +355,19 @@ float2 d2 = normalize(driftDir * -0.46 + orthoDir * 0.89);
 float2 d3 = normalize(driftDir * 0.28 - orthoDir * 0.96);
 float2 d4 = normalize(driftDir * 0.94 - orthoDir * 0.34);
 
-float ph1 = dot(pFlow, d1) * 0.82 + T * 1.15;
-float ph2 = dot(pFlow, d2) * 1.73 - T * 1.62;
-float ph3 = dot(pFlow, d3) * 3.41 + T * 2.38;
-float ph4 = dot(pFlow, d4) * 6.97 - T * 3.11;
+float ph1 = dot(pFlow, d1) * 0.82 + T * (0.9 + windSpd * 0.08);
+float ph2 = dot(pFlow, d2) * 1.73 - T * (1.2 + windSpd * 0.11);
+float ph3 = dot(pFlow, d3) * 3.41 + T * (1.8 + windSpd * 0.14);
+float ph4 = dot(pFlow, d4) * 6.97 - T * (2.4 + windSpd * 0.17);
 
-float fineFade  = saturate((160.0 - distM) / 130.0);
-float midFade   = saturate((950.0 - distM) / 720.0);
-float broadFade = saturate((2800.0 - distM) / 2200.0);
+float fineFade  = saturate((85.0 - distM) / 65.0);
+float midFade   = saturate((380.0 - distM) / 300.0);
+float broadFade = saturate((1150.0 - distM) / 880.0);
 
-float amp = clamp(0.035 + windSpd * 0.0085, 0.035, 0.145) * lerp(1.0, 1.55, isRiver);
-float2 grad = d1 * (cos(ph1) * 0.42 * broadFade)
+float amp = clamp(0.015 + windSpd * 0.0125, 0.015, 0.24) * lerp(1.0, 1.40, isRiver) * grazingAA;
+float2 grad = d1 * (cos(ph1) * 0.44 * broadFade)
             + d2 * (cos(ph2) * 0.30 * midFade)
-            + d3 * (cos(ph3) * 0.18 * fineFade)
+            + d3 * (cos(ph3) * 0.16 * fineFade)
             + d4 * (cos(ph4) * 0.10 * fineFade);
 grad *= amp;
 return normalize(float3(-grad.x, -grad.y, 1.0));
@@ -369,24 +379,53 @@ return normalize(float3(-grad.x, -grad.y, 1.0));
     must_connect_expr(vcol, "", w_nor, "VC")
     must_connect_prop(w_nor, "", unreal.MaterialProperty.MP_NORMAL)
 
-    # Beer-Lambert SingleLayerWater surface reflectance + river rapid whitewater foam mask!
+    # Glacial Alpine deep teal-blue water color + wind-driven lake whitecaps + river rapids + grazing roughness AA
     w_col = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCustom, -240, -180)
     w_col.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    w_col.set_editor_property("description", "SwissAlpineSLWColorRough")
+    w_col.set_editor_property("description", "SwissAlpineWaterColorRough")
     w_col.set_editor_property("inputs", make_custom_inputs(["WP", "CP", "T", "WindP", "VC"]))
     w_col.set_editor_property("code", """
-float distM = length(WP - CP) * 0.01;
+float3 toCam = CP - WP;
+float distCm = max(length(toCam), 1.0);
+float distM = distCm * 0.01;
+float nDotV = saturate(toCam.z / distCm);
+float grazingAA = smoothstep(0.03, 0.24, nDotV);
+float windSpd = clamp(WindP.x, 0.0, 25.0);
+float windNorm = saturate(windSpd / 18.0);
+float windDir = WindP.y;
 float isRiver = saturate(VC.b);
 float2 pM = WP.xy * 0.01;
 float2 flowDir = VC.rg * 2.0 - 1.0;
 float flowLen = length(flowDir);
-float2 drift = (flowLen > 0.1 ? (flowDir / flowLen) : float2(0.7, 0.7)) * (T * 2.4);
-float2 pf = pM - drift;
-float fWave = sin(pf.x * 1.4 + sin(pf.y * 0.9) * 1.5) * cos(pf.y * 1.8 - pf.x * 0.6);
-float foam = smoothstep(0.45, 0.85, fWave * 0.5 + 0.5) * isRiver * saturate((260.0 - distM) / 180.0) * 0.62;
+float2 windTravel = float2(-sin(windDir), cos(windDir));
+float2 driftDir = (isRiver > 0.5 && flowLen > 0.1) ? (flowDir / flowLen) : windTravel;
+float2 orthoDir = float2(-driftDir.y, driftDir.x);
 
-float3 baseWater = lerp(float3(0.025, 0.065, 0.085), float3(0.86, 0.92, 0.96), foam);
-float rough = lerp(lerp(0.032, 0.095, saturate(distM / 1800.0)), 0.58, foam);
+float2 pf = pM - driftDir * (T * lerp(0.55 + windSpd * 0.18, 2.4, isRiver));
+float fWave = sin(pf.x * 1.4 + sin(pf.y * 0.9) * 1.5) * cos(pf.y * 1.8 - pf.x * 0.6);
+float riverFoam = smoothstep(0.45, 0.85, fWave * 0.5 + 0.5) * isRiver * saturate((260.0 - distM) / 180.0) * 0.62;
+
+// Wind-driven lake whitecaps & downwind Langmuir foam streaks (ramp cleanly from 5 m/s -> 15 m/s Beaufort 4-7!)
+float capScale = dot(pf, driftDir);
+float crossScale = dot(pf, orthoDir);
+float capNoise = sin(capScale * 0.72 + sin(crossScale * 0.45) * 1.8) * cos(crossScale * 0.95 - capScale * 0.31);
+float capDetail = sin(capScale * 1.9 + crossScale * 1.1) * 0.5 + 0.5;
+float windMask = smoothstep(5.0, 15.0, windSpd);
+float whitecaps = smoothstep(0.42, 0.84, capNoise * 0.55 + capDetail * 0.45)
+                * windMask * (1.0 - isRiver) * saturate((650.0 - distM) / 480.0) * grazingAA * 0.72;
+float streakFoam = smoothstep(0.76, 0.95, sin(crossScale * 0.42 + sin(capScale * 0.08) * 1.2) * 0.5 + 0.5)
+                 * smoothstep(8.5, 17.5, windSpd) * (1.0 - isRiver) * saturate((900.0 - distM) / 650.0) * grazingAA * 0.30;
+float foam = saturate(max(riverFoam, max(whitecaps, streakFoam)));
+
+float depthVar = 0.5 + 0.5 * sin(pM.x * 0.045) * cos(pM.y * 0.052);
+float3 deepLake = lerp(float3(0.018, 0.072, 0.112), float3(0.022, 0.062, 0.088), windNorm * 0.55);
+float3 shallowLake = float3(0.036, 0.155, 0.180);
+float3 baseWater = lerp(lerp(deepLake, shallowLake, depthVar * 0.50), float3(0.88, 0.93, 0.97), foam);
+
+// Mirror-smooth calm lakes -> wind-roughened chop + grazing/distance AA to suppress TSR/SSR moire
+float rough = lerp(0.035 + windNorm * 0.15, 0.13 + windNorm * 0.10, saturate(distM / 1200.0));
+rough = max(rough, lerp(0.15, 0.0, smoothstep(0.04, 0.28, nDotV)));
+rough = lerp(rough, 0.62, foam);
 return float4(baseWater, rough);
 """)
     must_connect_expr(wpos, "", w_col, "WP")
@@ -411,26 +450,9 @@ return float4(baseWater, rough);
     spec.set_editor_property("r", 0.52) # Physical water IOR 1.33 -> F0 ~= 0.02 -> UE Specular ~0.25..0.52
     must_connect_prop(spec, "", unreal.MaterialProperty.MP_SPECULAR)
 
-    # Physical Beer-Lambert glacial Alpine water absorption & scattering (SingleLayerWater!)
-    if hasattr(unreal, "MaterialExpressionSingleLayerWaterMaterialOutput"):
-        slw_out = mat_lib.create_material_expression(mat, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 220, 180)
-        scat = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -20, 260)
-        scat.set_editor_property("constant", unreal.LinearColor(0.00028, 0.00062, 0.00072, 1.0))
-        abs_c = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -20, 380)
-        abs_c.set_editor_property("constant", unreal.LinearColor(0.0042, 0.00105, 0.00048, 1.0))
-        phase_g = mat_lib.create_material_expression(mat, unreal.MaterialExpressionConstant, -20, 500)
-        phase_g.set_editor_property("r", 0.28)
-        must_connect_expr(scat, "", slw_out, "ScatteringCoefficients")
-        must_connect_expr(abs_c, "", slw_out, "AbsorptionCoefficients")
-        must_connect_expr(phase_g, "", slw_out, "PhaseG")
-        mat.set_editor_property("shading_model", slw_model)
-    else:
-        unreal.log_warning("[AlpenV4] SingleLayerWaterMaterialOutput unavailable in this UE build; using standard lit fallback.")
-        mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-
     mat_lib.recompile_material(mat)
     eal.save_asset(path, only_if_is_dirty=False)
-    unreal.log(f"[AlpenV4] Upgraded physical SingleLayerWater glacial/river shader: {path}")
+    unreal.log(f"[AlpenV4] Upgraded anti-flicker opaque glacial Alpine water shader: {path}")
 
 
 # ==============================================================================

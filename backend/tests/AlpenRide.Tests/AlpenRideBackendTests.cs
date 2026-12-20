@@ -242,15 +242,26 @@ public sealed class AlpenRideBackendTests
         var savedId = savedJson.GetProperty("ride").GetProperty("id").GetString();
         Assert.False(string.IsNullOrEmpty(savedId));
 
+        // POST /api/rides automatically saves the .FIT file to the server's Downloads directory (basename only in JSON)
+        var autoSavedFileName = savedJson.GetProperty("serverFitFile").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(autoSavedFileName));
+        Assert.Equal(autoSavedFileName, Path.GetFileName(autoSavedFileName));
+        Assert.True(savedJson.GetProperty("serverFitBytes").GetInt32() > 40);
+        var autoSavedFiles = Directory.GetFiles(tempDownloads, "*.fit");
+        Assert.Single(autoSavedFiles);
+        var autoSavedBytes = File.ReadAllBytes(autoSavedFiles[0]);
+
         var ridesList = await client.GetFromJsonAsync<JsonElement>("/api/rides");
         Assert.True(ridesList.GetProperty("rides").GetArrayLength() >= 1);
 
+        // GET export.fit stays pure (no hidden server Downloads write or local path header leak)
+        Directory.Delete(tempDownloads, true);
         var fitRes = await client.GetAsync($"/api/rides/{savedId}/export.fit");
         fitRes.EnsureSuccessStatusCode();
         var fitBytes = await fitRes.Content.ReadAsByteArrayAsync();
         Assert.True(fitBytes.Length > 40);
         Assert.Equal(".FIT", Encoding.ASCII.GetString(fitBytes, 8, 4));
-        // GET export.fit must stay pure (no hidden server Downloads write or local path header leak)
+        Assert.Equal(autoSavedBytes, fitBytes);
         Assert.False(fitRes.Headers.Contains("X-Server-Fit-Path"));
         Assert.False(Directory.Exists(tempDownloads));
 
@@ -260,8 +271,7 @@ public sealed class AlpenRideBackendTests
         var saveDlJson = await saveDlRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(saveDlJson.GetProperty("saved").GetBoolean());
         var savedFileName = saveDlJson.GetProperty("fileName").GetString();
-        Assert.False(string.IsNullOrWhiteSpace(savedFileName));
-        Assert.Equal(savedFileName, Path.GetFileName(savedFileName));
+        Assert.Equal(autoSavedFileName, savedFileName);
         var savedFiles = Directory.GetFiles(tempDownloads, "*.fit");
         Assert.Single(savedFiles);
         Assert.Equal(fitBytes, File.ReadAllBytes(savedFiles[0]));
@@ -425,12 +435,92 @@ public sealed class AlpenRideBackendTests
         ushort fileCrc = BinaryPrimitives.ReadUInt16LittleEndian(fit.AsSpan(fit.Length - 2, 2));
         Assert.Equal(ActivityExporter.ComputeFitCrc16(fit.AsSpan(0, fit.Length - 2)), fileCrc);
 
+        // Verify FIT binary encodes GPS semicircles and sub_sport=58 (virtual_activity) so Strava displays the route map
+        var parsedSession = ParseFitSessionAndRecords(fit);
+        Assert.Equal((byte)2, parsedSession.Sport);
+        Assert.Equal((byte)58, parsedSession.SubSport);
+        Assert.Equal(2, parsedSession.RecordGpsCount);
+        Assert.InRange(parsedSession.FirstLatDeg, 46.556, 46.557);
+        Assert.InRange(parsedSession.FirstLonDeg, 8.566, 8.567);
+
+        // Without GPS coordinates, sub_sport falls back to 6 (indoor_cycling)
+        var noGpsSession = new RideSession
+        {
+            Id = "fit-nogps",
+            RouteId = "indoor",
+            RouteName = "ERG Session",
+            StartedAtUnixMs = session.StartedAtUnixMs,
+            DurationSec = 10,
+            Samples = [new RideSample { ElapsedSec = 0, Lat = 0, Lon = 0, PowerW = 200 }],
+        };
+        var parsedNoGps = ParseFitSessionAndRecords(ActivityExporter.ExportFit(noGpsSession));
+        Assert.Equal((byte)6, parsedNoGps.SubSport);
+        Assert.Equal(0, parsedNoGps.RecordGpsCount);
+
         var gpx = ActivityExporter.ExportGpx(session);
         Assert.Contains("xmlns:gpxtpx=", gpx);
         Assert.Contains("<name>St. Gotthard Pass</name>", gpx);
         Assert.Contains("<gpxtpx:hr>158</gpxtpx:hr>", gpx);
         Assert.Contains("<gpxtpx:cad>90</gpxtpx:cad>", gpx);
         Assert.Contains("<power>280</power>", gpx);
+    }
+
+    private static (byte Sport, byte SubSport, int RecordGpsCount, double FirstLatDeg, double FirstLonDeg) ParseFitSessionAndRecords(byte[] fit)
+    {
+        int headerSize = fit[0];
+        uint dataSize = BinaryPrimitives.ReadUInt32LittleEndian(fit.AsSpan(4, 4));
+        int pos = headerSize;
+        int end = headerSize + (int)dataSize;
+        var defs = new Dictionary<int, (ushort GlobalMsg, List<(byte Num, byte Size)> Fields)>();
+        byte sport = 0, subSport = 0;
+        int gpsCount = 0;
+        double firstLat = 0, firstLon = 0;
+
+        while (pos < end)
+        {
+            byte hdr = fit[pos++];
+            int local = hdr & 0x0F;
+            if ((hdr & 0x40) != 0)
+            {
+                pos++; // reserved
+                pos++; // arch (LE)
+                ushort globalMsg = BinaryPrimitives.ReadUInt16LittleEndian(fit.AsSpan(pos, 2));
+                pos += 2;
+                byte numFields = fit[pos++];
+                var fields = new List<(byte Num, byte Size)>(numFields);
+                for (int i = 0; i < numFields; i++)
+                {
+                    byte fNum = fit[pos++];
+                    byte fSize = fit[pos++];
+                    pos++; // base type
+                    fields.Add((fNum, fSize));
+                }
+                defs[local] = (globalMsg, fields);
+            }
+            else
+            {
+                var (globalMsg, fields) = defs[local];
+                int recLat = int.MaxValue, recLon = int.MaxValue;
+                foreach (var (fNum, fSize) in fields)
+                {
+                    if (globalMsg == 18 && fNum == 5 && fSize == 1) sport = fit[pos];
+                    else if (globalMsg == 18 && fNum == 6 && fSize == 1) subSport = fit[pos];
+                    else if (globalMsg == 20 && fNum == 0 && fSize == 4) recLat = BinaryPrimitives.ReadInt32LittleEndian(fit.AsSpan(pos, 4));
+                    else if (globalMsg == 20 && fNum == 1 && fSize == 4) recLon = BinaryPrimitives.ReadInt32LittleEndian(fit.AsSpan(pos, 4));
+                    pos += fSize;
+                }
+                if (globalMsg == 20 && recLat != int.MaxValue && recLon != int.MaxValue)
+                {
+                    if (gpsCount == 0)
+                    {
+                        firstLat = recLat * (180.0 / 2147483648.0);
+                        firstLon = recLon * (180.0 / 2147483648.0);
+                    }
+                    gpsCount++;
+                }
+            }
+        }
+        return (sport, subSport, gpsCount, firstLat, firstLon);
     }
 
     [Fact]

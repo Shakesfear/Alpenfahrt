@@ -10,6 +10,9 @@ class USpotLightComponent;
 class USceneComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
+class UProceduralMeshComponent;
+class UCanvasRenderTarget2D;
+class UCanvas;
 class UMaterialInstanceDynamic;
 class ACesiumGeoreference;
 class AAlpenRideRoadBuilderActor;
@@ -41,6 +44,15 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
     TObjectPtr<UTextRenderComponent> GpsHudText;
 
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
+    TObjectPtr<UProceduralMeshComponent> GpsScreenMesh;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UCanvasRenderTarget2D> HeadUnitCanvas;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> HeadUnitMat;
+
     // 3rd-Person Anthropometric Road Bike + Biomechanical IK Cyclist Avatar (visible in Chase & Drone modes)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Avatar")
     TObjectPtr<UAlpenRideCyclistComponent> CyclistComp;
@@ -51,6 +63,9 @@ protected:
 
 private:
     void BuildCockpitAndCyclistMeshes();
+    void BuildHeadUnitScreen();
+    UFUNCTION()
+    void HandleHeadUnitCanvasUpdate(UCanvas* Canvas, int32 Width, int32 Height);
     UStaticMeshComponent* AddPart(
         USceneComponent* Parent, const TCHAR* Name, const TCHAR* ShapePath,
         const FVector& RelPos, const FRotator& RelRot, const FVector& RelScale,

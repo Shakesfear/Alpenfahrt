@@ -41,6 +41,7 @@ public:
         ACesiumGeoreference* Georef);
 
     void SetSceneFoliageItems(TArray<FPendingFoliageItem>&& InNonTreeFoliage, ACesiumGeoreference* Georef);
+    void InvalidateGrassForSideRoads(int32 StationCount, const AAlpenRideRoadBuilderActor& RoadBuilder);
     void FetchForestChunkBinary(const FString& RouteId, double CenterDistM);
     void MaybeTriggerForestFetch(const FString& RouteId, double RiderDistM);
     void DrainIncomingForestQueue(const FAlpenRideRouteData& Route);
@@ -59,6 +60,12 @@ public:
 
     bool HasWorkPending() const { return PendingItems.Num() > 0 || IncomingRawTrees.Num() > IncomingDrainCursor; }
     int32 GetPendingCount() const { return PendingItems.Num(); }
+    bool IsForestFetchInFlight() const { return bForestFetchInFlight; }
+    bool HasStartedForestFetch() const { return LastForestFetchDistM > -1e8; }
+    int32 GetIncomingTreeCount() const { return FMath::Max(0, IncomingRawTrees.Num() - IncomingDrainCursor); }
+    int32 GetTreesPlacedCount() const { return PlacedTreeCount; }
+    int32 GetTreesPendingCount() const;
+    bool IsBulkLoadingTrees() const { return IncomingRawTrees.Num() > IncomingDrainCursor || UnplacedTreeEstimate > 120; }
 
     // Real photo-scanned Poly Haven 3D botanical meshes
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Foliage")
@@ -163,4 +170,6 @@ private:
 
     int32 PlacedTreeCount = 0;
     int32 PlacedFoliageCount = 0;
+    int32 UnplacedTreeEstimate = 0;
+    float TimeSinceLastTreeCommitSec = 0.0f;
 };

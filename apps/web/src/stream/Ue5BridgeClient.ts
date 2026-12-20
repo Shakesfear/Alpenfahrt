@@ -21,6 +21,12 @@ export interface Ue5RiderPoseMessage {
   surface: string;
   structure: string;
   /** Structured workout HUD/3D arch telemetry mirrored onto UE5 Road Arch & Aero Cockpit */
+  gearLabel?: string;
+  ergActive?: boolean;
+  avgPowerW?: number | null;
+  avgCadenceRpm?: number | null;
+  avgSpeedKmh?: number | null;
+  totalElapsedSec?: number;
   workoutActive?: boolean;
   workoutTargetW?: number;
   workoutBlockRemainingSec?: number;
@@ -46,6 +52,19 @@ export interface Ue5RiderPoseMessage {
 
 export type Ue5ResolutionPreset = 'auto' | '3840x2160' | '5120x1440' | '2560x1440' | '1920x1080';
 
+export interface Ue5LoadProgress {
+  loadSeq: number;
+  routeId: string;
+  terrainPct: number;
+  buildingsPct: number;
+  waterPct: number;
+  treesPlaced: number;
+  treesTotal: number;
+  forestFetching: boolean;
+  ready: boolean;
+  updatedAtMs: number;
+}
+
 export interface Ue5StreamStats {
   bridgeConnected: boolean;
   ue5SimConnected: boolean;
@@ -58,6 +77,7 @@ export interface Ue5StreamStats {
   bitrateMbps: number;
   rttMs: number;
   ue5GpuName: string | null;
+  loadProgress: Ue5LoadProgress | null;
 }
 
 export function buildCompactRoutePayload(route: RoutePackage): Record<string, unknown> {
@@ -114,6 +134,7 @@ export class Ue5BridgeClient {
   private lastStatsTimeMs = 0;
   private active = false;
   private lastPoseSentMs = 0;
+  private loadSeq = 0;
 
   private lastRouteMsg: string | null = null;
   private lastWeatherMsg: string | null = null;
@@ -133,6 +154,7 @@ export class Ue5BridgeClient {
     bitrateMbps: 0,
     rttMs: 0,
     ue5GpuName: null,
+    loadProgress: null,
   };
 
   private readonly onStats: (s: Ue5StreamStats) => void;
@@ -216,6 +238,7 @@ export class Ue5BridgeClient {
       webrtcState: 'idle',
       fps: 0,
       bitrateMbps: 0,
+      loadProgress: null,
     };
     this.emitStats();
   }
@@ -231,7 +254,39 @@ export class Ue5BridgeClient {
     // Send lightweight route_ref (~70 bytes) instead of multi-MB station array so UE5 fetches full
     // stations directly over localhost HTTP (/api/routes/{id}/ue5-route) with zero WS frame limits!
     this.lastRouteMsg = JSON.stringify({ type: 'route_ref', routeId: route.id, name: route.name });
+    this.loadSeq += 1;
+    this.stats.loadProgress = {
+      loadSeq: this.loadSeq,
+      routeId: route.id,
+      terrainPct: 0,
+      buildingsPct: 0,
+      waterPct: 0,
+      treesPlaced: 0,
+      treesTotal: 0,
+      forestFetching: true,
+      ready: false,
+      updatedAtMs: Date.now(),
+    };
+    this.emitStats();
     this.sendSimRaw(this.lastRouteMsg);
+  }
+
+  public notifyJump(routeId: string): void {
+    if (!this.active) return;
+    this.loadSeq += 1;
+    this.stats.loadProgress = {
+      loadSeq: this.loadSeq,
+      routeId,
+      terrainPct: 0,
+      buildingsPct: 0,
+      waterPct: 0,
+      treesPlaced: 0,
+      treesTotal: 0,
+      forestFetching: true,
+      ready: false,
+      updatedAtMs: Date.now(),
+    };
+    this.emitStats();
   }
 
   public sendWeather(weather: WeatherState): void {
@@ -269,9 +324,17 @@ export class Ue5BridgeClient {
       const effDpr = Math.min(Math.max(dpr || 1, 1), 2);
       const rawW = cssWidth * effDpr;
       const rawH = cssHeight * effDpr;
-      const scale = Math.min(1, 5120 / rawW, 2160 / rawH);
-      width = Math.max(1280, Math.min(5120, Math.round((rawW * scale) / 8) * 8));
-      height = Math.max(720, Math.min(2160, Math.round((rawH * scale) / 8) * 8));
+      const aspect = rawW / Math.max(1, rawH);
+      // Snap near-4K 16:9 windows (e.g. 3840x1904 windowed vs 3840x2160 F11) to native 4K so
+      // toggling F11 does not tear down UE 5.9 PixelCaptureMediaCapture or trigger AV1 resize glitches.
+      if (rawW >= 3200 && rawW <= 4096 && rawH >= 1600 && rawH <= 2160 && aspect >= 1.6 && aspect <= 2.15) {
+        width = 3840;
+        height = 2160;
+      } else {
+        const scale = Math.min(1, 5120 / rawW, 2160 / rawH);
+        width = Math.max(1280, Math.min(5120, Math.round((rawW * scale) / 8) * 8));
+        height = Math.max(720, Math.min(2160, Math.round((rawH * scale) / 8) * 8));
+      }
     }
     const msg = JSON.stringify({ type: 'viewport_resize', width, height });
     if (msg === this.lastViewportMsg) return;
@@ -347,6 +410,31 @@ export class Ue5BridgeClient {
           }
         } else if (msg.type === 'ue5_status') {
           if (typeof msg.gpuName === 'string') this.stats.ue5GpuName = msg.gpuName;
+          this.emitStats();
+        } else if (msg.type === 'ue5_load_progress') {
+          const clampPct = (v: unknown): number =>
+            typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+          const nonNegInt = (v: unknown): number =>
+            typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+          const nextRouteId = typeof msg.routeId === 'string' ? msg.routeId : '';
+          const nextReady = Boolean(msg.ready);
+          const prev = this.stats.loadProgress;
+          // Start a fresh sequence whenever UE5 begins a new load cycle (e.g., big jump or route switch)
+          if (!prev || prev.routeId !== nextRouteId || (prev.ready && !nextReady)) {
+            this.loadSeq += 1;
+          }
+          this.stats.loadProgress = {
+            loadSeq: this.loadSeq,
+            routeId: nextRouteId,
+            terrainPct: clampPct(msg.terrainPct),
+            buildingsPct: clampPct(msg.buildingsPct),
+            waterPct: clampPct(msg.waterPct),
+            treesPlaced: nonNegInt(msg.treesPlaced),
+            treesTotal: nonNegInt(msg.treesTotal),
+            forestFetching: Boolean(msg.forestFetching),
+            ready: nextReady,
+            updatedAtMs: Date.now(),
+          };
           this.emitStats();
         }
       } catch {

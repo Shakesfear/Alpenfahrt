@@ -7,7 +7,9 @@ import {
   encodeFtmsIndoorBikeSimulation,
   encodeFtmsRequestControl,
   encodeFtmsStartOrResume,
+  encodeFtmsTargetInclination,
   encodeFtmsTargetPower,
+  parseCrossTrainerData,
   parseFtmsControlPointResponse,
   parseIndoorBikeData,
 } from './ftmsCodec.js';
@@ -22,8 +24,10 @@ import { BLE_UUIDS } from './uuids.js';
 
 // Minimal strongly-typed Web Bluetooth browser API subset (avoids global DOM type conflicts)
 interface WebBleCharacteristic extends EventTarget {
+  readonly uuid?: string;
   readonly value?: DataView;
   readonly properties?: {
+    readonly read?: boolean;
     readonly write?: boolean;
     readonly writeWithoutResponse?: boolean;
     readonly notify?: boolean;
@@ -38,7 +42,9 @@ interface WebBleCharacteristic extends EventTarget {
 }
 
 interface WebBleService {
+  readonly uuid?: string;
   getCharacteristic(uuid: string | number): Promise<WebBleCharacteristic>;
+  getCharacteristics?(): Promise<WebBleCharacteristic[]>;
 }
 
 interface WebBleGattServer {
@@ -228,6 +234,13 @@ export class BleDeviceManager {
   };
   private lastCtrlRespHex: string | null = null;
   private channelErrors: Partial<Record<'ftms' | 'cps' | 'fec' | 'ctrl', string>> = {};
+  private discoveredChars: string[] = [];
+  private ftmsFeatureHex: string | null = null;
+  private ftmsTargetFeatures: number | null = null;
+  private ftmsStatusHex: string | null = null;
+  private altHex: Record<string, string> = {};
+  private ftmsWakeAttempted = false;
+  private ftmsWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pendingCtrlWaiters = new Map<
     number,
     (resp: { requestOpCode: number; resultCode: number; ok: boolean }) => void
@@ -303,6 +316,11 @@ export class BleDeviceManager {
     cps: { n: number; raw: number; w: number | null; c: number | null; s: number | null; hex: string | null };
     fec: { n: number; raw: number; w: number | null; c: number | null; s: number | null; hex: string | null };
     hrm: { st: BleConnectionState; bpm: number | null; err: string | null };
+    chars?: string[];
+    ftmsFeatureHex?: string | null;
+    statusHex?: string | null;
+    altHex?: Record<string, string>;
+    wakeAttempted?: boolean;
   } {
     const pick = (k: Exclude<TelemetryChannelSource, 'none'>) => {
       const st = this.channelStats[k];
@@ -322,6 +340,11 @@ export class BleDeviceManager {
       cps: pick('cps'),
       fec: pick('fec'),
       hrm: { st: this.hrmStatus.state, bpm: this.hrmStatus.bpm, err: this.hrmStatus.error },
+      ...(this.discoveredChars.length > 0 ? { chars: [...this.discoveredChars] } : {}),
+      ...(this.ftmsFeatureHex ? { ftmsFeatureHex: this.ftmsFeatureHex } : {}),
+      ...(this.ftmsStatusHex ? { statusHex: this.ftmsStatusHex } : {}),
+      ...(Object.keys(this.altHex).length > 0 ? { altHex: { ...this.altHex } } : {}),
+      ...(this.ftmsWakeAttempted ? { wakeAttempted: true } : {}),
     };
   }
 
@@ -471,6 +494,9 @@ export class BleDeviceManager {
           BLE_UUIDS.FTMS_SERVICE,
           BLE_UUIDS.TACX_FEC_SERVICE,
           BLE_UUIDS.CYCLING_POWER_SERVICE,
+          BLE_UUIDS.CSC_SERVICE,
+          BLE_UUIDS.FITSHOW_SERVICE,
+          BLE_UUIDS.DEVICE_INFO_SERVICE,
           BLE_UUIDS.HEART_RATE_SERVICE,
           BLE_UUIDS.BATTERY_SERVICE,
         ],
@@ -542,6 +568,12 @@ export class BleDeviceManager {
     this.trainerStatus.state = 'connecting';
     this.clearSubscribedTrainerChars();
     this.channelErrors = {};
+    this.discoveredChars = [];
+    this.ftmsFeatureHex = null;
+    this.ftmsTargetFeatures = null;
+    this.ftmsStatusHex = null;
+    this.altHex = {};
+    this.ftmsWakeAttempted = false;
     this.pendingCtrlWaiters.clear();
     this.emit();
 
@@ -576,6 +608,12 @@ export class BleDeviceManager {
     this.channelStats.cps = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null };
     this.channelStats.fec = { lastPacketMs: 0, lastNonZeroPowerMs: 0, lastNonZeroCadenceMs: 0, count: 0, rawCount: 0, lastPowerW: null, lastCadenceRpm: null, lastSpeedKmh: null, lastHex: null };
     this.lastCtrlRespHex = null;
+    this.discoveredChars = [];
+    this.ftmsFeatureHex = null;
+    this.ftmsTargetFeatures = null;
+    this.ftmsStatusHex = null;
+    this.altHex = {};
+    this.ftmsWakeAttempted = false;
     this.trainerStatus.packetCount = 0;
     this.trainerStatus.activeTelemetrySource = 'none';
     this.trainerStatus.lastRawHex = null;
@@ -589,6 +627,34 @@ export class BleDeviceManager {
     let hasCpsData = false;
     let hasTacxFec = false;
     let ftmsService: WebBleService | null = null;
+    let ftmsDataChar: WebBleCharacteristic | null = null;
+    let fitshowWriteChar: WebBleCharacteristic | null = null;
+
+    const toHex = (view: DataView, maxBytes = 20): string => {
+      const n = Math.min(maxBytes, view.byteLength);
+      let out = '';
+      for (let i = 0; i < n; i++) {
+        out += (i > 0 ? ' ' : '') + view.getUint8(i).toString(16).padStart(2, '0');
+      }
+      return out;
+    };
+
+    const shortUuid = (u: string | undefined): string => {
+      if (!u) return '?';
+      const m = /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.exec(u);
+      return m ? m[1]!.toLowerCase() : u.slice(0, 8).toLowerCase();
+    };
+
+    const describeChar = (c: WebBleCharacteristic): string => {
+      const p = c.properties;
+      let flags = '';
+      if (p?.read) flags += 'r';
+      if (p?.write) flags += 'w';
+      if (p?.writeWithoutResponse) flags += 'W';
+      if (p?.notify) flags += 'n';
+      if (p?.indicate) flags += 'i';
+      return `${shortUuid(c.uuid)}:${flags || '-'}`;
+    };
 
     const subscribeChar = async (
       char: WebBleCharacteristic,
@@ -646,21 +712,114 @@ export class BleDeviceManager {
       console.warn('[AlpenRide BLE] CPS 0x2A63 subscribe failed:', err);
     }
 
-    // 2. Subscribe to FTMS Indoor Bike Data (0x1826 / 0x2AD2)
+    // 2. Subscribe to FTMS Indoor Bike Data (0x1826 / 0x2AD2) + inspect optional characteristics
     try {
       ftmsService = await withTimeout(server.getPrimaryService(BLE_UUIDS.FTMS_SERVICE), 5000, 'FTMS service');
+      if (typeof ftmsService.getCharacteristics === 'function') {
+        try {
+          const allChars = await withTimeout(ftmsService.getCharacteristics(), 2500, 'FTMS chars list');
+          for (const c of allChars) {
+            this.discoveredChars.push(`1826/${describeChar(c)}`);
+          }
+        } catch {
+          // optional diagnostic enumeration
+        }
+      }
+      try {
+        const featChar = await withTimeout(
+          ftmsService.getCharacteristic(BLE_UUIDS.FTMS_FEATURE),
+          2000,
+          'FTMS 0x2ACC char',
+        );
+        const featVal = await withTimeout(featChar.readValue(), 2000, 'FTMS 0x2ACC read');
+        this.ftmsFeatureHex = toHex(featVal, 16);
+        if (featVal.byteLength >= 8) {
+          this.ftmsTargetFeatures = featVal.getUint32(4, true);
+        }
+      } catch {
+        // optional
+      }
       try {
         const dataChar = await withTimeout(
           ftmsService.getCharacteristic(BLE_UUIDS.FTMS_INDOOR_BIKE_DATA),
           4000,
           'FTMS 0x2AD2 char',
         );
+        ftmsDataChar = dataChar;
         await subscribeChar(dataChar, this.onFtmsIndoorBikeData, 'FTMS 0x2AD2 notify', 4000);
         hasFtmsData = true;
         channels.push('FTMS');
+        if (dataChar.properties?.read) {
+          try {
+            const initVal = await withTimeout(dataChar.readValue(), 1500, 'FTMS 0x2AD2 initial read');
+            if (initVal.byteLength >= 2) {
+              this.ingestFtmsDataView(initVal);
+            }
+          } catch {
+            // optional
+          }
+        }
       } catch (err) {
         this.channelErrors.ftms = errMsg(err);
         console.warn('[AlpenRide BLE] FTMS 0x2AD2 subscribe failed:', err);
+      }
+      // Cross Trainer Data (0x2ACE): elliptical / FitShow FS-E* machines emit power/speed/cadence here
+      try {
+        const xtChar = await withTimeout(
+          ftmsService.getCharacteristic(BLE_UUIDS.FTMS_CROSS_TRAINER_DATA),
+          2500,
+          'FTMS 0x2ACE char',
+        );
+        await subscribeChar(xtChar, this.onFtmsCrossTrainerData, 'FTMS 0x2ACE notify', 2500);
+        hasFtmsData = true;
+        channels.push('FTMS-XT');
+        if (xtChar.properties?.read) {
+          try {
+            const initVal = await withTimeout(xtChar.readValue(), 1500, 'FTMS 0x2ACE initial read');
+            if (initVal.byteLength >= 2) {
+              this.ingestFtmsCrossTrainerView(initVal);
+            }
+          } catch {
+            // optional
+          }
+        }
+      } catch {
+        // Optional — only present on cross-trainers / dual-mode FTMS machines
+      }
+      for (const extraUuid of [BLE_UUIDS.FTMS_STATUS, BLE_UUIDS.FTMS_TRAINING_STATUS]) {
+        try {
+          const extraChar = await withTimeout(
+            ftmsService.getCharacteristic(extraUuid),
+            1500,
+            `FTMS 0x${extraUuid.toString(16)} char`,
+          );
+          const tag = `0x${extraUuid.toString(16)}`;
+          if (extraChar.properties?.read) {
+            try {
+              const initExtra = await withTimeout(extraChar.readValue(), 1200, `FTMS ${tag} read`);
+              this.altHex[`1826/${extraUuid.toString(16)}`] = toHex(initExtra, 16);
+            } catch {
+              // optional
+            }
+          }
+          const onStatus = (ev: Event) => {
+            const t = ev.target as WebBleCharacteristic | null;
+            if (!t?.value) return;
+            this.ftmsStatusHex = `${tag}:${toHex(t.value, 16)}`;
+          };
+          await subscribeChar(extraChar, onStatus, `FTMS ${tag} notify`, 1500);
+        } catch {
+          // optional status characteristic
+        }
+      }
+      for (const rangeUuid of [0x2ad6, 0x2ad8]) {
+        try {
+          const rc = await withTimeout(ftmsService.getCharacteristic(rangeUuid), 1200, `FTMS 0x${rangeUuid.toString(16)}`);
+          const rv = await withTimeout(rc.readValue(), 1200, `FTMS 0x${rangeUuid.toString(16)} read`);
+          this.altHex[`1826/${rangeUuid.toString(16)}`] = toHex(rv, 16);
+        } catch {
+          // optional
+        }
       }
     } catch (err) {
       ftmsService = null;
@@ -755,6 +914,69 @@ export class BleDeviceManager {
       }
     }
 
+    // 4b. When CPS/FE-C are missing, probe CSC (0x1816), Device Info (0x180A), and FitShow (0xFFF0) for diagnostics
+    if (!hasCpsData && !hasTacxFec) {
+      try {
+        const disSvc = await withTimeout(server.getPrimaryService(BLE_UUIDS.DEVICE_INFO_SERVICE), 1500, 'DIS 0x180A');
+        const dec = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
+        for (const [u, k] of [
+          [0x2a29, 'mfg'],
+          [0x2a24, 'model'],
+          [0x2a26, 'fw'],
+        ] as const) {
+          try {
+            const c = await withTimeout(disSvc.getCharacteristic(u), 1000, `DIS ${k}`);
+            const v = await withTimeout(c.readValue(), 1000, `DIS ${k} read`);
+            this.altHex[`dis/${k}`] = dec
+              ? dec.decode(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)).replace(/\0+$/g, '').trim()
+              : toHex(v, 20);
+          } catch {
+            // optional
+          }
+        }
+      } catch {
+        // DIS not present
+      }
+      for (const [svcUuid, svcTag] of [
+        [BLE_UUIDS.CSC_SERVICE, '1816'],
+        [BLE_UUIDS.FITSHOW_SERVICE, 'fff0'],
+      ] as const) {
+        try {
+          const altSvc = await withTimeout(server.getPrimaryService(svcUuid), 2000, `${svcTag} service`);
+          if (typeof altSvc.getCharacteristics === 'function') {
+            const altChars = await withTimeout(altSvc.getCharacteristics(), 2000, `${svcTag} chars`);
+            for (const ac of altChars) {
+              const label = `${svcTag}/${describeChar(ac)}`;
+              this.discoveredChars.push(label);
+              if (svcUuid === BLE_UUIDS.FITSHOW_SERVICE && (ac.properties?.write || ac.properties?.writeWithoutResponse)) {
+                fitshowWriteChar = ac;
+              }
+              if (svcUuid === BLE_UUIDS.FITSHOW_SERVICE && (ac.properties?.notify || ac.properties?.indicate)) {
+                try {
+                  const key = `${svcTag}/${shortUuid(ac.uuid)}`;
+                  await subscribeChar(
+                    ac,
+                    (ev: Event) => {
+                      const t = ev.target as WebBleCharacteristic | null;
+                      if (!t?.value) return;
+                      this.altHex[key] = toHex(t.value, 20);
+                      this.emit();
+                    },
+                    `FitShow ${key}`,
+                    1800,
+                  );
+                } catch {
+                  // diagnostic probe only
+                }
+              }
+            }
+          }
+        } catch {
+          // service not present
+        }
+      }
+    }
+
     if (isStale()) {
       return;
     }
@@ -786,6 +1008,65 @@ export class BleDeviceManager {
     if (this.ergEnabled) {
       this.queueErgTargetPower(this.computeEffectiveErgWatts(), true);
     }
+    // One-shot wake-up for FitShow/FTMS bikes that accept 0x2AD2 subscribe + 0x2AD9 control yet emit 0 packets
+    if (hasFtmsData && ftmsDataChar && this.channelStats.ftms.rawCount === 0) {
+      const wakeDataChar = ftmsDataChar;
+      this.ftmsWakeTimer = setTimeout(() => {
+        this.ftmsWakeTimer = null;
+        void (async () => {
+          if (isStale() || this.trainerStatus.state !== 'connected' || this.channelStats.ftms.rawCount > 0) {
+            return;
+          }
+          this.ftmsWakeAttempted = true;
+          try {
+            if (wakeDataChar.properties?.read) {
+              const val = await withTimeout(wakeDataChar.readValue(), 1500, 'FTMS 0x2AD2 wake read');
+              if (val.byteLength >= 2) this.ingestFtmsDataView(val);
+            }
+          } catch {
+            // ignore
+          }
+          if (this.ftmsControlChar && !this.trainerWriteInFlight && !isStale()) {
+            this.trainerWriteInFlight = true;
+            try {
+              // Some FitShow firmwares require Start/Resume (0x07) AFTER initial simulation params (0x11)
+              await withTimeout(this.writeCharSafe(this.ftmsControlChar, encodeFtmsStartOrResume()), 2000, 'FTMS wake 0x07');
+            } catch {
+              // ignore
+            } finally {
+              this.trainerWriteInFlight = false;
+            }
+          }
+          if (this.channelStats.ftms.rawCount === 0 && !isStale()) {
+            try {
+              // Re-enable CCCD notification once after RequestControl (Windows/Realtek BLE quirk)
+              await withTimeout(wakeDataChar.startNotifications(), 2500, 'FTMS 0x2AD2 re-notify');
+            } catch {
+              // ignore
+            }
+          }
+          // If FitShow UART (0xFFF2) is present and FTMS is still silent, send read-only SYS_STATUS / SYS_INFO queries
+          if (this.channelStats.ftms.rawCount === 0 && fitshowWriteChar && !isStale()) {
+            try {
+              await withTimeout(
+                this.writeCharSafe(fitshowWriteChar, new Uint8Array([0x02, 0x51, 0x51, 0x03])),
+                1500,
+                'FitShow SYS_STATUS',
+              );
+              await new Promise((r) => setTimeout(r, 200));
+              await withTimeout(
+                this.writeCharSafe(fitshowWriteChar, new Uint8Array([0x02, 0x50, 0x00, 0x50, 0x03])),
+                1500,
+                'FitShow SYS_INFO',
+              );
+            } catch {
+              // ignore
+            }
+          }
+          this.emit();
+        })();
+      }, 3500);
+    }
     this.emit();
   }
 
@@ -814,6 +1095,12 @@ export class BleDeviceManager {
     this.trainerHrBpm = null;
     this.trainerHrLastPacketMs = 0;
     this.channelErrors = {};
+    this.discoveredChars = [];
+    this.ftmsFeatureHex = null;
+    this.ftmsTargetFeatures = null;
+    this.ftmsStatusHex = null;
+    this.altHex = {};
+    this.ftmsWakeAttempted = false;
     this.pendingCtrlWaiters.clear();
     this.lastCtrlRespHex = null;
     this.trainerStatus = {
@@ -835,6 +1122,10 @@ export class BleDeviceManager {
   }
 
   private clearSubscribedTrainerChars(): void {
+    if (this.ftmsWakeTimer !== null) {
+      clearTimeout(this.ftmsWakeTimer);
+      this.ftmsWakeTimer = null;
+    }
     for (const sub of this.subscribedChars) {
       try {
         sub.char.removeEventListener('characteristicvaluechanged', sub.handler);
@@ -1004,12 +1295,18 @@ export class BleDeviceManager {
     try {
       const gradePct = cmd.effectiveGrade * 100;
       if (this.ftmsControlChar) {
-        const packet = encodeFtmsIndoorBikeSimulation({
-          windSpeedMs: cmd.headwindMs,
-          gradePercent: gradePct,
-          crr: cmd.crr,
-          cw: cmd.cw,
-        });
+        const useInclination =
+          this.ftmsTargetFeatures !== null &&
+          (this.ftmsTargetFeatures & 0x2000) === 0 &&
+          (this.ftmsTargetFeatures & 0x0002) !== 0;
+        const packet = useInclination
+          ? encodeFtmsTargetInclination(gradePct)
+          : encodeFtmsIndoorBikeSimulation({
+              windSpeedMs: cmd.headwindMs,
+              gradePercent: gradePct,
+              crr: cmd.crr,
+              cw: cmd.cw,
+            });
         await withTimeout(this.writeCharSafe(this.ftmsControlChar, packet), 2500, 'FTMS sim write');
       } else if (this.tacxFecWriteChar) {
         const packet = encodeFecTrackResistance(gradePct, cmd.crr);
@@ -1276,11 +1573,9 @@ export class BleDeviceManager {
     }
   };
 
-  private readonly onFtmsIndoorBikeData = (event: Event): void => {
-    const target = event.target as WebBleCharacteristic | null;
-    if (!target?.value) return;
-    this.recordRawHex('ftms', target.value);
-    const parsed = parseIndoorBikeData(target.value);
+  private ingestFtmsDataView(value: DataView): void {
+    this.recordRawHex('ftms', value);
+    const parsed = parseIndoorBikeData(value);
     // If trainer rebroadcasts HR and no dedicated HRM strap is paired, record it as fallback HR
     if (parsed.heartRateBpm !== null && this.hrmStatus.state !== 'connected') {
       const now = Date.now();
@@ -1289,7 +1584,33 @@ export class BleDeviceManager {
       this.hrmStatus.bpm = parsed.heartRateBpm;
       this.hrmStatus.lastPacketMs = now;
     }
-    this.ingestTrainerTelemetry('ftms', parsed.powerW, parsed.cadenceRpm, parsed.speedKmh, target.value);
+    this.ingestTrainerTelemetry('ftms', parsed.powerW, parsed.cadenceRpm, parsed.speedKmh, value);
+  }
+
+  private ingestFtmsCrossTrainerView(value: DataView): void {
+    const hex = this.recordRawHex('ftms', value);
+    this.altHex['1826/2ace'] = hex;
+    const parsed = parseCrossTrainerData(value);
+    if (parsed.heartRateBpm !== null && this.hrmStatus.state !== 'connected') {
+      const now = Date.now();
+      this.trainerHrBpm = parsed.heartRateBpm;
+      this.trainerHrLastPacketMs = now;
+      this.hrmStatus.bpm = parsed.heartRateBpm;
+      this.hrmStatus.lastPacketMs = now;
+    }
+    this.ingestTrainerTelemetry('ftms', parsed.powerW, parsed.cadenceRpm, parsed.speedKmh, value);
+  }
+
+  private readonly onFtmsIndoorBikeData = (event: Event): void => {
+    const target = event.target as WebBleCharacteristic | null;
+    if (!target?.value) return;
+    this.ingestFtmsDataView(target.value);
+  };
+
+  private readonly onFtmsCrossTrainerData = (event: Event): void => {
+    const target = event.target as WebBleCharacteristic | null;
+    if (!target?.value) return;
+    this.ingestFtmsCrossTrainerView(target.value);
   };
 
   private readonly onCyclingPowerData = (event: Event): void => {

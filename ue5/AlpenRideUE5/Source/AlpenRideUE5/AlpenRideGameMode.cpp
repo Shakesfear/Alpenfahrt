@@ -20,6 +20,7 @@
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Engine/PostProcessVolume.h"
 #include "Materials/MaterialInterface.h"
+#include "HAL/PlatformApplicationMisc.h"
 
 AAlpenRideGameMode::AAlpenRideGameMode()
 {
@@ -29,6 +30,9 @@ AAlpenRideGameMode::AAlpenRideGameMode()
 void AAlpenRideGameMode::StartPlay()
 {
     Super::StartPlay();
+
+    // Prevent Windows screensaver & display sleep on the workstation host during long indoor rides
+    FPlatformApplicationMisc::ControlScreensaver(FGenericPlatformApplicationMisc::EScreenSaverAction::Disable);
 
     UWorld* World = GetWorld();
     if (!World) return;
@@ -157,8 +161,8 @@ void AAlpenRideGameMode::StartPlay()
     if (GEngine)
     {
         GEngine->Exec(World, TEXT("DisableAllScreenMessages"));
-        // Avoid PixelCapture GPU fence deadlock under DX12 + Lumen / RenderOffScreen
-        GEngine->Exec(World, TEXT("PixelStreaming2.CaptureUseFence 0"));
+        // Synchronize DX12 render thread with PixelCapture/NVENC under Software Lumen to prevent torn/corrupt 4K frames
+        GEngine->Exec(World, TEXT("PixelStreaming2.CaptureUseFence 1"));
     }
 
     // 7. Cesium Georeference centered on Switzerland (swisstopo terrain & buildings use orthometric height directly: +0.0m!)
@@ -177,15 +181,15 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Ground trees, grass, side roads & camera onto swissALTI3D (zero-thrash with patched Cesium3DTileset)
-        SwissTerrain->SetMaximumScreenSpaceError(5.8); // Crisp Alpine pass cliffs without HTTP/port flood!
+        SwissTerrain->SetMaximumScreenSpaceError(6.0); // Crisp Alpine pass cliffs without turn-in tile bursts!
         SwissTerrain->PreloadAncestors = true;
-        SwissTerrain->PreloadSiblings = false;
+        SwissTerrain->PreloadSiblings = false; // Avoid 4x sibling tile & Chaos physics cooking storms during sharp turns
         SwissTerrain->EnableFrustumCulling = true;
         SwissTerrain->EnableFogCulling = false; // Never cull low-elevation Swiss valleys under ExponentialHeightFog!
         SwissTerrain->EnforceCulledScreenSpaceError = true;
-        SwissTerrain->CulledScreenSpaceError = 20.0;
-        SwissTerrain->LoadingDescendantLimit = 20;
-        SwissTerrain->MaximumSimultaneousTileLoads = 12;
+        SwissTerrain->CulledScreenSpaceError = 24.0;
+        SwissTerrain->LoadingDescendantLimit = 8;
+        SwissTerrain->MaximumSimultaneousTileLoads = 6;
         SwissTerrain->MaximumCachedBytes = 3LL * 1024LL * 1024LL * 1024LL;
 
         if (UMaterialInterface* TerrainMat = LoadObject<UMaterialInterface>(
@@ -205,7 +209,7 @@ void AAlpenRideGameMode::StartPlay()
             SwissImage->MaterialLayerKey = TEXT("Overlay0");
             SwissImage->MinimumLevel = 0;
             SwissImage->MaximumLevel = 19; // Ultra-crisp 10cm SWISSIMAGE aerial fidelity on RTX 5090!
-            SwissImage->SetMaximumScreenSpaceError(1.5);
+            SwissImage->SetMaximumScreenSpaceError(2.5); // Balanced SSE eliminates z=19 JPEG upload storms on sharp turns
             SwissImage->TileWidth = 256;
             SwissImage->TileHeight = 256;
             SwissImage->bAutoActivate = false;
@@ -214,23 +218,29 @@ void AAlpenRideGameMode::StartPlay()
         }
 
         // Official swisstopo GIS Landcover PNG Mask Overlay (Overlay1: R=Forest, G=Road|Building, B=RockScree/Water!) (#4)
-        UCesiumUrlTemplateRasterOverlay* LandcoverMask = NewObject<UCesiumUrlTemplateRasterOverlay>(
-            SwissTerrain, TEXT("SwissLandcoverMaskOverlay"));
-        if (LandcoverMask)
+        // Disabled by default because Cesium UrlTemplateRasterOverlay traverses z=5..14 globally without WebMercator bbox culling,
+        // exhausting Windows ephemeral TCP ports (~24k+ requests/min to 127.0.0.1:3001). M_SwissTerrainDetail falls back cleanly when Overlay1 is absent.
+        // Set ALPENRIDE_ENABLE_LANDCOVER_OVERLAY=1 to re-enable for testing.
+        if (FPlatformMisc::GetEnvironmentVariable(TEXT("ALPENRIDE_ENABLE_LANDCOVER_OVERLAY")) == TEXT("1"))
         {
-            LandcoverMask->TemplateUrl = FString::Printf(
-                TEXT("%s/api/landcover/{z}/{x}/{reverseY}.png"),
-                *AlpenRideMath::GetApiBaseUrl());
-            LandcoverMask->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
-            LandcoverMask->MaterialLayerKey = TEXT("Overlay1");
-            LandcoverMask->MinimumLevel = 12;
-            LandcoverMask->MaximumLevel = 14;
-            LandcoverMask->SetMaximumScreenSpaceError(6.0);
-            LandcoverMask->TileWidth = 256;
-            LandcoverMask->TileHeight = 256;
-            LandcoverMask->bAutoActivate = false;
-            LandcoverMask->RegisterComponent();
-            LandcoverMask->Activate(true);
+            UCesiumUrlTemplateRasterOverlay* LandcoverMask = NewObject<UCesiumUrlTemplateRasterOverlay>(
+                SwissTerrain, TEXT("SwissLandcoverMaskOverlay"));
+            if (LandcoverMask)
+            {
+                LandcoverMask->TemplateUrl = FString::Printf(
+                    TEXT("%s/api/landcover/{z}/{x}/{reverseY}.png"),
+                    *AlpenRideMath::GetApiBaseUrl());
+                LandcoverMask->Projection = ECesiumUrlTemplateRasterOverlayProjection::WebMercator;
+                LandcoverMask->MaterialLayerKey = TEXT("Overlay1");
+                LandcoverMask->MinimumLevel = 12;
+                LandcoverMask->MaximumLevel = 14;
+                LandcoverMask->SetMaximumScreenSpaceError(16.0);
+                LandcoverMask->TileWidth = 256;
+                LandcoverMask->TileHeight = 256;
+                LandcoverMask->bAutoActivate = false;
+                LandcoverMask->RegisterComponent();
+                LandcoverMask->Activate(true);
+            }
         }
 
         SwissTerrain->RefreshTileset();
@@ -247,11 +257,13 @@ void AAlpenRideGameMode::StartPlay()
         SwissBuildings->SetCreatePhysicsMeshes(false); // Keep terrain collision clean for road/tree snapping
         SwissBuildings->SetMaximumScreenSpaceError(7.5); // Crisp Swiss villages & fast settlement on jumps!
         SwissBuildings->PreloadAncestors = true;
-        SwissBuildings->PreloadSiblings = false;
+        SwissBuildings->PreloadSiblings = false; // Avoid sibling village tile bursts on sharp turns
         SwissBuildings->EnableFrustumCulling = true;
         SwissBuildings->EnableFogCulling = false;
-        SwissBuildings->LoadingDescendantLimit = 8;
-        SwissBuildings->MaximumSimultaneousTileLoads = 10;
+        SwissBuildings->EnforceCulledScreenSpaceError = true;
+        SwissBuildings->CulledScreenSpaceError = 28.0;
+        SwissBuildings->LoadingDescendantLimit = 6;
+        SwissBuildings->MaximumSimultaneousTileLoads = 5;
         SwissBuildings->MaximumCachedBytes = 1LL * 1024LL * 1024LL * 1024LL;
         if (UMaterialInterface* SwissBldgMat = LoadObject<UMaterialInterface>(
             nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissBuildings3D.M_SwissBuildings3D")))
@@ -283,4 +295,10 @@ void AAlpenRideGameMode::StartPlay()
     }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned UE 5.9 AAA Swiss Alpine Stack (swissALTI3D + SWISSIMAGE 10cm + swissBUILDINGS3D + PBR Roads + Real 3D Forests)!"));
+}
+
+void AAlpenRideGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    FPlatformApplicationMisc::ControlScreensaver(FGenericPlatformApplicationMisc::EScreenSaverAction::Enable);
+    Super::EndPlay(EndPlayReason);
 }

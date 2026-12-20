@@ -164,4 +164,62 @@ describe('Ue5BridgeClient Pixel Streaming Auto-Recovery', () => {
       vi.useRealTimers();
     }
   });
+
+  it('snaps windowed and F11 4K viewports to 3840x2160 without triggering r.SetRes churn', () => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const sockets: MockWs[] = [];
+    class MockWs {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor(public readonly url: string) {
+        sockets.push(this);
+      }
+      send(msg: string): void {
+        sent.push(msg);
+      }
+      close(): void {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWs;
+
+    try {
+      const client = new Ue5BridgeClient(() => {}, () => {});
+      client.start();
+      sockets.find((s) => s.url.includes('/ws/sim'))?.onopen?.();
+
+      // Windowed 4K (3840x1904) and F11 fullscreen 4K (3840x2160) should both snap to 3840x2160
+      client.sendViewportSize(1920, 952, 2, 'auto');
+      vi.advanceTimersByTime(300);
+      client.sendViewportSize(1920, 1080, 2, 'auto');
+      vi.advanceTimersByTime(300);
+      client.sendViewportSize(3840, 1904, 1, 'auto');
+      vi.advanceTimersByTime(300);
+
+      const resizeMsgs = sent
+        .map((m) => JSON.parse(m) as { type?: string; width?: number; height?: number })
+        .filter((m) => m.type === 'viewport_resize');
+      expect(resizeMsgs).toEqual([{ type: 'viewport_resize', width: 3840, height: 2160 }]);
+
+      // Super-ultrawide 32:9 still passes through untouched
+      client.sendViewportSize(5120, 1440, 1, 'auto');
+      vi.advanceTimersByTime(300);
+      const allResizeMsgs = sent
+        .map((m) => JSON.parse(m) as { type?: string; width?: number; height?: number })
+        .filter((m) => m.type === 'viewport_resize');
+      expect(allResizeMsgs.at(-1)).toEqual({ type: 'viewport_resize', width: 5120, height: 1440 });
+
+      client.stop();
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWs;
+      vi.useRealTimers();
+    }
+  });
 });

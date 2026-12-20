@@ -77,7 +77,11 @@ public sealed class SwissVectorService
 
     public sealed record Ue5TreePlacement(double Lat, double Lon, double Ele, int Sp, double S, double Yaw, ushort Flags = 0);
     public sealed record Ue5FoliagePlacement(double Lat, double Lon, double Ele, int K, double S, double Yaw);
-    public sealed record Ue5SideRoad(double W, List<double[]> Pts);
+    public sealed record Ue5SideRoad(double W, List<double[]> Pts, byte Cls = 5);
+    public sealed record Ue5SideRoadChunkPayload(
+        string RouteId,
+        double CenterDistM,
+        List<Ue5SideRoad> SideRoads);
     public sealed record Ue5WaterPoly(
         string Kind,
         List<double[]> Ring,
@@ -127,6 +131,192 @@ public sealed class SwissVectorService
             off += 32;
         }
         return buf;
+    }
+
+    /// <summary>
+    /// Streams ALL surrounding Swiss normal roads, streets, junctions &amp; tracks in a 3x3 z=14 MVT window
+    /// (~5.2 km x 5.2 km) around the rider's current distance with exact swisstopo DTM2 vertex heights.
+    /// Eliminates the legacy 320-road whole-route cap and midpoint filter so parallel roads next to
+    /// cycle paths render cleanly across the entire route (even at 45-150+ km) and exclude vegetation!
+    /// </summary>
+    public async Task<Ue5SideRoadChunkPayload?> GetUe5SideRoadChunkAsync(string routeId, double centerDistM, CancellationToken ct)
+    {
+        var route = _db.GetRoute(routeId);
+        if (route == null || route.Stations.Count == 0) return null;
+        if (!route.IsSwiss) return new Ue5SideRoadChunkPayload(routeId, centerDistM, []);
+
+        var stations = route.Stations;
+        int lo = 0, hi = stations.Count - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (stations[mid].DistanceM < centerDistM) lo = mid + 1;
+            else hi = mid;
+        }
+        var centerSt = stations[lo];
+        var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(centerSt.Lon, centerSt.Lat, SwissVectorTileProcessor.MvtZoom);
+        int cx = (int)Math.Floor(txF);
+        int cy = (int)Math.Floor(tyF);
+
+        var tileCoords = new List<(int X, int Y, int Idx)>(9);
+        int idxCounter = 0;
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                tileCoords.Add((cx + dx, cy + dy, idxCounter++));
+            }
+        }
+
+        var loadedTiles = new ConcurrentBag<ProcessedVectorTile>();
+        await Parallel.ForEachAsync(
+            tileCoords,
+            new ParallelOptions { MaxDegreeOfParallelism = 9, CancellationToken = ct },
+            async (item, token) =>
+            {
+                var tile = await GetProcessedTileAsync(item.X, item.Y, item.Idx, token);
+                if (tile != null) loadedTiles.Add(tile);
+            });
+
+        var demLookup = new Dictionary<(int X, int Y), float[]>(loadedTiles.Count);
+        foreach (var t in loadedTiles)
+        {
+            var dKey = $"{SwissVectorTileProcessor.MvtZoom}/{t.TileX}/{t.TileY}";
+            if (_demGridCache.TryGetValue(dKey, out var cachedDem))
+            {
+                demLookup[(t.TileX, t.TileY)] = cachedDem;
+            }
+            else
+            {
+                var rawDem = _db.GetTileDem(dKey);
+                if (rawDem != null && rawDem.Length == DemGridN * DemGridN * 4)
+                {
+                    var grid = new float[DemGridN * DemGridN];
+                    Buffer.BlockCopy(rawDem, 0, grid, 0, rawDem.Length);
+                    _demGridCache[dKey] = grid;
+                    demLookup[(t.TileX, t.TileY)] = grid;
+                }
+            }
+        }
+
+        double SampleDem(double lat, double lon, double fallbackEle)
+        {
+            var (stxF, styF) = SwissCoordinates.LonLatToMercatorTileFrac(lon, lat, SwissVectorTileProcessor.MvtZoom);
+            int stx = (int)Math.Floor(stxF);
+            int sty = (int)Math.Floor(styF);
+            return demLookup.TryGetValue((stx, sty), out var grid)
+                ? BilinearSampleDemGrid(grid, stxF - stx, styF - sty)
+                : fallbackEle;
+        }
+
+        // Spatial grid of ALL route stations within 1.4km of rider for accurate self-overlap rejection
+        const double GridCellM = 50.0;
+        var stGrid = new Dictionary<long, List<(double E, double N, double Ele)>>();
+        static long Key(int gx, int gy) => ((long)gx << 32) ^ (uint)gy;
+        const double StWindowSq = 1400.0 * 1400.0;
+        for (int i = 0; i < stations.Count; i++)
+        {
+            var s = stations[i];
+            double de = s.East - centerSt.East;
+            double dn = s.North - centerSt.North;
+            if (de * de + dn * dn > StWindowSq) continue;
+            long k = Key((int)Math.Floor(s.East / GridCellM), (int)Math.Floor(s.North / GridCellM));
+            if (!stGrid.TryGetValue(k, out var bucket))
+            {
+                bucket = new List<(double, double, double)>(8);
+                stGrid[k] = bucket;
+            }
+            bucket.Add((s.East, s.North, s.ElevationM));
+        }
+
+        (double Dist, double Ele) NearestStationInfo(double east, double north)
+        {
+            double bestD2 = double.MaxValue;
+            double bestEle = centerSt.ElevationM;
+            int gx = (int)Math.Floor(east / GridCellM);
+            int gy = (int)Math.Floor(north / GridCellM);
+            for (int ox = -1; ox <= 1; ox++)
+            {
+                for (int oy = -1; oy <= 1; oy++)
+                {
+                    if (!stGrid.TryGetValue(Key(gx + ox, gy + oy), out var bucket)) continue;
+                    foreach (var s in bucket)
+                    {
+                        double dx = east - s.E;
+                        double dy = north - s.N;
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 < bestD2)
+                        {
+                            bestD2 = d2;
+                            bestEle = s.Ele;
+                        }
+                    }
+                }
+            }
+            return (bestD2 < double.MaxValue ? Math.Sqrt(bestD2) : 9999.0, bestEle);
+        }
+
+        // Gather ALL candidate road polylines having ANY vertex within 1,100m of rider (never midpoint-only!)
+        const double MaxRadSq = 1100.0 * 1100.0;
+        var candidates = new List<(ProcessedRoadPolyline Poly, double MinDistSq)>(512);
+        foreach (var tile in loadedTiles)
+        {
+            foreach (var rp in tile.RoadPolylines)
+            {
+                if (rp.PointsLV95.Count < 2) continue;
+                // Keep all paved roads (0..6, 8=paved track) and gravel farm tracks (9); skip cycleway/footway self-clutter (7)
+                if (rp.ClassCode == 7 || rp.ClassCode > 9) continue;
+
+                double minD2 = double.MaxValue;
+                for (int p = 0; p < rp.PointsLV95.Count; p++)
+                {
+                    var pt = rp.PointsLV95[p];
+                    double dx = pt.East - centerSt.East;
+                    double dy = pt.North - centerSt.North;
+                    double d2 = dx * dx + dy * dy;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                if (minD2 > MaxRadSq) continue;
+                candidates.Add((rp, minD2));
+            }
+        }
+
+        candidates.Sort((a, b) => a.MinDistSq.CompareTo(b.MinDistSq));
+
+        var result = new List<Ue5SideRoad>(Math.Min(650, candidates.Count));
+        foreach (var (rp, _) in candidates)
+        {
+            if (result.Count >= 650) break;
+
+            int onRoutePts = 0;
+            var pts = new List<double[]>(rp.PointsLV95.Count);
+            foreach (var p in rp.PointsLV95)
+            {
+                var (pDist, pEle) = NearestStationInfo(p.East, p.North);
+                // Only reject true route centerline overlaps (<2.4m), NEVER parallel roads next to a cycle path (3.5..15m)!
+                if (pDist < 2.4) onRoutePts++;
+                var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(p.East, p.North, pEle);
+                double exactEle = SampleDem(lat, lon, pEle);
+                pts.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(exactEle, 1)]);
+            }
+            if (onRoutePts >= rp.PointsLV95.Count) continue;
+
+            double w = rp.ClassCode switch
+            {
+                0 or 1 => 7.8,
+                2 => 7.0,
+                3 => 6.2,
+                4 => 5.5,
+                5 => 4.6,
+                6 => 3.6,
+                8 => 3.2,
+                9 => 3.0,
+                _ => 4.0,
+            };
+            result.Add(new Ue5SideRoad(w, pts, rp.ClassCode));
+        }
+
+        return new Ue5SideRoadChunkPayload(routeId, centerDistM, result);
     }
 
     /// <summary>
@@ -769,7 +959,22 @@ public sealed class SwissVectorService
                 || ((SampleMask(lat, lon - dLon) & LandcoverBits.Building) != 0);
         }
 
-        // Multi-tier true 2D organic forest grid with dedicated per-tier caps so distant ridges (like Lägern!) are NEVER starved by near trees!
+        // Rider anchor for radial distance ordering so tier caps thin the far rim symmetrically (never clipping East!).
+        var centerStation = winStations[winStations.Count / 2];
+        double bestCenterDelta = double.MaxValue;
+        foreach (var s in winStations)
+        {
+            double delta = Math.Abs(s.DistanceM - centerDistM);
+            if (delta < bestCenterDelta)
+            {
+                bestCenterDelta = delta;
+                centerStation = s;
+            }
+        }
+        double centerE = centerStation.East;
+        double centerN = centerStation.North;
+
+        // Multi-tier true 2D organic forest grid with radial priority and dedicated per-tier caps so distant ridges (like Lägern!) are dense & balanced!
         void SampleGridTier(double cellSizeM, double minRoadDistM, double maxRoadDistM, double padM, bool allowSparseOpenRoadside, bool allowVillageOrchard, int tierMaxTrees)
         {
             double pad = maxRoadDistM + 30.0;
@@ -777,11 +982,11 @@ public sealed class SwissVectorService
             int gx1 = (int)Math.Ceiling((maxE + pad) / cellSizeM);
             int gy0 = (int)Math.Floor((minN - pad) / cellSizeM);
             int gy1 = (int)Math.Ceiling((maxN + pad) / cellSizeM);
-            int tierAdded = 0;
+            var candidates = new List<(double DistSq, Ue5TreePlacement Tree)>(Math.Min(tierMaxTrees * 2, 32768));
 
-            for (int gx = gx0; gx <= gx1 && tierAdded < tierMaxTrees; gx++)
+            for (int gx = gx0; gx <= gx1; gx++)
             {
-                for (int gy = gy0; gy <= gy1 && tierAdded < tierMaxTrees; gy++)
+                for (int gy = gy0; gy <= gy1; gy++)
                 {
                     uint h = (uint)(gx * 73856093 ^ gy * 19349663 ^ (int)(cellSizeM * 100) * 83492791);
                     h ^= h >> 13;
@@ -818,27 +1023,38 @@ public sealed class SwissVectorService
                     else
                         sp = 2;
 
-                    double baseScale = maxRoadDistM > 1050.0 ? 2.95 : (maxRoadDistM > 450.0 ? 1.88 : (maxRoadDistM > 180.0 ? 1.35 : 1.04));
+                    double baseScale = maxRoadDistM > 1050.0 ? 3.35 : (maxRoadDistM > 450.0 ? 2.15 : (maxRoadDistM > 180.0 ? 1.48 : 1.08));
                     if (sp == 2) baseScale *= 1.24; // Fuller rounded deciduous beech/oak crowns
-                    double scale = baseScale + (((h >> 20) & 0x3F) / 63.0) * (maxRoadDistM > 1050.0 ? 1.45 : 0.78);
+                    double scale = baseScale + (((h >> 20) & 0x3F) / 63.0) * (maxRoadDistM > 1050.0 ? 1.55 : 0.85);
                     double yaw = ((h >> 26) & 0x3F) * (360.0 / 64.0);
                     ushort flags = (ushort)((exactDem ? 1 : 0) | (villageOrchard ? 2 : 0) | (minRoadDistM >= 240.0 ? 4 : 0));
-                    trees.Add(new Ue5TreePlacement(
+                    double de = pe - centerE;
+                    double dn = pn - centerN;
+                    candidates.Add((de * de + dn * dn, new Ue5TreePlacement(
                         Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(treeEle, 1),
-                        sp, Math.Round(scale, 2), Math.Round(yaw, 1), flags));
-                    tierAdded++;
+                        sp, Math.Round(scale, 2), Math.Round(yaw, 1), flags)));
                 }
+            }
+
+            if (candidates.Count > tierMaxTrees)
+            {
+                candidates.Sort(static (a, b) => a.DistSq.CompareTo(b.DistSq));
+            }
+            int take = Math.Min(candidates.Count, tierMaxTrees);
+            for (int i = 0; i < take; i++)
+            {
+                trees.Add(candidates[i].Tree);
             }
         }
 
-        // Tier 1 (NEAREST FIRST!): Lush dense Swiss forest walls right beside the road (3m .. 165m, 7.8m organic spacing!)
-        SampleGridTier(cellSizeM: 7.8,  minRoadDistM: 3.0,    maxRoadDistM: 165.0,  padM: 3.0, allowSparseOpenRoadside: true,  allowVillageOrchard: false, tierMaxTrees: 5200);
-        // Tier 2: Mid-distance forested slopes & village orchards (165m .. 480m, 14.5m dense spacing)
-        SampleGridTier(cellSizeM: 14.5, minRoadDistM: 165.0,  maxRoadDistM: 480.0,  padM: 3.4, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 5200);
-        // Tier 3: Valley-edge ridges & village backdrops (480m .. 1080m, 22m solid interlocking woodland)
-        SampleGridTier(cellSizeM: 22.0, minRoadDistM: 480.0,  maxRoadDistM: 1080.0, padM: 3.8, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 5600);
-        // Tier 4: Distant mountain forest ridges like Lägern & Obersee hills (1080m .. 3150m, 31m continuous canopy blanket!)
-        SampleGridTier(cellSizeM: 31.0, minRoadDistM: 1080.0, maxRoadDistM: 3150.0, padM: 4.5, allowSparseOpenRoadside: false, allowVillageOrchard: false, tierMaxTrees: 9200);
+        // Tier 1 (NEAREST FIRST!): Lush dense Swiss forest walls right beside the road (3m .. 165m, 5.4m organic spacing!)
+        SampleGridTier(cellSizeM: 5.4,  minRoadDistM: 3.0,    maxRoadDistM: 165.0,  padM: 3.0, allowSparseOpenRoadside: true,  allowVillageOrchard: false, tierMaxTrees: 12000);
+        // Tier 2: Mid-distance forested slopes & village orchards (165m .. 480m, 9.8m dense spacing)
+        SampleGridTier(cellSizeM: 9.8,  minRoadDistM: 165.0,  maxRoadDistM: 480.0,  padM: 3.4, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 12000);
+        // Tier 3: Valley-edge ridges & village backdrops (480m .. 1080m, 15m solid interlocking woodland)
+        SampleGridTier(cellSizeM: 15.0, minRoadDistM: 480.0,  maxRoadDistM: 1080.0, padM: 3.8, allowSparseOpenRoadside: false, allowVillageOrchard: true,  tierMaxTrees: 12000);
+        // Tier 4: Distant mountain forest ridges like Lägern & Obersee hills (1080m .. 3150m, 22m continuous canopy blanket!)
+        SampleGridTier(cellSizeM: 22.0, minRoadDistM: 1080.0, maxRoadDistM: 3150.0, padM: 4.5, allowSparseOpenRoadside: false, allowVillageOrchard: false, tierMaxTrees: 18000);
 
         return new Ue5ForestChunkPayload(routeId, centerDistM, trees);
     }
@@ -1161,35 +1377,43 @@ public sealed class SwissVectorService
                 if (sideRoads.Count >= 320) break;
                 if (rp.PointsLV95.Count < 2) continue;
 
-                // Check midpoint proximity to route
-                var mid = rp.PointsLV95[rp.PointsLV95.Count / 2];
-                NearAnyRouteStation(mid.East, mid.North, 0.0, out double midEle, out double midDist);
-                if (midDist > 160.0) continue;
+                // Check ANY point proximity to route (never midpoint-only!)
+                bool nearRoute = false;
+                for (int pi = 0; pi < rp.PointsLV95.Count; pi++)
+                {
+                    var vp = rp.PointsLV95[pi];
+                    NearAnyRouteStation(vp.East, vp.North, 0.0, out _, out double vDist);
+                    if (vDist <= 180.0) { nearRoute = true; break; }
+                }
+                if (!nearRoute) continue;
 
-                // Skip roads that run almost entirely right on top of the main route centerline
+                // Skip only roads that run directly on top of the main route centerline (<2.4m on all vertices)
                 int onRoutePts = 0;
                 var pts = new List<double[]>(rp.PointsLV95.Count);
                 foreach (var p in rp.PointsLV95)
                 {
                     NearAnyRouteStation(p.East, p.North, 0.0, out double pEle, out double pDist);
-                    if (pDist < 5.0) onRoutePts++;
+                    if (pDist < 2.4) onRoutePts++;
                     var (lat, lon, _) = SwissCoordinates.LV95ToWgs84(p.East, p.North, pEle);
                     double exactEle = SampleSceneDem(lat, lon, pEle);
                     pts.Add([Math.Round(lat, 6), Math.Round(lon, 6), Math.Round(exactEle, 1)]);
                 }
-                if (onRoutePts >= rp.PointsLV95.Count - 1) continue;
+                if (onRoutePts >= rp.PointsLV95.Count) continue;
 
-                if (rp.ClassCode >= 7) continue; // Keep footpaths/cycleways/unpaved tracks off vehicle side-road asphalt mesh
+                if (rp.ClassCode == 7 || rp.ClassCode > 9) continue; // Keep paved roads/tracks (0..6,8) and gravel tracks (9)
                 double w = rp.ClassCode switch
                 {
-                    0 or 1 => 7.6,
-                    2 => 6.8,
-                    3 => 6.0,
-                    4 => 5.4,
-                    5 => 4.3,
-                    _ => 3.4,
+                    0 or 1 => 7.8,
+                    2 => 7.0,
+                    3 => 6.2,
+                    4 => 5.5,
+                    5 => 4.6,
+                    6 => 3.6,
+                    8 => 3.2,
+                    9 => 3.0,
+                    _ => 4.0,
                 };
-                sideRoads.Add(new Ue5SideRoad(w, pts));
+                sideRoads.Add(new Ue5SideRoad(w, pts, rp.ClassCode));
             }
         }
 

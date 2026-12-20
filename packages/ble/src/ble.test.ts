@@ -4,7 +4,9 @@ import { computeCrankCadenceRpm, parseCyclingPowerMeasurement } from './cpsCodec
 import {
   encodeFtmsIndoorBikeSimulation,
   encodeFtmsRequestControl,
+  encodeFtmsTargetInclination,
   encodeFtmsTargetPower,
+  parseCrossTrainerData,
   parseFtmsControlPointResponse,
   parseIndoorBikeData,
 } from './ftmsCodec.js';
@@ -73,6 +75,32 @@ describe('FTMS (0x1826) Binary Codecs', () => {
     const respBuf = new Uint8Array([0x80, 0x11, 0x01]);
     const resp = parseFtmsControlPointResponse(new DataView(respBuf.buffer));
     expect(resp).toEqual({ requestOpCode: 0x11, resultCode: 0x01, ok: true });
+  });
+
+  it('decodes FTMS Cross Trainer Data (0x2ACE) and encodes Target Inclination (0x03)', () => {
+    // Flags: bit0=0 (inst speed), bit3=1 (step/min + avg step rate), bit7=1 (resistance), bit8=1 (power), bit11=1 (HR)
+    const flags = 0x0008 | 0x0080 | 0x0100 | 0x0800;
+    const buf = new ArrayBuffer(15);
+    const view = new DataView(buf);
+    view.setUint16(0, flags, true);
+    view.setUint16(2, 1850, true); // 18.50 km/h
+    view.setUint16(4, 132, true); // 132 steps/min
+    view.setUint16(6, 128, true); // avg step rate
+    view.setInt16(8, 16, true); // resistance level
+    view.setInt16(10, 175, true); // 175 W
+    view.setUint8(12, 141); // 141 BPM
+
+    const parsed = parseCrossTrainerData(view);
+    expect(parsed.speedKmh).toBeCloseTo(18.5, 2);
+    expect(parsed.cadenceRpm).toBe(132);
+    expect(parsed.resistanceLevel).toBe(16);
+    expect(parsed.powerW).toBe(175);
+    expect(parsed.heartRateBpm).toBe(141);
+
+    const inc = encodeFtmsTargetInclination(6.5);
+    const iv = new DataView(inc.buffer);
+    expect(iv.getUint8(0)).toBe(0x03);
+    expect(iv.getInt16(1, true)).toBe(65);
   });
 });
 

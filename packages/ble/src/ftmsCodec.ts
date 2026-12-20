@@ -100,6 +100,94 @@ export function parseIndoorBikeData(data: DataView): IndoorBikeData {
   return result;
 }
 
+/**
+ * Decode FTMS Cross Trainer Data characteristic (0x2ACE) per Bluetooth FTMS v1.0 Section 4.10.
+ * Used by elliptical/cross-trainer smart machines (e.g. FitShow FS-E*).
+ */
+export function parseCrossTrainerData(data: DataView): IndoorBikeData {
+  const result: IndoorBikeData = {
+    speedKmh: null,
+    cadenceRpm: null,
+    powerW: null,
+    averagePowerW: null,
+    resistanceLevel: null,
+    heartRateBpm: null,
+  };
+
+  if (data.byteLength < 2) return result;
+  const flags = data.getUint16(0, true);
+  let offset = 2;
+  const canRead = (bytes: number) => offset + bytes <= data.byteLength;
+
+  // Bit 0 (More Data): 0 => Instantaneous Speed IS present (uint16, 0.01 km/h)
+  if ((flags & 0x0001) === 0 && canRead(2)) {
+    result.speedKmh = data.getUint16(offset, true) * 0.01;
+    offset += 2;
+  }
+  // Bit 1: Average Speed present (uint16)
+  if ((flags & 0x0002) !== 0 && canRead(2)) {
+    offset += 2;
+  }
+  // Bit 2: Total Distance present (uint24)
+  if ((flags & 0x0004) !== 0 && canRead(3)) {
+    offset += 3;
+  }
+  // Bit 3: Step Count present (uint16 Step Per Minute + uint16 Average Step Rate)
+  if ((flags & 0x0008) !== 0 && canRead(4)) {
+    result.cadenceRpm = data.getUint16(offset, true);
+    offset += 4;
+  }
+  // Bit 4: Stride Count present (uint16)
+  if ((flags & 0x0010) !== 0 && canRead(2)) {
+    offset += 2;
+  }
+  // Bit 5: Elevation Gain present (uint16 positive + uint16 negative)
+  if ((flags & 0x0020) !== 0 && canRead(4)) {
+    offset += 4;
+  }
+  // Bit 6: Inclination (sint16) + Ramp Angle Setting (sint16)
+  if ((flags & 0x0040) !== 0 && canRead(4)) {
+    offset += 4;
+  }
+  // Bit 7: Resistance Level present (sint16)
+  if ((flags & 0x0080) !== 0 && canRead(2)) {
+    result.resistanceLevel = data.getInt16(offset, true);
+    offset += 2;
+  }
+  // Bit 8: Instantaneous Power present (sint16, Watts)
+  if ((flags & 0x0100) !== 0 && canRead(2)) {
+    result.powerW = Math.max(0, data.getInt16(offset, true));
+    offset += 2;
+  }
+  // Bit 9: Average Power present (sint16, Watts)
+  if ((flags & 0x0200) !== 0 && canRead(2)) {
+    result.averagePowerW = Math.max(0, data.getInt16(offset, true));
+    offset += 2;
+  }
+  // Bit 10: Expended Energy present (uint16 total + uint16/hr + uint8/min = 5 bytes)
+  if ((flags & 0x0400) !== 0 && canRead(5)) {
+    offset += 5;
+  }
+  // Bit 11: Heart Rate present (uint8, BPM)
+  if ((flags & 0x0800) !== 0 && canRead(1)) {
+    const hr = data.getUint8(offset);
+    if (hr > 0) result.heartRateBpm = hr;
+    offset += 1;
+  }
+
+  return result;
+}
+
+/** OpCode 0x03: Set Target Inclination (Cross Trainers / Treadmills, 0.1% sint16 LE) */
+export function encodeFtmsTargetInclination(gradePercent: number): Uint8Array<ArrayBuffer> {
+  const buf = new ArrayBuffer(3);
+  const view = new DataView(buf);
+  const raw = Math.max(-100, Math.min(250, Math.round(gradePercent * 10)));
+  view.setUint8(0, 0x03);
+  view.setInt16(1, raw, true);
+  return new Uint8Array(buf);
+}
+
 /** OpCode 0x00: Request Control */
 export function encodeFtmsRequestControl(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([0x00]);

@@ -36,6 +36,15 @@ public:
     const FAlpenRideWeatherState& GetLatestWeather() const { return LatestWeather; }
     const FAlpenRideRiderProfile& GetLatestProfile() const { return LatestProfile; }
     bool HasActiveRoute() const { return ActiveRoute.Stations.Num() >= 2; }
+    void SendLoadProgress(
+        const FString& RouteId,
+        float TerrainPct,
+        float BuildingsPct,
+        float WaterPct,
+        int32 TreesPlaced,
+        int32 TreesPending,
+        bool bForestFetching,
+        bool bReady);
 
 private:
     void ConnectWebSocket();

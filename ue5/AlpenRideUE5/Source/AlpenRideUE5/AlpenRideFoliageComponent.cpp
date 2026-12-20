@@ -212,6 +212,8 @@ void UAlpenRideFoliageComponent::ClearAllTreeInstances()
     TreeVerifyCursor = 0;
     TreeNearScanCursor = 0;
     PlacedTreeCount = 0;
+    UnplacedTreeEstimate = 0;
+    TimeSinceLastTreeCommitSec = 0.0f;
 }
 
 void UAlpenRideFoliageComponent::ClearAllGrassAndNearFoliage()
@@ -333,6 +335,46 @@ void UAlpenRideFoliageComponent::SetSceneFoliageItems(
         PendingItems.Add(MoveTemp(Item));
     }
     FoliageScanCursor = 0;
+}
+
+void UAlpenRideFoliageComponent::InvalidateGrassForSideRoads(
+    int32 StationCount, const AAlpenRideRoadBuilderActor& RoadBuilder)
+{
+    // Clear grass & wildflowers so they re-seed cleanly on next tick excluding the newly-streamed side roads!
+    if (GrassClumps) GrassClumps->ClearInstances();
+    if (DenseGrassB) DenseGrassB->ClearInstances();
+    if (MeadowGrassC) MeadowGrassC->ClearInstances();
+    if (TallMeadowD) TallMeadowD->ClearInstances();
+    if (WildflowersA) WildflowersA->ClearInstances();
+    if (WildflowersB) WildflowersB->ClearInstances();
+    for (int32 v = 0; v < 6; ++v)
+    {
+        GrassSlots[v].Reset();
+        GrassPoolCursors[v] = 0;
+    }
+    GrassVerifyCursor = 0;
+    if (StationCount > 0)
+    {
+        StationGrassSeeded.Init(0, StationCount);
+    }
+
+    // Also hide any already-placed roadside shrubs/ferns/rocks that landed on a newly-streamed side road or track!
+    TSet<UInstancedStaticMeshComponent*> DirtyComps;
+    for (FGroundedFoliageRef& Ref : PlacedNearFoliage)
+    {
+        if (!Ref.Comp || Ref.InstanceIdx < 0 || Ref.Scale <= 0.0f) continue;
+        if (RoadBuilder.IsTooCloseToAnyRoad(Ref.WorldXY, 0, 120.0f))
+        {
+            Ref.Comp->UpdateInstanceTransform(
+                Ref.InstanceIdx, FTransform(FQuat::Identity, Ref.WorldXY, FVector::ZeroVector), false, false, true);
+            Ref.Scale = 0.0f;
+            DirtyComps.Add(Ref.Comp);
+        }
+    }
+    for (UInstancedStaticMeshComponent* C : DirtyComps)
+    {
+        if (C) C->MarkRenderStateDirty();
+    }
 }
 
 void UAlpenRideFoliageComponent::MaybeTriggerForestFetch(const FString& RouteId, double RiderDistM)
@@ -466,7 +508,8 @@ void UAlpenRideFoliageComponent::DrainIncomingForestQueue(const FAlpenRideRouteD
 
     ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
     // Convert at most 900 trees per frame (~0.12ms on GameThread -> guaranteed ZERO 400ms hitch!)
-    const int32 BatchCount = FMath::Min(Remaining, 900);
+    // Feed enough decoded trees per tick to keep pace with 54k-tree dense ARF1 chunks.
+    const int32 BatchCount = FMath::Min(Remaining, 2200);
     PendingItems.Reserve(PendingItems.Num() + BatchCount);
 
     for (int32 k = 0; k < BatchCount; ++k)
@@ -480,6 +523,7 @@ void UAlpenRideFoliageComponent::DrainIncomingForestQueue(const FAlpenRideRouteD
                 FVector(Item.Lon, Item.Lat, Item.Ele + AlpenRideMath::SwissGeoidUndulationM))
             : AlpenRideMath::Wgs84ToUnrealCm(
                 Item.Lat, Item.Lon, Item.Ele, Route.OriginLat, Route.OriginLon, Route.OriginElevationM);
+        if (Item.bIsTree && !Item.bPlaced) ++UnplacedTreeEstimate;
         PendingItems.Add(MoveTemp(Item));
     }
 
@@ -496,6 +540,7 @@ void UAlpenRideFoliageComponent::TickTimers(float DeltaTime)
     {
         GrassSettleTimerSec = FMath::Max(0.0f, GrassSettleTimerSec - DeltaTime);
     }
+    TimeSinceLastTreeCommitSec += DeltaTime;
 }
 
 void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
@@ -563,9 +608,10 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
     UInstancedStaticMeshComponent* Comps[6] = {
         GrassClumps.Get(), DenseGrassB.Get(), MeadowGrassC.Get(), TallMeadowD.Get(), WildflowersA.Get(), WildflowersB.Get()
     };
-    static const int32 PoolCaps[6] = { 21000, 21000, 21000, 21000, 3000, 3000 };
+    static const int32 PoolCaps[6] = { 9000, 9000, 9000, 9000, 1800, 1800 };
     float MinZs[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     FVector PivotOffsets[6] = {};
+    TArray<FTransform> PendingGrassAdds[6];
     for (int32 v = 0; v < 6; ++v)
     {
         if (Comps[v] && Comps[v]->GetStaticMesh())
@@ -591,7 +637,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
         return FTransform(Rot, Pos, ScaleVec);
     };
 
-    bool bDirty[6] = { false, false, false, false, false, false };
+    bool bUpdatedExisting[6] = { false, false, false, false, false, false };
 
     auto UpsertGrassInstance = [&](uint8 VarIdx, double StDistM, const FVector& Pos, const FVector& HitNormal, float Scale, float YawDeg)
     {
@@ -607,7 +653,8 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
 
         if (Slots.Num() < PoolCap)
         {
-            const int32 NewIdx = Comp->AddInstance(Xform, false);
+            const int32 NewIdx = Comp->GetInstanceCount() + PendingGrassAdds[VarIdx].Num();
+            PendingGrassAdds[VarIdx].Add(Xform);
             FRoadsideGrassSlot Slot;
             Slot.VariantIdx = VarIdx;
             Slot.InstanceIdx = NewIdx;
@@ -617,12 +664,12 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
             Slot.YawDeg = YawDeg;
             Slot.bActive = true;
             Slots.Add(Slot);
-            bDirty[VarIdx] = true;
         }
         else
         {
             int32 Chosen = -1;
-            for (int32 Try = 0; Try < PoolCap; ++Try)
+            const int32 MaxProbe = FMath::Min(PoolCap, 256);
+            for (int32 Try = 0; Try < MaxProbe; ++Try)
             {
                 const int32 Idx = (Cursor + Try) % PoolCap;
                 if (Slots[Idx].StationDistM < CurRiderDistM - 16.0 || Slots[Idx].StationDistM > CurRiderDistM + 118.0)
@@ -643,12 +690,24 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
             Slot.Scale = Scale;
             Slot.YawDeg = YawDeg;
             Slot.bActive = true;
-            Comp->UpdateInstanceTransform(Slot.InstanceIdx, Xform, false, false, true);
-            bDirty[VarIdx] = true;
+            const int32 ExistingCount = Comp->GetInstanceCount();
+            if (Slot.InstanceIdx < ExistingCount)
+            {
+                Comp->UpdateInstanceTransform(Slot.InstanceIdx, Xform, false, false, true);
+                bUpdatedExisting[VarIdx] = true;
+            }
+            else
+            {
+                const int32 PendingIdx = Slot.InstanceIdx - ExistingCount;
+                if (PendingGrassAdds[VarIdx].IsValidIndex(PendingIdx))
+                {
+                    PendingGrassAdds[VarIdx][PendingIdx] = Xform;
+                }
+            }
         }
     };
 
-    constexpr int32 MaxTraces = 160;
+    constexpr int32 MaxTraces = 36;
     int32 TracesUsed = 0;
 
     auto SeedStationGrass = [&](int32 i)
@@ -656,6 +715,25 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
         if (i < GStart || i > GEnd || TracesUsed >= MaxTraces) return;
         if (StationGrassSeeded[i]) return;
         if (Grounded[i] < 2) return;
+
+        // Normalize grass spacing to >=7.5m even on dense 4m GPX routes so tufts never pile up 2.5x!
+        const double ThisDistM = Route.Stations[i].DistanceM;
+        for (int32 j = i - 1; j >= 0 && (ThisDistM - Route.Stations[j].DistanceM) < 7.5; --j)
+        {
+            if (StationGrassSeeded[j] == 2)
+            {
+                StationGrassSeeded[i] = 1;
+                return;
+            }
+        }
+        for (int32 j = i + 1; j < N && (Route.Stations[j].DistanceM - ThisDistM) < 7.5; ++j)
+        {
+            if (StationGrassSeeded[j] == 2)
+            {
+                StationGrassSeeded[i] = 1;
+                return;
+            }
+        }
         const FString& StructStr = Route.Stations[i].Structure;
         if (Route.Stations[i].ElevationM > GrassMaxEleM || StructStr == TEXT("tunnel") || StructStr == TEXT("bridge"))
         {
@@ -766,18 +844,28 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
         }
         if (bCompletedAll && bAnyHit)
         {
-            StationGrassSeeded[i] = 1;
+            StationGrassSeeded[i] = 2; // Actually seeded with grass tufts
         }
     };
 
     for (int32 i = CenterIdx; i <= GEnd && TracesUsed < MaxTraces; ++i) SeedStationGrass(i);
     for (int32 i = CenterIdx - 1; i >= GStart && TracesUsed < MaxTraces; --i) SeedStationGrass(i);
 
+    // Commit all newly-added grass instances in one batched AddInstances() call per variant!
+    for (int32 v = 0; v < 6; ++v)
+    {
+        if (PendingGrassAdds[v].Num() > 0 && Comps[v])
+        {
+            Comps[v]->AddInstances(PendingGrassAdds[v], false);
+            bUpdatedExisting[v] = false; // AddInstances already marks render state dirty cleanly
+        }
+    }
+
     int32 TotalSlots = 0;
     for (int32 v = 0; v < 6; ++v) TotalSlots += GrassSlots[v].Num();
     if (TotalSlots > 0)
     {
-        const int32 Checks = FMath::Min(TotalSlots, 20);
+        const int32 Checks = FMath::Min(TotalSlots, 10);
         for (int32 k = 0; k < Checks; ++k)
         {
             int32 GIdx = (GrassVerifyCursor + k) % TotalSlots;
@@ -797,7 +885,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
             const FVector End(Slot.WorldPos.X, Slot.WorldPos.Y, Slot.WorldPos.Z - 4000.0);
             if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) &&
                 Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
-                FMath::Abs(Hit.Location.Z - Slot.WorldPos.Z) > 4.0)
+                FMath::Abs(Hit.Location.Z - Slot.WorldPos.Z) > 8.0)
             {
                 Slot.WorldPos = Hit.Location;
                 if (Comps[v])
@@ -805,7 +893,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                     const float Sink = (v >= 4) ? 2.5f : 5.0f;
                     const FTransform Xform = BuildSlopeAlignedTransform(Hit.Location, Hit.ImpactNormal, Slot.YawDeg, Slot.Scale, MinZs[v], Sink, PivotOffsets[v], v < 4);
                     Comps[v]->UpdateInstanceTransform(Slot.InstanceIdx, Xform, false, false, true);
-                    bDirty[v] = true;
+                    bUpdatedExisting[v] = true;
                 }
             }
         }
@@ -814,7 +902,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
 
     for (int32 v = 0; v < 6; ++v)
     {
-        if (bDirty[v] && Comps[v]) Comps[v]->MarkRenderStateDirty();
+        if (bUpdatedExisting[v] && Comps[v]) Comps[v]->MarkRenderStateDirty();
     }
 }
 
@@ -829,8 +917,8 @@ void UAlpenRideFoliageComponent::ReverifyNearFoliage(const FVector& RefPos)
     QueryParams.bReturnPhysicalMaterial = false;
 
     TSet<UInstancedStaticMeshComponent*> DirtyComps;
-    const int32 MaxScan = FMath::Min(Count, 400);
-    constexpr int32 MaxTraces = 16;
+    const int32 MaxScan = FMath::Min(Count, 300);
+    constexpr int32 MaxTraces = 8;
     int32 TracesUsed = 0;
     for (int32 k = 0; k < MaxScan && TracesUsed < MaxTraces; ++k)
     {
@@ -849,7 +937,7 @@ void UAlpenRideFoliageComponent::ReverifyNearFoliage(const FVector& RefPos)
         const FVector End(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ - 5000.0);
         if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) &&
             Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
-            FMath::Abs(Hit.Location.Z - Ref.CurrentZ) > 5.0)
+            FMath::Abs(Hit.Location.Z - Ref.CurrentZ) > 10.0)
         {
             Ref.CurrentZ = Hit.Location.Z;
             const float Nz = FMath::Clamp(Hit.ImpactNormal.Z, 0.50f, 1.0f);
@@ -902,8 +990,8 @@ void UAlpenRideFoliageComponent::ReverifyNearTrees(const FVector& RefPos)
             Ref.bNearVerified = true;
         }
 
-        if (FMath::Abs(Hit.Location.Z - Ref.CurrentZ) > 5.0 ||
-            FMath::Abs(Hit.ImpactNormal.Z - Ref.CurrentNormalZ) > 0.04f)
+        if (FMath::Abs(Hit.Location.Z - Ref.CurrentZ) > 12.0 ||
+            FMath::Abs(Hit.ImpactNormal.Z - Ref.CurrentNormalZ) > 0.08f)
         {
             Ref.CurrentZ = Hit.Location.Z;
             Ref.CurrentNormalZ = Hit.ImpactNormal.Z;
@@ -915,9 +1003,9 @@ void UAlpenRideFoliageComponent::ReverifyNearTrees(const FVector& RefPos)
         }
     };
 
-    const int32 UrgentScan = FMath::Min(Count, 1200);
+    const int32 UrgentScan = FMath::Min(Count, 800);
     int32 UrgentTraces = 0;
-    for (int32 k = 0; k < UrgentScan && UrgentTraces < 28; ++k)
+    for (int32 k = 0; k < UrgentScan && UrgentTraces < 10; ++k)
     {
         const int32 Idx = TreeNearScanCursor;
         TreeNearScanCursor = (TreeNearScanCursor + 1) % Count;
@@ -930,9 +1018,9 @@ void UAlpenRideFoliageComponent::ReverifyNearTrees(const FVector& RefPos)
         VerifyTreeRef(Ref, true);
     }
 
-    const int32 RefineScan = FMath::Min(Count, 800);
+    const int32 RefineScan = FMath::Min(Count, 500);
     int32 RefineTraces = 0;
-    for (int32 k = 0; k < RefineScan && RefineTraces < 24; ++k)
+    for (int32 k = 0; k < RefineScan && RefineTraces < 8; ++k)
     {
         const int32 Idx = TreeVerifyCursor;
         TreeVerifyCursor = (TreeVerifyCursor + 1) % Count;
@@ -958,16 +1046,39 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
     UWorld* World = GetWorld();
     if (!World || PendingItems.Num() == 0) return;
 
+    // Compact placed tree items once >4000 items accumulate so PendingItems never bloats to 100k+ over a 40-min ride!
+    // Keep unplaced items AND non-tree shrubs/rocks (reused across jumps/rebases).
+    if (PendingItems.Num() > 4000)
+    {
+        int32 PlacedTreesInList = 0;
+        for (const FPendingFoliageItem& It : PendingItems)
+        {
+            if (It.bIsTree && It.bPlaced) ++PlacedTreesInList;
+        }
+        if (PlacedTreesInList > PendingItems.Num() / 2)
+        {
+            PendingItems.RemoveAll([](const FPendingFoliageItem& It) { return It.bIsTree && It.bPlaced; });
+            FoliageScanCursor = 0;
+            if (PendingItems.Num() == 0) return;
+        }
+    }
+
+    const bool bBulkLoading = IsBulkLoadingTrees();
+    // Keep Nanite/VSM/DF AddInstances batches modest so tree streaming NEVER stalls RenderThread or spikes GPU to 108ms!
+    const bool bAllowDistantFastDem = bBulkLoading || (TimeSinceLastTreeCommitSec >= 1.20f);
+
     constexpr double MaxTreeRadiusSq = 330000.0 * 330000.0;
     constexpr double MaxFoliageRadiusSq = 8500.0 * 8500.0;
     constexpr double NearPriorityRadSq = 46000.0 * 46000.0; // Raycast every tree within 460m so steep Gotthard cliffs NEVER float!
+    constexpr double MidRangeCapRadSq = 120000.0 * 120000.0;
+    constexpr int32 SoftDistantTreeCap = 36000;
 
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(AlpenRideFoliageGround), true, GetOwner());
     QueryParams.bReturnPhysicalMaterial = false;
 
-    constexpr int32 MaxTracesPerTick = 160;     // Foreground raycasts (<260m): <0.5ms!
-    constexpr int32 MaxFastDemPerTick = 450;    // Zero-raycast DTM2 distant ridge trees (>260m): instant Lägern canopy!
-    constexpr int32 MaxScanPerTick = 12000;
+    const int32 MaxTracesPerTick = bBulkLoading ? 80 : 32;      // Foreground raycasts (<460m)
+    const int32 MaxFastDemPerTick = bAllowDistantFastDem ? (bBulkLoading ? 220 : 100) : 0;
+    const int32 MaxScanPerTick = bBulkLoading ? 10000 : 4000;
     int32 TracesUsed = 0;
     int32 FastDemPlaced = 0;
     int32 PlacedThisBatch = 0;
@@ -1043,10 +1154,16 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
         const double MaxRadSq = FMath::Min(Item.bIsTree ? MaxTreeRadiusSq : MaxFoliageRadiusSq, MaxDistOverrideSq);
         if (DistSq > MaxRadSq) return false;
 
-        // FAST ZERO-RAYCAST PATH (#2): Distant trees (>260m) with pre-baked swisstopo DTM2 height spawn immediately!
+        // FAST ZERO-RAYCAST PATH (#2): Distant trees (>460m) with pre-baked swisstopo DTM2 height spawn immediately!
         if (Item.bIsTree && Item.bExactDem && DistSq > NearPriorityRadSq)
         {
             if (FastDemPlaced >= MaxFastDemPerTick) return false;
+            if (PlacedTreeCount >= SoftDistantTreeCap && DistSq > MidRangeCapRadSq)
+            {
+                Item.bPlaced = true;
+                UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
+                return false;
+            }
 
             bool bIsBroadleaf = false;
             float TreeScale = Item.Scale;
@@ -1080,6 +1197,7 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
                 ++PlacedThisBatch;
             }
             Item.bPlaced = true;
+            UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
             return true;
         }
 
@@ -1101,6 +1219,7 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
             if (RoadBuilder.IsTooCloseToAnyRoad(Hit.Location, RiderCenterIdx, RoadClearanceCm))
             {
                 Item.bPlaced = true;
+                if (Item.bIsTree) UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
                 return false;
             }
         }
@@ -1115,6 +1234,7 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
             if (Hit.ImpactNormal.Z < 0.55f)
             {
                 Item.bPlaced = true;
+                UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
                 return false;
             }
             Target = PickTreeComponent(Item, bIsBroadleaf, EffectiveScale);
@@ -1190,6 +1310,7 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
         }
 
         Item.bPlaced = true;
+        if (Item.bIsTree) UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
         ++PlacedThisBatch;
         return true;
     };
@@ -1228,9 +1349,24 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
         }
     }
 
-    if (PlacedThisBatch > 0)
+    if (PendingTreeBatches.Num() > 0)
+    {
+        TimeSinceLastTreeCommitSec = 0.0f;
+    }
+
+    if (PlacedThisBatch >= 16)
     {
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Placed +%d botanical instances (raycasts=%d, fastDTM2=%d, totalTrees=%d, foliage=%d)"),
             PlacedThisBatch, TracesUsed, FastDemPlaced, PlacedTreeCount, PlacedFoliageCount);
     }
+}
+
+int32 UAlpenRideFoliageComponent::GetTreesPendingCount() const
+{
+    int32 Unplaced = FMath::Max(0, IncomingRawTrees.Num() - IncomingDrainCursor);
+    for (const FPendingFoliageItem& Item : PendingItems)
+    {
+        if (!Item.bPlaced) ++Unplaced;
+    }
+    return Unplaced;
 }

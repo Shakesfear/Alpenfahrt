@@ -2,12 +2,18 @@
 #include "AlpenRideBridgeSubsystem.h"
 #include "AlpenRideRoadBuilderActor.h"
 #include "AlpenRideCyclistComponent.h"
+#include "AlpenRideMathHelpers.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "ProceduralMeshComponent.h"
+#include "Engine/CanvasRenderTarget2D.h"
+#include "Engine/Canvas.h"
+#include "Engine/Font.h"
+#include "CanvasItem.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -112,7 +118,6 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
     UMaterialInstanceDynamic* MatCarbon = MakeColorMat(FLinearColor(0.045f, 0.048f, 0.055f));
     UMaterialInstanceDynamic* MatTape = MakeColorMat(FLinearColor(0.08f, 0.085f, 0.095f));
     UMaterialInstanceDynamic* MatSilver = MakeColorMat(FLinearColor(0.68f, 0.71f, 0.75f));
-    UMaterialInstanceDynamic* MatScreen = MakeColorMat(FLinearColor(0.03f, 0.24f, 0.36f));
 
     // === 1. 1ST-PERSON SCULPTED CARBON AERO HANDLEBAR & LIVE GPS COMPUTER COCKPIT ===
     if (UStaticMesh* SculptedCockpit = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AeroCockpit.SM_AeroCockpit")))
@@ -126,14 +131,14 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
         Comp->SetRelativeRotation(FRotator::ZeroRotator);
         Comp->SetRelativeScale3D(FVector(1.0f));
         Comp->RegisterComponent();
-        AddPart(CockpitRoot, TEXT("Ck_GpsScreen"), Cube, FVector(9.6f, 0.0f, 3.05f), FRotator(-22.0f, 0.0f, 0.0f), FVector(0.078f, 0.052f, 0.003f), MatScreen);
+        BuildHeadUnitScreen();
     }
     else
     {
         AddPart(CockpitRoot, TEXT("Ck_Stem"), Cube, FVector(-6.0f, 0.0f, -2.0f), FRotator(8.0f, 0.0f, 0.0f), FVector(0.14f, 0.034f, 0.032f), MatCarbon);
         AddPart(CockpitRoot, TEXT("Ck_BarCenter"), Cyl, FVector(0.0f, 0.0f, 0.0f), FRotator(0.0f, 0.0f, 90.0f), FVector(0.032f, 0.032f, 0.44f), MatTape);
         AddPart(CockpitRoot, TEXT("Ck_GpsBody"), Cube, FVector(8.5f, 0.0f, 1.8f), FRotator(-24.0f, 0.0f, 0.0f), FVector(0.095f, 0.062f, 0.014f), MatCarbon);
-        AddPart(CockpitRoot, TEXT("Ck_GpsScreen"), Cube, FVector(8.6f, 0.0f, 2.55f), FRotator(-24.0f, 0.0f, 0.0f), FVector(0.078f, 0.050f, 0.004f), MatScreen);
+        BuildHeadUnitScreen();
         for (const float Side : { -1.0f, 1.0f })
         {
             const FString Suffix = (Side < 0.0f) ? TEXT("L") : TEXT("R");
@@ -159,6 +164,267 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
     }
 
     CockpitRoot->SetVisibility(false, true);
+}
+
+void AAlpenRideCameraPawn::BuildHeadUnitScreen()
+{
+    const TCHAR* Cube = TEXT("/Engine/BasicShapes/Cube.Cube");
+    const TCHAR* Cyl = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
+    UMaterialInstanceDynamic* MatBezel = MakeColorMat(FLinearColor::FromSRGBColor(FColor(18, 22, 30, 255)));
+
+    // Tilted 45 deg back toward the rider's eyes so the GPS display is crisp and face-on!
+    const FVector ScreenCenter(9.6f, 0.0f, 5.55f);
+    const FVector ScreenNormal(-0.70710678f, 0.0f, 0.70710678f);
+    const FVector ScreenRight(0.0f, 1.0f, 0.0f);
+    const FVector ScreenUp(0.70710678f, 0.0f, 0.70710678f);
+    const float HalfW = 5.4f;    // 10.8 cm wide (matches 16:10 = 512x320)
+    const float HalfH = 3.375f;  // 6.75 cm tall
+
+    // Solid carbon bezel behind the screen + compact neck anchoring onto SM_AeroCockpit out-front cradle
+    AddPart(CockpitRoot, TEXT("Ck_GpsMountStub"), Cyl, FVector(9.6f, 0.0f, 3.85f), FRotator::ZeroRotator, FVector(0.022f, 0.022f, 0.024f), MatBezel);
+    AddPart(CockpitRoot, TEXT("Ck_GpsTiltedBezel"), Cube, ScreenCenter - ScreenNormal * 0.48f, FRotator(45.0f, 0.0f, 0.0f), FVector(0.0755f, 0.116f, 0.0085f), MatBezel);
+
+    UMaterialInterface* BaseScreenMat = LoadObject<UMaterialInterface>(
+        nullptr, TEXT("/Game/AlpenRide/Materials/M_GpsHeadUnitScreen.M_GpsHeadUnitScreen"));
+    if (!BaseScreenMat)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] M_GpsHeadUnitScreen not found; keeping fallback UTextRenderComponent."));
+        return;
+    }
+
+    HeadUnitCanvas = UCanvasRenderTarget2D::CreateCanvasRenderTarget2D(
+        this, UCanvasRenderTarget2D::StaticClass(), 512, 320);
+    if (!HeadUnitCanvas)
+    {
+        return;
+    }
+    HeadUnitCanvas->bAutoGenerateMips = false;
+    HeadUnitCanvas->AddressX = TA_Clamp;
+    HeadUnitCanvas->AddressY = TA_Clamp;
+    HeadUnitCanvas->Filter = TF_Bilinear;
+    HeadUnitCanvas->ClearColor = FLinearColor::FromSRGBColor(FColor(9, 15, 29, 255));
+    HeadUnitCanvas->OnCanvasRenderTargetUpdate.AddDynamic(this, &AAlpenRideCameraPawn::HandleHeadUnitCanvasUpdate);
+
+    HeadUnitMat = UMaterialInstanceDynamic::Create(BaseScreenMat, this);
+    if (HeadUnitMat)
+    {
+        HeadUnitMat->SetTextureParameterValue(TEXT("ScreenTex"), HeadUnitCanvas);
+    }
+
+    GpsScreenMesh = NewObject<UProceduralMeshComponent>(this, TEXT("Ck_GpsScreenQuad"));
+    GpsScreenMesh->SetupAttachment(CockpitRoot);
+    GpsScreenMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    GpsScreenMesh->SetCastShadow(false);
+
+    TArray<FVector> Verts;
+    Verts.Reserve(4);
+    Verts.Add(ScreenCenter - ScreenRight * HalfW + ScreenUp * HalfH); // 0: Top-Left
+    Verts.Add(ScreenCenter + ScreenRight * HalfW + ScreenUp * HalfH); // 1: Top-Right
+    Verts.Add(ScreenCenter - ScreenRight * HalfW - ScreenUp * HalfH); // 2: Bottom-Left
+    Verts.Add(ScreenCenter + ScreenRight * HalfW - ScreenUp * HalfH); // 3: Bottom-Right
+
+    TArray<int32> Tris;
+    AlpenRideMath::AddOrientedQuad(Tris, Verts, 0, 1, 2, 3, ScreenNormal);
+
+    TArray<FVector> Normals = { ScreenNormal, ScreenNormal, ScreenNormal, ScreenNormal };
+    TArray<FVector2D> UVs = {
+        FVector2D(0.0, 0.0),
+        FVector2D(1.0, 0.0),
+        FVector2D(0.0, 1.0),
+        FVector2D(1.0, 1.0)
+    };
+    TArray<FLinearColor> Colors;
+    TArray<FProcMeshTangent> Tangents;
+    GpsScreenMesh->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UVs, Colors, Tangents, false);
+    if (HeadUnitMat)
+    {
+        GpsScreenMesh->SetMaterial(0, HeadUnitMat);
+    }
+    GpsScreenMesh->RegisterComponent();
+
+    if (GpsHudText)
+    {
+        GpsHudText->SetVisibility(false);
+    }
+    HeadUnitCanvas->FastUpdateResource();
+}
+
+void AAlpenRideCameraPawn::HandleHeadUnitCanvasUpdate(UCanvas* Canvas, int32 Width, int32 Height)
+{
+    if (!Canvas || Width <= 0 || Height <= 0 || !GEngine) return;
+
+    UFont* FontLg = GEngine->GetLargeFont();
+    UFont* FontMd = GEngine->GetMediumFont();
+    if (!FontLg) FontLg = FontMd;
+    if (!FontMd) FontMd = FontLg;
+    if (!FontLg) return;
+
+    auto DrawRect = [Canvas](float X, float Y, float W, float H, const FColor& Col, float LumBoost = 1.0f)
+    {
+        FLinearColor Lin = FLinearColor::FromSRGBColor(Col) * LumBoost;
+        Lin.A = 1.0f;
+        FCanvasTileItem Tile(FVector2D(X, Y), FVector2D(W, H), Lin);
+        Tile.BlendMode = SE_BLEND_Opaque;
+        Canvas->DrawItem(Tile);
+    };
+
+    auto DrawTextFit = [Canvas](
+        const FString& Text, float X, float Y, float BaseScale, float MaxWidth,
+        const FColor& Col, UFont* Font, bool bCenterX, bool bCenterY, float LumBoost = 1.85f)
+    {
+        if (Text.IsEmpty() || !Font) return;
+        float RawW = 0.0f, RawH = 0.0f;
+        Canvas->TextSize(Font, Text, RawW, RawH);
+        float S = BaseScale;
+        if (MaxWidth > 0.0f && RawW * S > MaxWidth)
+        {
+            S = FMath::Max(0.45f, BaseScale * (MaxWidth / FMath::Max(1.0f, RawW * S)));
+        }
+        FLinearColor Lin = FLinearColor::FromSRGBColor(Col) * LumBoost;
+        Lin.A = 1.0f;
+        FCanvasTextItem Item(FVector2D(X, Y), FText::FromString(Text), Font, Lin);
+        Item.Scale = FVector2D(S, S);
+        Item.bCentreX = bCenterX;
+        Item.bCentreY = bCenterY;
+        Item.BlendMode = SE_BLEND_Translucent;
+        Canvas->DrawItem(Item);
+    };
+
+    auto FormatClock = [](int32 TotalSec) -> FString
+    {
+        const int32 S = FMath::Max(0, TotalSec);
+        const int32 Hrs = S / 3600;
+        const int32 Mins = (S % 3600) / 60;
+        const int32 Secs = S % 60;
+        if (Hrs > 0) return FString::Printf(TEXT("%d:%02d:%02d"), Hrs, Mins, Secs);
+        return FString::Printf(TEXT("%02d:%02d"), Mins, Secs);
+    };
+
+    const float W = static_cast<float>(Width);
+    const float H = static_cast<float>(Height);
+
+    // 1. Background & crisp frame (deep navy unboosted, bright borders/dividers for saddle legibility)
+    DrawRect(0, 0, W, H, FColor(11, 18, 36));
+    DrawRect(0, 0, W, 3, FColor(71, 95, 130), 1.3f);
+    DrawRect(0, H - 3, W, 3, FColor(71, 95, 130), 1.3f);
+    DrawRect(0, 0, 3, H, FColor(71, 95, 130), 1.3f);
+    DrawRect(W - 3, 0, 3, H, FColor(71, 95, 130), 1.3f);
+
+    // Compute zone info
+    const float Ratio = TargetPose.PowerW / FMath::Max(80.0f, RiderFtpW);
+    const TCHAR* ZoneLabel = TEXT("Z1");
+    FColor ZoneColor(196, 218, 232);
+    FColor ZoneBg(36, 52, 74);
+    if (Ratio >= 1.21f)      { ZoneLabel = TEXT("Z6+"); ZoneColor = FColor(255, 118, 110); ZoneBg = FColor(145, 32, 32); }
+    else if (Ratio >= 1.06f) { ZoneLabel = TEXT("Z5");  ZoneColor = FColor(255, 168, 96);  ZoneBg = FColor(140, 52, 20); }
+    else if (Ratio >= 0.91f) { ZoneLabel = TEXT("Z4");  ZoneColor = FColor(253, 224, 71);  ZoneBg = FColor(126, 72, 20); }
+    else if (Ratio >= 0.76f) { ZoneLabel = TEXT("Z3");  ZoneColor = FColor(110, 238, 165); ZoneBg = FColor(22, 98, 52); }
+    else if (Ratio >= 0.56f) { ZoneLabel = TEXT("Z2");  ZoneColor = FColor(102, 212, 255); ZoneBg = FColor(14, 88, 132); }
+
+    // 2. Top status bar (y: 3..55)
+    DrawRect(3, 3, W - 6, 52, FColor(24, 38, 66));
+    DrawRect(14, 14, 30, 30, FColor(220, 38, 38), 1.45f);
+    DrawTextFit(TEXT("+"), 29, 29, 1.75f, 26, FColor::White, FontLg, true, true, 2.0f);
+    DrawTextFit(TEXT("ALPENRIDE"), 54, 29, 1.38f, 190, FColor(241, 245, 249), FontLg, false, true);
+
+    // Zone pill
+    DrawRect(260, 12, 80, 34, ZoneBg, 1.35f);
+    DrawTextFit(ZoneLabel, 300, 29, 1.42f, 70, ZoneColor, FontLg, true, true);
+
+    // Gear / ERG badge
+    FString GearText = TargetPose.bErgActive
+        ? TEXT("ERG MODE")
+        : TargetPose.GearLabel.Replace(TEXT("\u00D7"), TEXT("x"));
+    if (GearText.IsEmpty()) GearText = TEXT("50x17");
+    DrawRect(352, 12, 146, 34, TargetPose.bErgActive ? FColor(225, 29, 72) : FColor(40, 56, 82), 1.35f);
+    DrawTextFit(GearText, 425, 29, 1.38f, 136, FColor(248, 250, 252), FontLg, true, true);
+
+    // 3. Middle Primary Row (y: 58..206): POWER | SPEED | CADENCE (with AVG sub-line!)
+    const float ColW = W / 3.0f;
+    DrawRect(ColW - 1, 64, 2, 134, FColor(68, 90, 124), 1.2f);
+    DrawRect(ColW * 2.0f - 1, 64, 2, 134, FColor(68, 90, 124), 1.2f);
+
+    // Col 1: POWER
+    const float C1 = ColW * 0.5f;
+    DrawTextFit(TEXT("POWER"), C1, 76, 1.24f, 152, FColor(203, 213, 225), FontMd, true, true);
+    DrawTextFit(FString::Printf(TEXT("%.0f"), TargetPose.PowerW), C1 - 12, 126, 3.05f, 120, ZoneColor, FontLg, true, true, 2.05f);
+    DrawTextFit(TEXT("W"), C1 + 60, 138, 1.22f, 30, FColor(203, 213, 225), FontMd, true, true);
+    if (TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f)
+    {
+        DrawTextFit(FString::Printf(TEXT("TGT %.0fW"), TargetPose.WorkoutTargetW), C1, 182, 1.22f, 154, FColor(253, 224, 71), FontMd, true, true);
+    }
+    else
+    {
+        const FString AvgP = (TargetPose.AvgPowerW >= 0.0f)
+            ? FString::Printf(TEXT("AVG %.0fW"), TargetPose.AvgPowerW)
+            : TEXT("AVG --");
+        DrawTextFit(AvgP, C1, 182, 1.22f, 154, FColor(226, 232, 240), FontMd, true, true);
+    }
+
+    // Col 2: SPEED
+    const float C2 = ColW * 1.5f;
+    const float Kmh = TargetPose.SpeedMs * 3.6f;
+    DrawTextFit(TEXT("SPEED"), C2, 76, 1.24f, 152, FColor(203, 213, 225), FontMd, true, true);
+    DrawTextFit(FString::Printf(TEXT("%.1f"), Kmh), C2, 122, 2.85f, 150, FColor(248, 250, 252), FontLg, true, true, 2.05f);
+    DrawTextFit(TEXT("km/h"), C2, 156, 1.08f, 110, FColor(203, 213, 225), FontMd, true, true);
+    const FString AvgS = (TargetPose.AvgSpeedKmh >= 0.0f)
+        ? FString::Printf(TEXT("AVG %.1f"), TargetPose.AvgSpeedKmh)
+        : TEXT("AVG --");
+    DrawTextFit(AvgS, C2, 182, 1.22f, 154, FColor(226, 232, 240), FontMd, true, true);
+
+    // Col 3: CADENCE
+    const float C3 = ColW * 2.5f;
+    DrawTextFit(TEXT("CADENCE"), C3, 76, 1.24f, 152, FColor(203, 213, 225), FontMd, true, true);
+    DrawTextFit(FString::Printf(TEXT("%.0f"), TargetPose.CadenceRpm), C3 - 10, 126, 3.05f, 116, FColor(248, 250, 252), FontLg, true, true, 2.05f);
+    DrawTextFit(TEXT("rpm"), C3 + 54, 138, 1.15f, 46, FColor(203, 213, 225), FontMd, true, true);
+    const FString AvgR = (TargetPose.AvgCadenceRpm >= 0.0f)
+        ? FString::Printf(TEXT("AVG %.0f"), TargetPose.AvgCadenceRpm)
+        : TEXT("AVG --");
+    DrawTextFit(AvgR, C3, 182, 1.22f, 154, FColor(226, 232, 240), FontMd, true, true);
+
+    // Horizontal divider
+    DrawRect(12, 206, W - 24, 2, FColor(68, 90, 124), 1.2f);
+
+    // 4. Bottom Secondary Row (y: 214..312): TIME | GRADE | DIST | HR
+    const float BotW = W * 0.25f;
+    for (int32 i = 1; i < 4; ++i)
+    {
+        DrawRect(BotW * i - 1, 220, 2, 82, FColor(68, 90, 124), 1.2f);
+    }
+
+    // TIME (shows workout block countdown when active, else total elapsed exercise time)
+    const float B1 = BotW * 0.5f;
+    const bool bShowBlockTime = TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f;
+    DrawTextFit(bShowBlockTime ? TEXT("BLOCK") : TEXT("TIME"), B1, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
+    const FString TimeStr = bShowBlockTime
+        ? FormatClock(TargetPose.WorkoutBlockRemainingSec)
+        : FormatClock(TargetPose.TotalElapsedSec);
+    DrawTextFit(TimeStr, B1, 276, 1.92f, 116, FColor(248, 250, 252), FontLg, true, true, 2.0f);
+
+    // GRADE
+    const float B2 = BotW * 1.5f;
+    const float GradePct = TargetPose.Grade * 100.0f;
+    const FColor GradeCol = (GradePct >= 8.0f) ? FColor(251, 113, 133)
+                          : (GradePct < -1.0f) ? FColor(92, 208, 255)
+                          : FColor(248, 250, 252);
+    DrawTextFit(TEXT("GRADE"), B2, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
+    DrawTextFit(FString::Printf(TEXT("%+.1f%%"), GradePct), B2, 276, 1.92f, 116, GradeCol, FontLg, true, true, 2.0f);
+
+    // DIST
+    const float B3 = BotW * 2.5f;
+    const double DistKm = TargetPose.DistanceM * 0.001;
+    DrawTextFit(TEXT("DIST"), B3, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
+    DrawTextFit(FString::Printf(TEXT("%.1f km"), DistKm), B3, 276, 1.82f, 116, FColor(248, 250, 252), FontLg, true, true, 2.0f);
+
+    // HR
+    const float B4 = BotW * 3.5f;
+    const bool bHasHr = TargetPose.HeartRateBpm > 0;
+    DrawTextFit(TEXT("HR"), B4, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
+    DrawTextFit(
+        bHasHr ? FString::Printf(TEXT("%d"), TargetPose.HeartRateBpm) : TEXT("--"),
+        B4, 276, 2.02f, 112,
+        bHasHr ? FColor(251, 113, 133) : FColor(148, 163, 184),
+        FontLg, true, true, 2.0f);
 }
 
 void AAlpenRideCameraPawn::BeginPlay()
@@ -402,6 +668,14 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         if (CockpitRoot->IsVisible() != bShow3dCockpit)
         {
             CockpitRoot->SetVisibility(bShow3dCockpit, true);
+            if (GpsHudText && HeadUnitCanvas)
+            {
+                GpsHudText->SetVisibility(false);
+            }
+            if (bShow3dCockpit)
+            {
+                LastHudRefreshSec = -1.0f;
+            }
         }
         if (bShow3dCockpit)
         {
@@ -416,38 +690,46 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
             const float EffortBreath = FMath::Clamp(TargetPose.PowerW / 320.0f, 0.15f, 1.0f) * 0.18f * FMath::Sin(VibTimeSec * 2.1f);
             CockpitRoot->SetRelativeLocation(FVector(42.0f, VibY, -18.5f + VibZ + EffortBreath));
             CockpitRoot->SetRelativeRotation(FRotator(0.0f, 0.0f, LeanRoll));
-            if (GpsHudText && (LastHudRefreshSec < 0.0f || (VibTimeSec - LastHudRefreshSec) >= 0.10f))
+            const float RefreshInterval = HeadUnitCanvas ? 0.25f : 0.10f;
+            if (LastHudRefreshSec < 0.0f || (VibTimeSec - LastHudRefreshSec) >= RefreshInterval)
             {
                 LastHudRefreshSec = VibTimeSec;
-                const float Kmh = TargetPose.SpeedMs * 3.6f;
-                const float GradePct = TargetPose.Grade * 100.0f;
-                const float Ratio = TargetPose.PowerW / FMath::Max(80.0f, RiderFtpW);
-                const TCHAR* ZoneLabel = TEXT("Z1");
-                FColor ZoneColor(168, 198, 214, 255);
-                if (Ratio >= 1.21f)      { ZoneLabel = TEXT("Z6+"); ZoneColor = FColor(255, 78, 72, 255); }
-                else if (Ratio >= 1.06f) { ZoneLabel = TEXT("Z5");  ZoneColor = FColor(255, 138, 62, 255); }
-                else if (Ratio >= 0.91f) { ZoneLabel = TEXT("Z4");  ZoneColor = FColor(255, 204, 72, 255); }
-                else if (Ratio >= 0.76f) { ZoneLabel = TEXT("Z3");  ZoneColor = FColor(94, 232, 138, 255); }
-                else if (Ratio >= 0.56f) { ZoneLabel = TEXT("Z2");  ZoneColor = FColor(92, 198, 255, 255); }
+                if (HeadUnitCanvas)
+                {
+                    HeadUnitCanvas->FastUpdateResource();
+                }
+                else if (GpsHudText)
+                {
+                    const float Kmh = TargetPose.SpeedMs * 3.6f;
+                    const float GradePct = TargetPose.Grade * 100.0f;
+                    const float Ratio = TargetPose.PowerW / FMath::Max(80.0f, RiderFtpW);
+                    const TCHAR* ZoneLabel = TEXT("Z1");
+                    FColor ZoneColor(168, 198, 214, 255);
+                    if (Ratio >= 1.21f)      { ZoneLabel = TEXT("Z6+"); ZoneColor = FColor(255, 78, 72, 255); }
+                    else if (Ratio >= 1.06f) { ZoneLabel = TEXT("Z5");  ZoneColor = FColor(255, 138, 62, 255); }
+                    else if (Ratio >= 0.91f) { ZoneLabel = TEXT("Z4");  ZoneColor = FColor(255, 204, 72, 255); }
+                    else if (Ratio >= 0.76f) { ZoneLabel = TEXT("Z3");  ZoneColor = FColor(94, 232, 138, 255); }
+                    else if (Ratio >= 0.56f) { ZoneLabel = TEXT("Z2");  ZoneColor = FColor(92, 198, 255, 255); }
 
-                FString HudStr;
-                if (TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f)
-                {
-                    const int32 RemSec = FMath::Max(0, TargetPose.WorkoutBlockRemainingSec);
-                    const int32 Mins = RemSec / 60;
-                    const int32 Secs = RemSec % 60;
-                    HudStr = FString::Printf(TEXT("%.0f / %.0fW  %s\n%02d:%02d | %.1f km/h\n%.0f rpm | %+.1f%%\n%.0f m"),
-                        TargetPose.PowerW, TargetPose.WorkoutTargetW, ZoneLabel,
-                        Mins, Secs, Kmh,
-                        TargetPose.CadenceRpm, GradePct, TargetPose.ElevationM);
+                    FString HudStr;
+                    if (TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f)
+                    {
+                        const int32 RemSec = FMath::Max(0, TargetPose.WorkoutBlockRemainingSec);
+                        const int32 Mins = RemSec / 60;
+                        const int32 Secs = RemSec % 60;
+                        HudStr = FString::Printf(TEXT("%.0f / %.0fW  %s\n%02d:%02d | %.1f km/h\n%.0f rpm | %+.1f%%\n%.0f m"),
+                            TargetPose.PowerW, TargetPose.WorkoutTargetW, ZoneLabel,
+                            Mins, Secs, Kmh,
+                            TargetPose.CadenceRpm, GradePct, TargetPose.ElevationM);
+                    }
+                    else
+                    {
+                        HudStr = FString::Printf(TEXT("%.0f W  %s\n%.1f km/h | %.0f rpm\n%+.1f%% | %.0f m"),
+                            TargetPose.PowerW, ZoneLabel, Kmh, TargetPose.CadenceRpm, GradePct, TargetPose.ElevationM);
+                    }
+                    GpsHudText->SetTextRenderColor(ZoneColor);
+                    GpsHudText->SetText(FText::FromString(HudStr));
                 }
-                else
-                {
-                    HudStr = FString::Printf(TEXT("%.0f W  %s\n%.1f km/h | %.0f rpm\n%+.1f%% | %.0f m"),
-                        TargetPose.PowerW, ZoneLabel, Kmh, TargetPose.CadenceRpm, GradePct, TargetPose.ElevationM);
-                }
-                GpsHudText->SetTextRenderColor(ZoneColor);
-                GpsHudText->SetText(FText::FromString(HudStr));
             }
         }
     }

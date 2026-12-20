@@ -51,8 +51,9 @@ import type { TerrainSystem } from './TerrainSystem.js';
 
 export const FOREST_FIELD_SIZE = 96;
 export const FOREST_FIELD_HALF_SPAN_M = 1650;
-export const MAX_COMPUTE_FOREST_CLUSTERS = 10_000; // 100 x 100 square toroidal GPU grid (5 trees/cluster = 50,000 trees!)
+export const MAX_COMPUTE_FOREST_CLUSTERS = 22_500; // 150 x 150 square toroidal GPU grid (5 trees/cluster = 112,500 trees!)
 export const TREES_PER_GROVE_CLUSTER = 5;
+const COMPUTE_FOREST_SPAN_M = 2400.0;
 
 export interface ComputeForestBudget {
   clusterCount: number;
@@ -61,8 +62,8 @@ export interface ComputeForestBudget {
 
 export const COMPUTE_FOREST_BUDGETS: Record<GraphicsQuality, ComputeForestBudget> = {
   low: { clusterCount: 0, maxDistM: 0 },
-  medium: { clusterCount: 3_600, maxDistM: 1050 },
-  high: { clusterCount: 6_400, maxDistM: 1480 },
+  medium: { clusterCount: 4_900, maxDistM: 1100 },
+  high: { clusterCount: 10_000, maxDistM: 1520 },
   ultra: { clusterCount: MAX_COMPUTE_FOREST_CLUSTERS, maxDistM: 1620 },
 };
 
@@ -205,8 +206,10 @@ export class ComputeForestSystem {
   private readonly uTime = uniform(0.0);
   private readonly uWindStrength = uniform(2.0);
   private readonly uWindDir = uniform(new THREE.Vector2(1, 0));
-  private readonly uMaxDist = uniform(1480.0);
-  private readonly uActiveClusters = uniform(6_400);
+  private readonly uMaxDist = uniform(1520.0);
+  private readonly uActiveClusters = uniform(10_000);
+  private readonly uGridDim = uniform(100.0);
+  private readonly uSpacingM = uniform(COMPUTE_FOREST_SPAN_M / 100.0);
 
   private route: RoutePackage | null = null;
   private routeSpatialHash = new Map<string, Array<{ e: number; n: number }>>();
@@ -291,17 +294,16 @@ export class ComputeForestSystem {
     const posScaleBroadleafOut = storage(this.posScaleBroadleafAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
     const rotTintOut = storage(this.rotTintAttr, 'vec4', MAX_COMPUTE_FOREST_CLUSTERS);
 
-    const gridDim = 100;
-    const spacingM = 24.0;
-    const spanM = float(gridDim * spacingM);
-    const halfSpanM = float(gridDim * spacingM * 0.5);
+    const spanM = float(COMPUTE_FOREST_SPAN_M);
+    const halfSpanM = float(COMPUTE_FOREST_SPAN_M * 0.5);
     const invFieldSpan = float(1.0 / (FOREST_FIELD_HALF_SPAN_M * 2));
     const fieldDimF = float(FOREST_FIELD_SIZE - 1);
 
     return Fn(() => {
       const idx = instanceIndex;
       const idxF = float(idx);
-      const gridDimF = float(gridDim);
+      const gridDimF = this.uGridDim;
+      const spacingM = this.uSpacingM;
       const gz = floor(idxF.div(gridDimF));
       const gx = idxF.sub(gz.mul(gridDimF));
 
@@ -320,8 +322,8 @@ export class ComputeForestSystem {
       const r3 = cfHash2(cellKey.add(vec2(83.1, 17.9)));
       const rSpecies = cfHash2(cellKey.add(vec2(141.7, 9.3)));
 
-      const wx = baseX.add(r1.sub(0.5).mul(spacingM * 0.94));
-      const wz = baseZ.add(r2.sub(0.5).mul(spacingM * 0.94));
+      const wx = baseX.add(r1.sub(0.5).mul(spacingM.mul(0.94)));
+      const wz = baseZ.add(r2.sub(0.5).mul(spacingM.mul(0.94)));
 
       const u = wx.sub(this.uFieldOriginXZ.x).add(FOREST_FIELD_HALF_SPAN_M).mul(invFieldSpan);
       const v = wz.sub(this.uFieldOriginXZ.y).add(FOREST_FIELD_HALF_SPAN_M).mul(invFieldSpan);
@@ -551,6 +553,9 @@ export class ComputeForestSystem {
     this.activeClusterCount = budget.clusterCount;
     this.uActiveClusters.value = budget.clusterCount;
     this.uMaxDist.value = budget.maxDistM;
+    const gridDim = Math.max(1, Math.round(Math.sqrt(budget.clusterCount)));
+    this.uGridDim.value = gridDim;
+    this.uSpacingM.value = budget.clusterCount > 0 ? COMPUTE_FOREST_SPAN_M / gridDim : 24.0;
     this.groveGeom.instanceCount = Math.max(1, budget.clusterCount);
     this.broadleafGroveGeom.instanceCount = Math.max(1, budget.clusterCount);
     this.groveMesh.visible = budget.clusterCount > 0;

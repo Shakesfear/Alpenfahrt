@@ -80,7 +80,7 @@ export class WaterSystem {
 
   public update(elapsedSec: number, windSpeedMs: number, windFromDeg: number): void {
     this.uniforms.uTime.value = elapsedSec;
-    this.uniforms.uWindSpeed.value = Math.max(0.4, Math.min(18, windSpeedMs));
+    this.uniforms.uWindSpeed.value = Math.max(0.0, Math.min(25, windSpeedMs));
     const rad = (windFromDeg * Math.PI) / 180;
     this.uniforms.uWindDir.value.set(-Math.sin(rad), Math.cos(rad));
   }
@@ -445,7 +445,7 @@ export class WaterSystem {
     const orthoDir = vec2(driftDir.y.negate(), driftDir.x);
 
     // 1. Flow-tangent scrolling & rotated irrational-ratio 4-wave Gerstner gradient normals (zero diagonal banding!)
-    const flowSpd = mix(float(0.36).add(uWindSpeed.mul(0.09)), float(1.95).add(uWindSpeed.mul(0.08)), isSlopedRiver);
+    const flowSpd = mix(float(0.22).add(uWindSpeed.mul(0.14)), float(1.95).add(uWindSpeed.mul(0.09)), isSlopedRiver);
     const pFlow = positionWorld.xz.sub(driftDir.mul(uTime.mul(flowSpd)));
     const wDriftB = orthoDir.mul(uTime.mul(0.24));
     const wUvA = pFlow.mul(0.34);
@@ -470,9 +470,9 @@ export class WaterSystem {
       .mul(0.5)
       .add(0.5);
 
-    const rippleAmp = clamp(float(0.065).add(uWindSpeed.mul(0.014)), 0.065, 0.22)
+    const rippleAmp = clamp(float(0.025).add(uWindSpeed.mul(0.0145)), 0.025, 0.30)
       .mul(mix(float(1.0), float(1.45), isSlopedRiver))
-      .mul(float(0.24).add(rippleDistFade.mul(0.76)));
+      .mul(float(0.20).add(rippleDistFade.mul(0.80)));
     const gGrad = d1.mul(cos(ph1).mul(0.42))
       .add(d2.mul(cos(ph2).mul(0.30)))
       .add(d3.mul(cos(ph3).mul(0.18).mul(rippleDistFade)))
@@ -507,11 +507,11 @@ export class WaterSystem {
       SHARED_AERIAL_UNIFORMS.uAtmoHorizonColor.mul(0.92),
       clamp(invNdv.mul(1.15), 0.0, 1.0),
     );
-    // Shoreline lap foam & rushing sloped mountain-river whitewater foam!
-    const crestFoam = smoothstep(0.52, 0.85, ripA.add(ripB).mul(0.55).add(0.5))
-      .mul(smoothstep(3.5, 11.0, uWindSpeed))
-      .mul(rippleDistFade)
-      .mul(0.42);
+    // Wind-driven lake whitecaps, shoreline lap foam & rushing sloped mountain-river whitewater foam!
+    const crestFoam = smoothstep(0.46, 0.80, ripA.add(ripB).mul(0.55).add(0.5))
+      .mul(smoothstep(4.5, 14.0, uWindSpeed))
+      .mul(float(0.25).add(rippleDistFade.mul(0.75)))
+      .mul(0.62);
     const riverWhitewater = smoothstep(0.42, 0.78, ripA.mul(0.6).add(ripB.mul(0.6)).add(0.52))
       .mul(isSlopedRiver)
       .mul(rippleDistFade)
@@ -530,9 +530,9 @@ export class WaterSystem {
       rippleDistFade,
     );
     mat.roughnessNode = clamp(
-      float(0.045).add(abs(ripR).mul(0.12)).add(uWindSpeed.mul(0.006)).add(totalFoam.mul(0.62)),
+      float(0.032).add(abs(ripR).mul(0.12)).add(uWindSpeed.mul(0.0085)).add(totalFoam.mul(0.60)),
       0.03,
-      0.65,
+      0.68,
     );
 
     // 4. Sparkling alpine sun glitter path across dual-layer ripples

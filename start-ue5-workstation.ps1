@@ -116,14 +116,16 @@ if ($ResX -gt 4096 -and $Codec -eq 'H264') {
   $Codec = 'AV1'
 }
 
-# Broadcast-grade 4K 10-bit AV1/HEVC ladder (30-100 Mbps > 4MP, 12-42 Mbps <= 4MP)
+# Broadcast-grade 4K ladder (12-40 Mbps > 4MP, 8-28 Mbps <= 4MP) with locked TargetBitrate so WebRTC does not
+# continuously reconfigure NVENC (avoids NVIDIA D3D12 H.264 nvEncReconfigureEncoder leak #6241525 after ~40 min!)
 $TotalPixels = [long]$ResX * [long]$ResY
-$MinBitrate = if ($TotalPixels -gt 4000000) { 30000000 } else { 12000000 }
-$MaxBitrate = if ($TotalPixels -gt 4000000) { 100000000 } else { 42000000 }
+$MinBitrate = if ($TotalPixels -gt 4000000) { 12000000 } else { 8000000 }
+$MaxBitrate = if ($TotalPixels -gt 4000000) { 40000000 } else { 28000000 }
+$TargetBitrate = if ($TotalPixels -gt 4000000) { 28000000 } else { 18000000 }
 
 Write-Host ''
 $LaunchLabel = if ($UsePackaged) { 'Standalone AlpenRideUE5.exe' } else { 'UnrealEditor-Cmd.exe -game' }
-Write-Host "[AlpenRide UE5] Launching $LaunchLabel — UE 5.9 Pixel Streaming 2 ($ResX x $ResY, $Codec, prefs AV1/H265/H264/VP9/VP8, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
+Write-Host "[AlpenRide UE5] Launching $LaunchLabel — UE 5.9 Pixel Streaming 2 ($ResX x $ResY, $Codec, target $([Math]::Round($TargetBitrate/1e6)) Mbps, $([Math]::Round($MinBitrate/1e6))-$([Math]::Round($MaxBitrate/1e6)) Mbps)..." -ForegroundColor Green
 Write-Host '  Open the HTTPS LAN URL printed above by AlpenRide.Api and click "UE5 Workstation Stream".' -ForegroundColor Cyan
 Write-Host ''
 
@@ -135,14 +137,19 @@ if (-not $UsePackaged) {
     '-game'
   )
 }
+$CodecPrefs = if ($Codec -eq 'H264') { 'H264,VP9,VP8' } else { "$Codec,H264,VP9,VP8" }
 $ueArgs += @(
   "-ResX=$ResX",
   "-ResY=$ResY",
   '-ForceRes',
   '-PixelStreamingConnectionURL=ws://127.0.0.1:3001/ws/ps/streamer',
   "-PixelStreamingEncoderCodec=$Codec",
+  "-PixelStreamingEncoderTargetBitrate=$TargetBitrate",
+  "-PixelStreamingWebRTCCodecPreferences=$CodecPrefs",
   '-PixelStreamingWebRTCNegotiateCodecs=true',
-  '-ExecCmds="PixelStreaming2.CaptureUseFence 0"',
+  '-PixelStreamingWebRTCDisableFrameDropper=true',
+  '-AVCodecs.NvEnc.D3D12UsesCUDA=true',
+  "-ExecCmds=`"PixelStreaming2.CaptureUseFence 1, PixelStreaming2.Encoder.TargetBitrate $TargetBitrate, PixelStreaming2.WebRTC.DisableFrameDropper 1`"",
   "-PixelStreamingWebRTCMinBitrate=$MinBitrate",
   "-PixelStreamingWebRTCMaxBitrate=$MaxBitrate",
   '-AllowPixelStreamingCommands',

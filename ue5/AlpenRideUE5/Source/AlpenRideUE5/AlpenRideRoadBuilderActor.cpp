@@ -8,6 +8,7 @@
 #include "ProceduralMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/GameInstance.h"
+#include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
@@ -80,14 +81,14 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     RoadsideBollards = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissBollards"), false, 28000);
     GuardrailPosts = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("GuardrailPosts"), false, 25000);
     GuardrailBeams = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("GuardrailBeams"), false, 25000);
-    FencePosts = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissFencePosts"), true, 26000);
-    FenceRails = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissFenceRails"), true, 26000);
+    FencePosts = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissFencePosts"), false, 26000);
+    FenceRails = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissFenceRails"), false, 26000);
 
     // Authentic Swiss cycling landmarks (#5)
     PassStoneWalls = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissPassStoneWalls"), true, 42000);
     VelolandPosts = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("VelolandSignPosts"), true, 32000);
     VelolandPlates = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("VelolandSignPlates"), true, 32000);
-    KilometerStones = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissKilometerStones"), true, 28000);
+    KilometerStones = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissKilometerStones"), false, 28000);
     Streetlights = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissUrbanStreetlights"), true, 36000);
 }
 
@@ -414,9 +415,23 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         LastFurnitureCenterChunk = INDEX_NONE;
 
         if (WaterComp) WaterComp->HandleJumpOrRebase(CurrentRoute.RouteId, LastRiderDistanceM, ACesiumGeoreference::GetDefaultGeoreference(GetWorld()), WaterMaterial);
+        if (SideRoadComp) SideRoadComp->HandleJumpOrRebase(CurrentRoute.RouteId, LastRiderDistanceM, ACesiumGeoreference::GetDefaultGeoreference(GetWorld()), AsphaltMaterial, GravelMaterial);
         if (FoliageComp) FoliageComp->HandleBigJump(N, CurrentRoute.RouteId, LastRiderDistanceM, CurrentRoute);
 
         RoadGroundAccumSec = 0.0f;
+        LoadReportAccumSec = 0.25f;
+        LoadReadyStreak = 0;
+        LoadChecksCount = 0;
+        LastReportedTreesPlaced = -1;
+        ForestIdleTicks = 0;
+        bLoadReadyReported = false;
+        if (UGameInstance* GI = GetGameInstance())
+        {
+            if (UAlpenRideBridgeSubsystem* Bridge = GI->GetSubsystem<UAlpenRideBridgeSubsystem>())
+            {
+                Bridge->SendLoadProgress(CurrentRoute.RouteId, 0.0f, 0.0f, 0.0f, 0, 0, true, false);
+            }
+        }
         GroundRoadNearRider(); // Rebuild & ground new road chunks immediately on jump frame!
     }
 }
@@ -431,6 +446,19 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LastRiderDistanceM = 0.0;
     bHasRiderPos = false;
     RoadGroundAccumSec = 0.0f;
+    LoadReportAccumSec = 0.25f;
+    LoadReadyStreak = 0;
+    LoadChecksCount = 0;
+    LastReportedTreesPlaced = -1;
+    ForestIdleTicks = 0;
+    bLoadReadyReported = false;
+    if (UGameInstance* GI = GetGameInstance())
+    {
+        if (UAlpenRideBridgeSubsystem* Bridge = GI->GetSubsystem<UAlpenRideBridgeSubsystem>())
+        {
+            Bridge->SendLoadProgress(Route.RouteId, 0.0f, 0.0f, 0.0f, 0, 0, true, false);
+        }
+    }
 
     for (FRoadChunkSlot& Slot : ChunkSlots)
     {
@@ -455,7 +483,8 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     if (Streetlights) Streetlights->ClearInstances();
 
     const int32 N = Route.Stations.Num();
-    if (SideRoadComp) SideRoadComp->ResetForRoute();
+    if (SideRoadComp) SideRoadComp->ResetForRoute(Route.RouteId);
+    LastObservedSideRoadVersion = 0;
     if (WaterComp) WaterComp->ResetForRoute(Route.RouteId);
     if (FoliageComp) FoliageComp->ResetForRoute(N, Route.RouteId);
 
@@ -473,6 +502,10 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
         *Route.Name, N);
 
     FetchUe5SceneData(Route.RouteId);
+    if (SideRoadComp)
+    {
+        SideRoadComp->FetchSideRoadChunk(Route.RouteId, LastRiderDistanceM, AsphaltMaterial, GravelMaterial);
+    }
     if (WaterComp)
     {
         WaterComp->FetchWaterChunk(Route.RouteId, LastRiderDistanceM, WaterMaterial);
@@ -519,7 +552,7 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
 
     RebuildStationWorldCoords(Georef);
 
-    if (SideRoadComp) SideRoadComp->ReprojectToGeoref(Georef);
+    if (SideRoadComp) SideRoadComp->HandleJumpOrRebase(CurrentRoute.RouteId, LastRiderDistanceM, Georef, AsphaltMaterial, GravelMaterial);
     if (WaterComp) WaterComp->HandleJumpOrRebase(CurrentRoute.RouteId, LastRiderDistanceM, Georef, WaterMaterial);
     if (FoliageComp) FoliageComp->HandleOriginRebase(CurrentRoute.Stations.Num(), CurrentRoute.RouteId, LastRiderDistanceM, Georef);
 
@@ -695,7 +728,7 @@ void AAlpenRideRoadBuilderActor::UpdateActiveRoadChunks()
         }
     }
 
-    if (bFurnitureDirty || CenterChunk != LastFurnitureCenterChunk || bAnyRebuilt)
+    if (bFurnitureDirty || CenterChunk != LastFurnitureCenterChunk)
     {
         LastFurnitureCenterChunk = CenterChunk;
         bFurnitureDirty = false;
@@ -1515,9 +1548,10 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     const double MaxGlobalDevCm = CurrentRoute.bIsSwiss ? 1600.0 : 3500.0;
     const double MaxNeighborStepDevCm = CurrentRoute.bIsSwiss ? 320.0 : 900.0;
 
-    constexpr int32 MaxTraces = 120;
+    constexpr int32 MaxTraces = 40;
     int32 TracesUsed = 0;
     int32 NewlyGrounded = 0;
+    int32 SignificantChanges = 0;
     int32 RejectedCoarse = 0;
     double SumDevCm = 0.0;
     double MaxAbsDevCm = 0.0;
@@ -1633,9 +1667,13 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
         const double MeasuredFloorZ = NewZ - 36.0;
         const double FloorDeltaZ = FMath::Abs(MeasuredFloorZ - StationFloorZ[i]);
 
-        if (bForceRefresh && StationGrounded[i] >= DesiredStage && FloorDeltaZ < 10.0)
+        if (bForceRefresh && StationGrounded[i] >= DesiredStage && FloorDeltaZ < 14.0)
         {
             return;
+        }
+        if (StationGrounded[i] == 0 || FloorDeltaZ >= 24.0)
+        {
+            ++SignificantChanges;
         }
 
         StationFloorZ[i] = MeasuredFloorZ;
@@ -1670,7 +1708,7 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
         const int32 RLen = REnd - RStart + 1;
         if (RLen > 0)
         {
-            const int32 RefreshCap = FMath::Min(RLen, 24);
+            const int32 RefreshCap = FMath::Min(RLen, 12);
             for (int32 k = 0; k < RefreshCap && TracesUsed < MaxTraces; ++k)
             {
                 const int32 Idx = RStart + ((LocalRoadRefreshCursor + k) % RLen);
@@ -1782,6 +1820,10 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
 
         // Only mark the specific 200m chunks whose station heights actually changed! (#3)
         MarkChunksDirtyForStationRange(MinDirtySt, MaxDirtySt);
+        if (SignificantChanges == 0)
+        {
+            bFurnitureDirty = false; // Avoid rebuilding all 10 furniture ISMs + 40 fence raycasts on tiny rolling-refresh nudges
+        }
 
         if (NewlyGrounded >= 12)
         {
@@ -1895,14 +1937,12 @@ void AAlpenRideRoadBuilderActor::FetchUe5SceneData(const FString& RouteId)
                 const int32 SideCount = Roads.Num();
 
                 if (Self->FoliageComp) Self->FoliageComp->SetSceneFoliageItems(MoveTemp(Fol), Georef);
-                if (Self->SideRoadComp) Self->SideRoadComp->SetSideRoads(MoveTemp(Roads), Georef);
-                // WaterComp streams rolling 7x7 MVT exact-DTM2 lake chunks directly via /ue5-water!
+                // SideRoadComp & WaterComp stream rolling MVT chunks directly (/ue5-side-roads & /ue5-water)!
 
-                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-scene off-thread for '%s': %d shrubs/rocks, %d side roads!"),
+                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Loaded /ue5-scene off-thread for '%s': %d shrubs/rocks (sceneSideRoads=%d ignored; rolling /ue5-side-roads active)!"),
                     *RouteId, FolCount, SideCount);
 
                 const FVector RefPos = Self->bHasRiderPos ? Self->LastRiderWorldPos : FVector::ZeroVector;
-                if (Self->SideRoadComp) Self->SideRoadComp->BuildGeometry(RefPos, Self->AsphaltMaterial);
                 if (Self->FoliageComp) Self->FoliageComp->StreamGroundedFoliageNearRider(*Self, RefPos, Self->LastRiderDistanceM);
             });
         });
@@ -1916,15 +1956,30 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
 
     const FVector RefPos = bHasRiderPos ? LastRiderWorldPos : FVector::ZeroVector;
 
+    const double TickT0 = FPlatformTime::Seconds();
+    double GroundMs = 0.0, GrassMs = 0.0, ReverifyMs = 0.0, StreamMs = 0.0, SideRoadMs = 0.0, WaterMs = 0.0;
+
     if (bHasRoute)
     {
         RoadGroundAccumSec += DeltaTime;
-        if (RoadGroundAccumSec >= 0.15f)
+        if (RoadGroundAccumSec >= 0.40f)
         {
             RoadGroundAccumSec = 0.0f;
+            const double T = FPlatformTime::Seconds();
             GroundRoadNearRider();
+            GroundMs = (FPlatformTime::Seconds() - T) * 1000.0;
         }
 
+        if (SideRoadComp)
+        {
+            SideRoadComp->MaybeTriggerSideRoadFetch(CurrentRoute.RouteId, LastRiderDistanceM, AsphaltMaterial, GravelMaterial);
+            const uint32 CurVer = SideRoadComp->GetSideRoadVersion();
+            if (CurVer != LastObservedSideRoadVersion)
+            {
+                LastObservedSideRoadVersion = CurVer;
+                if (FoliageComp) FoliageComp->InvalidateGrassForSideRoads(CurrentRoute.Stations.Num(), *this);
+            }
+        }
         if (WaterComp)
         {
             WaterComp->MaybeTriggerWaterFetch(CurrentRoute.RouteId, LastRiderDistanceM, WaterMaterial);
@@ -1934,16 +1989,26 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
         {
             FoliageComp->TickTimers(DeltaTime);
             FoliageComp->MaybeTriggerForestFetch(CurrentRoute.RouteId, LastRiderDistanceM);
-            // Incrementally drain decoded binary ARF1 trees onto GameThread (<=900/frame -> <0.12ms!)
+            // Incrementally drain decoded binary ARF1 trees onto GameThread (<=2200/frame)
             FoliageComp->DrainIncomingForestQueue(CurrentRoute);
 
             GrassAccumSec += DeltaTime;
-            if (GrassAccumSec >= 0.12f)
+            if (GrassAccumSec >= 0.16f)
             {
                 GrassAccumSec = 0.0f;
+                const double T = FPlatformTime::Seconds();
                 FoliageComp->StreamRollingRoadsideGrass(*this, CurrentRoute, LastRiderDistanceM);
+                GrassMs = (FPlatformTime::Seconds() - T) * 1000.0;
+            }
+
+            TreeReverifyAccumSec += DeltaTime;
+            if (TreeReverifyAccumSec >= 0.35f)
+            {
+                TreeReverifyAccumSec = 0.0f;
+                const double T = FPlatformTime::Seconds();
                 FoliageComp->ReverifyNearFoliage(RefPos);
                 FoliageComp->ReverifyNearTrees(RefPos);
+                ReverifyMs = (FPlatformTime::Seconds() - T) * 1000.0;
             }
         }
     }
@@ -1951,10 +2016,13 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
     if (FoliageComp && FoliageComp->HasWorkPending())
     {
         StreamAccumSec += DeltaTime;
-        if (StreamAccumSec >= 0.10f)
+        const float StreamInterval = FoliageComp->IsBulkLoadingTrees() ? 0.12f : 0.25f;
+        if (StreamAccumSec >= StreamInterval)
         {
             StreamAccumSec = 0.0f;
+            const double T = FPlatformTime::Seconds();
             FoliageComp->StreamGroundedFoliageNearRider(*this, RefPos, LastRiderDistanceM);
+            StreamMs = (FPlatformTime::Seconds() - T) * 1000.0;
         }
     }
 
@@ -1966,8 +2034,118 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
         if (SideRoadAccumSec >= 1.0f)
         {
             SideRoadAccumSec = 0.0f;
-            if (bHasSide) SideRoadComp->BuildGeometry(RefPos, AsphaltMaterial);
-            if (bHasWater) WaterComp->BuildGeometry(RefPos, WaterMaterial);
+            if (bHasSide)
+            {
+                const double T = FPlatformTime::Seconds();
+                SideRoadComp->BuildGeometry(RefPos, AsphaltMaterial, GravelMaterial);
+                SideRoadMs = (FPlatformTime::Seconds() - T) * 1000.0;
+            }
+            if (bHasWater)
+            {
+                const double T = FPlatformTime::Seconds();
+                WaterComp->BuildGeometry(RefPos, WaterMaterial);
+                WaterMs = (FPlatformTime::Seconds() - T) * 1000.0;
+            }
         }
+    }
+
+    const double TotalTickMs = (FPlatformTime::Seconds() - TickT0) * 1000.0;
+    if (TotalTickMs >= 20.0)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] RoadBuilderTick %.1fms (ground=%.1f grass=%.1f reverify=%.1f stream=%.1f sideRoad=%.1f water=%.1f)"),
+            TotalTickMs, GroundMs, GrassMs, ReverifyMs, StreamMs, SideRoadMs, WaterMs);
+    }
+
+    if (bHasRoute && !bLoadReadyReported)
+    {
+        LoadReportAccumSec += DeltaTime;
+        if (LoadReportAccumSec >= 0.20f)
+        {
+            LoadReportAccumSec = 0.0f;
+            ReportLoadProgress();
+        }
+    }
+}
+
+void AAlpenRideRoadBuilderActor::ReportLoadProgress()
+{
+    UWorld* World = GetWorld();
+    UGameInstance* GI = GetGameInstance();
+    if (!World || !GI) return;
+    UAlpenRideBridgeSubsystem* Bridge = GI->GetSubsystem<UAlpenRideBridgeSubsystem>();
+    if (!Bridge) return;
+
+    float TerrainPct = 0.0f;
+    float BuildingsPct = 0.0f;
+    bool bFoundTerrain = false;
+    bool bFoundBuildings = false;
+    for (TActorIterator<ACesium3DTileset> It(World); It; ++It)
+    {
+        const FString Url = It->GetUrl();
+        if (Url.Contains(TEXT("terrain"), ESearchCase::IgnoreCase))
+        {
+            TerrainPct = It->GetLoadProgress();
+            bFoundTerrain = true;
+        }
+        else if (Url.Contains(TEXT("buildings"), ESearchCase::IgnoreCase))
+        {
+            BuildingsPct = It->GetLoadProgress();
+            bFoundBuildings = true;
+        }
+    }
+    if (!bFoundTerrain) TerrainPct = 100.0f;
+    if (!bFoundBuildings) BuildingsPct = 100.0f;
+
+    const bool bWaterSettled = !WaterComp || WaterComp->IsWaterSettled();
+    const bool bWaterFetching = WaterComp && WaterComp->IsWaterFetchInFlight();
+    const float WaterPct = bWaterSettled ? 100.0f : (bWaterFetching ? 50.0f : 0.0f);
+
+    ++LoadChecksCount;
+    const bool bForestStarted = !FoliageComp || FoliageComp->HasStartedForestFetch();
+    const bool bForestFetching = FoliageComp && FoliageComp->IsForestFetchInFlight();
+    const int32 IncomingTrees = FoliageComp ? FoliageComp->GetIncomingTreeCount() : 0;
+    const int32 TreesPlaced = FoliageComp ? FoliageComp->GetTreesPlacedCount() : 0;
+    const int32 TreesPending = FoliageComp ? FoliageComp->GetTreesPendingCount() : 0;
+
+    if (bForestStarted && !bForestFetching && IncomingTrees == 0 && TreesPlaced == LastReportedTreesPlaced)
+    {
+        ++ForestIdleTicks;
+    }
+    else
+    {
+        ForestIdleTicks = 0;
+    }
+    LastReportedTreesPlaced = TreesPlaced;
+
+    // Treat forest ready when all unplaced items finish OR placement stays idle for ~0.8 s (remaining items are outside radius/on road).
+    const bool bForestReady = !FoliageComp || (bForestStarted && !bForestFetching && IncomingTrees == 0 && (TreesPending == 0 || ForestIdleTicks >= 4));
+
+    // Allow a brief grace window (~0.8 s) after jump/switch so Cesium can start traversing new tiles before trusting 100%.
+    const bool bAllClear =
+        LoadChecksCount >= 4 &&
+        TerrainPct >= 99.0f &&
+        BuildingsPct >= 99.0f &&
+        bWaterSettled &&
+        bForestReady;
+
+    LoadReadyStreak = bAllClear ? (LoadReadyStreak + 1) : 0;
+    const bool bReady = (LoadReadyStreak >= 2);
+
+    const int32 EffectivePending = bForestReady ? 0 : TreesPending;
+    Bridge->SendLoadProgress(
+        CurrentRoute.RouteId,
+        TerrainPct,
+        BuildingsPct,
+        WaterPct,
+        TreesPlaced,
+        EffectivePending,
+        bForestFetching || !bForestStarted || IncomingTrees > 0,
+        bReady);
+
+    if (bReady)
+    {
+        bLoadReadyReported = true;
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] World load ready for '%s' (terrain=%.0f%% bldg=%.0f%% water=%.0f%% trees=%d)"),
+            *CurrentRoute.RouteId, TerrainPct, BuildingsPct, WaterPct, TreesPlaced);
     }
 }
