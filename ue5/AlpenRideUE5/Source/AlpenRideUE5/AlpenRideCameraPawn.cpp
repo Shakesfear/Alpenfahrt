@@ -531,28 +531,12 @@ bool AAlpenRideCameraPawn::SampleCesiumGroundZ(const FVector& ApproxWorldPos, do
     const FVector TraceStart = ApproxWorldPos + FVector(0.0, 0.0, 8000.0);
     const FVector TraceEnd = ApproxWorldPos - FVector(0.0, 0.0, 8000.0);
 
-    TArray<FHitResult> Hits;
-    if (World->LineTraceMultiByChannel(Hits, TraceStart, TraceEnd, ECC_Visibility, QueryParams))
+    FHitResult BestHit;
+    if (AlpenRideMath::TraceVisibleTerrain(
+            World, ACesium3DTileset::StaticClass(), TraceStart, TraceEnd, ApproxWorldPos.Z, 1600.0, QueryParams, BestHit))
     {
-        double BestDiff = 1600.0; // Handles real GPX barometer drift (±16m) while rejecting coarse root-LOD tiles!
-        bool bFound = false;
-        double BestZ = ApproxWorldPos.Z;
-        for (const FHitResult& Hit : Hits)
-        {
-            if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
-            const double Diff = FMath::Abs(Hit.Location.Z - ApproxWorldPos.Z);
-            if (Diff < BestDiff)
-            {
-                BestDiff = Diff;
-                BestZ = Hit.Location.Z;
-                bFound = true;
-            }
-        }
-        if (bFound)
-        {
-            OutGroundZCm = BestZ;
-            return true;
-        }
+        OutGroundZCm = BestHit.Location.Z;
+        return true;
     }
     return false;
 }
@@ -562,12 +546,30 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     Super::Tick(DeltaTime);
     if (!bHasPose) return;
 
-    if (DeltaTime > 0.08f && GFrameCounter > 120)
+    static double LastTickWallSec = 0.0;
+    const double NowWallSec = FPlatformTime::Seconds();
+    const double WallMs = (LastTickWallSec > 0.0) ? (NowWallSec - LastTickWallSec) * 1000.0 : 0.0;
+    LastTickWallSec = NowWallSec;
+
+    if ((DeltaTime > 0.08f || WallMs > 80.0) && GFrameCounter > 120)
     {
         const float GpuMs = FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
-        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Hitch %.1fms | GPU=%.1fms"),
-            DeltaTime * 1000.0f, GpuMs);
+        float TerrainPct = -1.0f, BldgPct = -1.0f;
+        if (UWorld* W = GetWorld())
+        {
+            for (TActorIterator<ACesium3DTileset> It(W); It; ++It)
+            {
+                const FString U = It->GetUrl();
+                if (U.Contains(TEXT("terrain"))) TerrainPct = It->GetLoadProgress();
+                else if (U.Contains(TEXT("buildings"))) BldgPct = It->GetLoadProgress();
+            }
+        }
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] Hitch %.1fms (wall=%.1fms) | GPU=%.1f | cesium=(T=%.0f%% B=%.0f%%) | spd=%.1f yawRate=%.2f cockpit=%d mode=%s"),
+            DeltaTime * 1000.0f, WallMs, GpuMs, TerrainPct, BldgPct,
+            TargetPose.SpeedMs, PoseYawRateRadPerSec, TargetPose.bShowCockpit ? 1 : 0, *TargetPose.CameraMode);
     }
+    const double CamT0 = FPlatformTime::Seconds();
+    double HudCanvasMs = 0.0;
 
     TimeSinceLastPoseSec = FMath::Min(TimeSinceLastPoseSec + DeltaTime, 0.12f);
 
@@ -680,7 +682,8 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         if (bShow3dCockpit)
         {
             VibTimeSec += DeltaTime;
-            const float LeanRoll = FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.45f);
+            // UE5 FRotator::Roll is clockwise looking down +X (+Roll tilts right), matching LeanAngleRad > 0 on right turns!
+            const float LeanRoll = FMath::RadiansToDegrees(TargetPose.LeanAngleRad * 0.45f);
             // Cobblestone (Via Tremola) & gravel micro-vibration scaled by speed + subtle climbing breathing sway
             const float SpeedFac = FMath::Clamp(TargetPose.SpeedMs / 6.0f, 0.0f, 1.0f);
             const float VibAmpCm = (TargetPose.Surface == TEXT("cobblestone")) ? 0.24f
@@ -696,7 +699,9 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
                 LastHudRefreshSec = VibTimeSec;
                 if (HeadUnitCanvas)
                 {
+                    const double Ht = FPlatformTime::Seconds();
                     HeadUnitCanvas->FastUpdateResource();
+                    HudCanvasMs = (FPlatformTime::Seconds() - Ht) * 1000.0;
                 }
                 else if (GpsHudText)
                 {
@@ -774,7 +779,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     {
         // Rock-steady 1st-person cyclist eye level scaled to rider HeightCm — level Alpine horizon framing!
         DesiredPos = BikeWorld + FVector(0, 0, RiderEyeH);
-        DesiredRot = FRotator(RoadRot.Pitch - 0.5f, RoadRot.Yaw, FMath::RadiansToDegrees(-TargetPose.LeanAngleRad * 0.20f));
+        DesiredRot = FRotator(RoadRot.Pitch - 0.5f, RoadRot.Yaw, FMath::RadiansToDegrees(TargetPose.LeanAngleRad * 0.20f));
     }
 
     // Wall/tunnel camera collision avoidance for chase & drone cameras
@@ -838,4 +843,10 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     const bool bInTunnel = (TargetPose.Structure == TEXT("tunnel"));
     const bool bIsNight = (CurrentTimeOfDayHours < 6.4f || CurrentTimeOfDayHours > 19.75f);
     BikeHeadlight->SetIntensity((bInTunnel || bIsNight) ? 36.0f : 0.0f);
+
+    const double CamTotalMs = (FPlatformTime::Seconds() - CamT0) * 1000.0;
+    if (CamTotalMs >= 15.0)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] CameraPawnTick %.1fms (hudCanvas=%.1fms)"), CamTotalMs, HudCanvasMs);
+    }
 }

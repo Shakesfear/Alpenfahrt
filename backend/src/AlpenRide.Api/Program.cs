@@ -157,6 +157,9 @@ builder.Services.AddSingleton<RoadSnapService>();
 builder.Services.AddSingleton<WeatherService>();
 builder.Services.AddSingleton<TileProxyService>();
 builder.Services.AddSingleton<TerrainTileService>();
+builder.Services.AddSingleton<SwissTlm3dService>();
+builder.Services.AddSingleton<SwissLidarCanopyService>();
+builder.Services.AddSingleton<PanoramaxReferenceService>();
 builder.Services.AddSingleton<SwissVectorService>();
 builder.Services.AddSingleton<OsmRoadClassifierService>();
 var bleLogPath = string.Equals(dbPath, ":memory:", StringComparison.OrdinalIgnoreCase)
@@ -760,6 +763,35 @@ app.MapGet("/api/landcover/{z:int}/{x:int}/{y:int}.png", async (
     var png = await vectorSvc.GetLandcoverMaskPngAsync(z, x, y, ct);
     ctx.Response.Headers.CacheControl = "public, max-age=86400";
     return Results.File(png, "image/png");
+});
+
+// Geographic bbox-culled GIS landcover mask overlay for UE 5.9 Cesium (strictly scoped to Switzerland!)
+app.MapGet("/api/landcover-bbox.png", async (
+    HttpContext ctx,
+    double w,
+    double s,
+    double e,
+    double n,
+    SwissVectorService vectorSvc,
+    CancellationToken ct) =>
+{
+    var png = await vectorSvc.GetLandcoverMaskBboxPngAsync(w, s, e, n, ct);
+    ctx.Response.Headers.CacheControl = "public, max-age=86400";
+    return Results.File(png, "image/png");
+});
+
+// Free, keyless open street-level reference photos powered by Panoramax (CC-BY-SA-4.0, read-only reference!)
+app.MapGet("/api/streetview", async (
+    double lat,
+    double lon,
+    double? heading,
+    PanoramaxReferenceService panoramax,
+    CancellationToken ct) =>
+{
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180)
+        return Results.BadRequest(new { error = "Invalid lat/lon." });
+    var resp = await panoramax.FindNearbyAsync(lat, lon, heading, ct);
+    return Results.Json(resp, AlpenJson.Options);
 });
 
 // Automated route-integrity validation endpoint (DTM2 verification, OSM classes, grade sanity, duplicate check)

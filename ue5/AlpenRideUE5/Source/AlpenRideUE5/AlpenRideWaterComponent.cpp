@@ -394,11 +394,10 @@ void UAlpenRideWaterComponent::BuildGeometry(const FVector& RefPos, UMaterialInt
             auto SamplePt = [&](const FVector& P)
             {
                 FHitResult Hit;
-                if (World->LineTraceSingleByChannel(Hit, P + FVector(0, 0, 5000.0), P - FVector(0, 0, 5000.0), ECC_Visibility, QueryParams) &&
-                    Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()))
+                if (AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), P + FVector(0, 0, 5000.0), P - FVector(0, 0, 5000.0), P.Z, 220.0, QueryParams, Hit))
                 {
                     const double Diff = Hit.Location.Z - P.Z;
-                    if (FMath::Abs(Diff) <= 220.0) ZDiffs.Add(Diff);
+                    ZDiffs.Add(Diff);
                 }
             };
             SamplePt(WP.CachedCenter);

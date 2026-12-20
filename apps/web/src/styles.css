@@ -939,6 +939,77 @@ body,
   z-index: 10;
 }
 
+.street-ref-card {
+  position: absolute;
+  left: 16px;
+  bottom: 248px;
+  width: 280px;
+  padding: 8px 10px;
+  z-index: 13;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.street-ref-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  letter-spacing: 0.04em;
+}
+
+.street-ref-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.street-ref-close:hover {
+  color: #f8fafc;
+}
+
+.street-ref-status {
+  font-size: 11px;
+  color: #cbd5e1;
+  padding: 8px 0;
+}
+
+.street-ref-img-wrap {
+  display: block;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.street-ref-img {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: cover;
+}
+
+.street-ref-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.street-ref-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .minimap-collapsed {
   padding: 7px 12px;
   font-size: 12px;

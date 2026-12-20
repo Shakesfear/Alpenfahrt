@@ -148,7 +148,6 @@ $ueArgs += @(
   "-PixelStreamingWebRTCCodecPreferences=$CodecPrefs",
   '-PixelStreamingWebRTCNegotiateCodecs=true',
   '-PixelStreamingWebRTCDisableFrameDropper=true',
-  '-AVCodecs.NvEnc.D3D12UsesCUDA=true',
   "-ExecCmds=`"PixelStreaming2.CaptureUseFence 1, PixelStreaming2.Encoder.TargetBitrate $TargetBitrate, PixelStreaming2.WebRTC.DisableFrameDropper 1`"",
   "-PixelStreamingWebRTCMinBitrate=$MinBitrate",
   "-PixelStreamingWebRTCMaxBitrate=$MaxBitrate",

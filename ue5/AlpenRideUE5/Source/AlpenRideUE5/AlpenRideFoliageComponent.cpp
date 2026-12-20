@@ -778,9 +778,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                 FHitResult Hit;
                 const FVector Start(SampleXY.X, SampleXY.Y, C.Z + 6000.0);
                 const FVector End(SampleXY.X, SampleXY.Y, C.Z - 6000.0);
-                if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams)) continue;
-                if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
-                if (FMath::Abs(Hit.Location.Z - C.Z) > 220.0) continue;
+                if (!AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Start, End, C.Z, 220.0, QueryParams, Hit)) continue;
 
                 bAnyHit = true;
                 if (Hit.ImpactNormal.Z < 0.74f) continue;
@@ -883,8 +881,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
             FHitResult Hit;
             const FVector Start(Slot.WorldPos.X, Slot.WorldPos.Y, Slot.WorldPos.Z + 4000.0);
             const FVector End(Slot.WorldPos.X, Slot.WorldPos.Y, Slot.WorldPos.Z - 4000.0);
-            if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) &&
-                Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
+            if (AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Start, End, Slot.WorldPos.Z, 4000.0, QueryParams, Hit) &&
                 FMath::Abs(Hit.Location.Z - Slot.WorldPos.Z) > 8.0)
             {
                 Slot.WorldPos = Hit.Location;
@@ -935,8 +932,7 @@ void UAlpenRideFoliageComponent::ReverifyNearFoliage(const FVector& RefPos)
         FHitResult Hit;
         const FVector Start(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ + 5000.0);
         const FVector End(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ - 5000.0);
-        if (World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) &&
-            Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
+        if (AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Start, End, Ref.CurrentZ, 4500.0, QueryParams, Hit) &&
             FMath::Abs(Hit.Location.Z - Ref.CurrentZ) > 10.0)
         {
             Ref.CurrentZ = Hit.Location.Z;
@@ -979,8 +975,7 @@ void UAlpenRideFoliageComponent::ReverifyNearTrees(const FVector& RefPos)
         FHitResult Hit;
         const FVector Start(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ + 12000.0);
         const FVector End(Ref.WorldXY.X, Ref.WorldXY.Y, Ref.CurrentZ - 12000.0);
-        if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) ||
-            !Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()))
+        if (!AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Start, End, Ref.CurrentZ, 4500.0, QueryParams, Hit))
         {
             return;
         }
@@ -1207,8 +1202,8 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
         FHitResult Hit;
         const FVector Start = ApproxPos + FVector(0.0, 0.0, 140000.0);
         const FVector End = ApproxPos - FVector(0.0, 0.0, 140000.0);
-        if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, QueryParams) ||
-            !Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()))
+        const double MaxHitDevCm = Item.bExactDem ? 4500.0 : 12000.0;
+        if (!AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Start, End, ApproxPos.Z, MaxHitDevCm, QueryParams, Hit))
         {
             return false;
         }

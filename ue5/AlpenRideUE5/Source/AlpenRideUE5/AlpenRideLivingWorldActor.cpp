@@ -381,11 +381,17 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     }
     if (!CachedRoadBuilder.IsValid()) return;
 
+    const double LW0 = FPlatformTime::Seconds();
     const float SafeDt = FMath::Clamp(DeltaTime, 0.0f, 0.1f);
     UpdateTraffic(SafeDt);
     UpdatePacerCyclist(SafeDt);
     UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();
+    const double LWMs = (FPlatformTime::Seconds() - LW0) * 1000.0;
+    if (LWMs >= 15.0)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] LivingWorldTick %.1fms"), LWMs);
+    }
 }
 
 void AAlpenRideLivingWorldActor::ClearAllTrafficInstances()

@@ -326,30 +326,15 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
     {
         if (TraceBudget <= 0) return false;
         --TraceBudget;
-        TArray<FHitResult> Hits;
         const FVector Start(ApproxPt.X, ApproxPt.Y, ApproxPt.Z + 8000.0);
         const FVector End(ApproxPt.X, ApproxPt.Y, ApproxPt.Z - 8000.0);
-        if (!World->LineTraceMultiByChannel(Hits, Start, End, ECC_Visibility, QueryParams))
+        FHitResult BestHit;
+        if (!AlpenRideMath::TraceVisibleTerrain(
+                World, ACesium3DTileset::StaticClass(), Start, End, ApproxPt.Z, SideMaxDevCm, QueryParams, BestHit, true))
         {
             return false;
         }
-        double BestDiff = SideMaxDevCm;
-        bool bFound = false;
-        double BestZ = ApproxPt.Z;
-        for (const FHitResult& Hit : Hits)
-        {
-            if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
-            if (Hit.ImpactNormal.Z < 0.45f) continue;
-            const double Diff = FMath::Abs(Hit.Location.Z - ApproxPt.Z);
-            if (Diff < BestDiff)
-            {
-                BestDiff = Diff;
-                BestZ = Hit.Location.Z;
-                bFound = true;
-            }
-        }
-        if (!bFound) return false;
-        OutPt = FVector(ApproxPt.X, ApproxPt.Y, BestZ + DeckLiftCm);
+        OutPt = FVector(ApproxPt.X, ApproxPt.Y, BestHit.Location.Z + DeckLiftCm);
         return true;
     };
 

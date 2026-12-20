@@ -164,6 +164,69 @@ namespace AlpenRideMath
         return FVector2D::DistSquared(P, A + AB * T);
     }
 
+    // Rejects hidden/fading Cesium tiles whose deferred Chaos QueryOnly collision hasn't drained yet (prevents sky-floating trees/roads!)
+    inline bool IsVisibleTerrainHit(const FHitResult& Hit, UClass* TilesetClass)
+    {
+        const AActor* Actor = Hit.GetActor();
+        const UPrimitiveComponent* Comp = Hit.GetComponent();
+        if (!Actor || !Comp || !TilesetClass || !Actor->IsA(TilesetClass)) return false;
+        if (!Comp->IsVisible()) return false;
+        if (const USceneComponent* Parent = Comp->GetAttachParent())
+        {
+            if (!Parent->IsVisible()) return false;
+        }
+        return true;
+    }
+
+    inline bool TraceVisibleTerrain(
+        UWorld* World,
+        UClass* TilesetClass,
+        const FVector& Start,
+        const FVector& End,
+        double ExpectedZ,
+        double MaxDiffCm,
+        const FCollisionQueryParams& Params,
+        FHitResult& OutBestHit,
+        bool bRequireGentleNormal = false,
+        bool* bOutSawAnyTilesetHit = nullptr)
+    {
+        if (!World) return false;
+        // UE5 LineTraceMultiByChannel hard-stops at the FIRST ECR_Block hit!
+        // Iteratively ignore hidden/fading Cesium tiles or non-matching blockers so we always pierce through to the visible ground.
+        FCollisionQueryParams StepParams = Params;
+        double BestDiff = MaxDiffCm;
+        bool bFound = false;
+        for (int32 Step = 0; Step < 10; ++Step)
+        {
+            FHitResult Hit;
+            if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, StepParams))
+            {
+                break;
+            }
+            UPrimitiveComponent* Comp = Hit.GetComponent();
+            if (!Comp) break;
+            StepParams.AddIgnoredComponent(Comp);
+
+            if (!IsVisibleTerrainHit(Hit, TilesetClass))
+            {
+                continue;
+            }
+            if (bOutSawAnyTilesetHit) *bOutSawAnyTilesetHit = true;
+            if (bRequireGentleNormal && Hit.ImpactNormal.Z < 0.45f)
+            {
+                continue;
+            }
+            const double Diff = FMath::Abs(Hit.Location.Z - ExpectedZ);
+            if (Diff < BestDiff)
+            {
+                BestDiff = Diff;
+                OutBestHit = Hit;
+                bFound = true;
+            }
+        }
+        return bFound;
+    }
+
     // Deeply roots tree trunks on flat ground AND steep Alpine slopes and compensates baked glTF collection XY pivot offsets!
     inline FTransform ComputeGroundedTreeTransform(
         const FVector& HitLoc,

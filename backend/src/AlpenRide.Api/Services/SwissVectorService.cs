@@ -22,16 +22,27 @@ public sealed class SwissVectorService
     private readonly AppDatabase _db;
     private readonly HttpClient _http;
     private readonly SwisstopoElevationService _eleSvc;
+    private readonly SwissTlm3dService? _tlm3d;
+    private readonly SwissLidarCanopyService? _lidar;
     private readonly ConcurrentDictionary<string, byte[]> _bundleCache = new();
     private readonly ConcurrentDictionary<string, ProcessedVectorTile> _tileCache = new();
     private readonly ConcurrentDictionary<string, float[]> _demGridCache = new();
     private readonly ConcurrentDictionary<string, byte[]> _landcoverPngCache = new();
+    private static byte[]? _emptyLandcoverPng;
+    private static byte[] EmptyLandcoverPng => _emptyLandcoverPng ??= EncodeRgbPng(1, 1, [0, 0, 0]);
 
-    public SwissVectorService(AppDatabase db, HttpClient http, SwisstopoElevationService eleSvc)
+    public SwissVectorService(
+        AppDatabase db,
+        HttpClient http,
+        SwisstopoElevationService eleSvc,
+        SwissTlm3dService? tlm3d = null,
+        SwissLidarCanopyService? lidar = null)
     {
         _db = db;
         _http = http;
         _eleSvc = eleSvc;
+        _tlm3d = tlm3d;
+        _lidar = lidar;
     }
 
     public void InvalidateRoute(string routeId) => _bundleCache.TryRemove(routeId, out _);
@@ -77,7 +88,7 @@ public sealed class SwissVectorService
 
     public sealed record Ue5TreePlacement(double Lat, double Lon, double Ele, int Sp, double S, double Yaw, ushort Flags = 0);
     public sealed record Ue5FoliagePlacement(double Lat, double Lon, double Ele, int K, double S, double Yaw);
-    public sealed record Ue5SideRoad(double W, List<double[]> Pts, byte Cls = 5);
+    public sealed record Ue5SideRoad(double W, List<double[]> Pts, byte Cls = 5, string? Name = null);
     public sealed record Ue5SideRoadChunkPayload(
         string RouteId,
         double CenterDistM,
@@ -284,6 +295,7 @@ public sealed class SwissVectorService
         candidates.Sort((a, b) => a.MinDistSq.CompareTo(b.MinDistSq));
 
         var result = new List<Ue5SideRoad>(Math.Min(650, candidates.Count));
+        var matchKeys = new List<(double MidEast, double MidNorth, double DefaultWidthM, bool DefaultGravel)>(Math.Min(650, candidates.Count));
         foreach (var (rp, _) in candidates)
         {
             if (result.Count >= 650) break;
@@ -313,7 +325,21 @@ public sealed class SwissVectorService
                 9 => 3.0,
                 _ => 4.0,
             };
+            var midPt = rp.PointsLV95[rp.PointsLV95.Count / 2];
+            matchKeys.Add((midPt.East, midPt.North, w, rp.ClassCode == 9));
             result.Add(new Ue5SideRoad(w, pts, rp.ClassCode));
+        }
+
+        // Upgrade road width, paved/gravel classification & street name from official swisstopo swissTLM3D!
+        if (_tlm3d != null && result.Count > 0)
+        {
+            var tlmMatches = await _tlm3d.MatchSideRoadsAsync(centerSt.East, centerSt.North, matchKeys, ct);
+            foreach (var (idx, m) in tlmMatches)
+            {
+                var orig = result[idx];
+                byte updatedCls = m.IsGravel ? (byte)9 : (orig.Cls == 9 ? (byte)6 : orig.Cls);
+                result[idx] = new Ue5SideRoad(Math.Clamp(m.WidthM, 2.2, 14.0), orig.Pts, updatedCls, m.Name);
+            }
         }
 
         return new Ue5SideRoadChunkPayload(routeId, centerDistM, result);
@@ -876,6 +902,17 @@ public sealed class SwissVectorService
             if (entry.Dem != null) demLookup[(entry.Tile.TileX, entry.Tile.TileY)] = entry.Dem;
         }
 
+        // Prefetch official BAFU swissSURFACE3D LiDAR Vegetation Height Model (z=14 WMTS PNG), nearest tiles first!
+        if (_lidar != null)
+        {
+            var midSt = winStations[winStations.Count / 2];
+            var (ctxF, ctyF) = SwissCoordinates.LonLatToMercatorTileFrac(midSt.Lon, midSt.Lat, SwissVectorTileProcessor.MvtZoom);
+            int ctx = (int)Math.Floor(ctxF);
+            int cty = (int)Math.Floor(ctyF);
+            var orderedLidarKeys = tileLookup.Keys.OrderBy(k => (k.X - ctx) * (k.X - ctx) + (k.Y - cty) * (k.Y - cty));
+            await _lidar.PrefetchTilesAsync(orderedLidarKeys, ct);
+        }
+
         (double Ele, bool Exact) SampleDemEle(double lat, double lon, double fallbackEle)
         {
             var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(lon, lat, SwissVectorTileProcessor.MvtZoom);
@@ -1026,6 +1063,32 @@ public sealed class SwissVectorService
                     double baseScale = maxRoadDistM > 1050.0 ? 3.35 : (maxRoadDistM > 450.0 ? 2.15 : (maxRoadDistM > 180.0 ? 1.48 : 1.08));
                     if (sp == 2) baseScale *= 1.24; // Fuller rounded deciduous beech/oak crowns
                     double scale = baseScale + (((h >> 20) & 0x3F) / 63.0) * (maxRoadDistM > 1050.0 ? 1.55 : 0.85);
+
+                    // Authoritative swissSURFACE3D LiDAR canopy height refinement (skip clearings, match measured tree height!)
+                    if (_lidar != null)
+                    {
+                        var (ltxF, ltyF) = SwissCoordinates.LonLatToMercatorTileFrac(lon, lat, SwissVectorTileProcessor.MvtZoom);
+                        int ltx = (int)Math.Floor(ltxF);
+                        int lty = (int)Math.Floor(ltyF);
+                        int lpx = Math.Clamp((int)((ltxF - ltx) * 256.0), 0, 255);
+                        int lpy = Math.Clamp((int)((ltyF - lty) * 256.0), 0, 255);
+                        if (_lidar.TrySampleHeightM(ltx, lty, lpx, lpy, out byte centerH))
+                        {
+                            byte maxH = centerH;
+                            for (int dy = -1; dy <= 1; dy++)
+                                for (int dx = -1; dx <= 1; dx++)
+                                    if (_lidar.TrySampleHeightM(ltx, lty, lpx + dx, lpy + dy, out byte nh) && nh > maxH)
+                                        maxH = nh;
+
+                            // Skip trees where LiDAR confirms open clearing / road / field (<2m canopy in 3x3 neighborhood)
+                            if (maxH < 2) continue;
+
+                            double lidarRefH = (maxRoadDistM > 1050.0) ? 26.0 : ((maxRoadDistM > 450.0) ? 22.0 : 18.0);
+                            double heightRatio = Math.Clamp(maxH / lidarRefH, 0.42, 1.75);
+                            double jitter = 0.92 + (((h >> 20) & 0x0F) / 15.0) * 0.16;
+                            scale = baseScale * heightRatio * jitter;
+                        }
+                    }
                     double yaw = ((h >> 26) & 0x3F) * (360.0 / 64.0);
                     ushort flags = (ushort)((exactDem ? 1 : 0) | (villageOrchard ? 2 : 0) | (minRoadDistM >= 240.0 ? 4 : 0));
                     double de = pe - centerE;
@@ -1622,6 +1685,84 @@ public sealed class SwissVectorService
                         }
                     }
                 }
+            }
+        }
+
+        var png = EncodeRgbPng(size, size, rgb);
+        if (_landcoverPngCache.Count > 512) _landcoverPngCache.Clear();
+        _landcoverPngCache[key] = png;
+        return png;
+    }
+
+    /// <summary>
+    /// Renders a 256x256 RGB GIS landcover mask PNG for an arbitrary geographic bounding box inside Switzerland
+    /// (used by Cesium UrlTemplateRasterOverlay with bSpecifyTilingScheme=true so ZERO tiles are requested globally!).
+    /// </summary>
+    public async Task<byte[]> GetLandcoverMaskBboxPngAsync(
+        double westDeg, double southDeg, double eastDeg, double northDeg, CancellationToken ct)
+    {
+        // Fast reject outside Switzerland or overly large overview extents
+        if (eastDeg < 5.85 || westDeg > 10.60 || northDeg < 45.70 || southDeg > 47.90)
+            return EmptyLandcoverPng;
+        if (eastDeg <= westDeg || northDeg <= southDeg || (eastDeg - westDeg) > 0.35 || (northDeg - southDeg) > 0.25)
+            return EmptyLandcoverPng;
+
+        var key = $"bb:{westDeg:F4}:{southDeg:F4}:{eastDeg:F4}:{northDeg:F4}";
+        if (_landcoverPngCache.TryGetValue(key, out var cached)) return cached;
+
+        const int size = 256;
+        var (tx0F, ty1F) = SwissCoordinates.LonLatToMercatorTileFrac(westDeg, northDeg, SwissVectorTileProcessor.MvtZoom);
+        var (tx1F, ty0F) = SwissCoordinates.LonLatToMercatorTileFrac(eastDeg, southDeg, SwissVectorTileProcessor.MvtZoom);
+        int minTx = (int)Math.Floor(tx0F), maxTx = (int)Math.Floor(tx1F);
+        int minTy = (int)Math.Floor(ty1F), maxTy = (int)Math.Floor(ty0F);
+        if ((maxTx - minTx + 1) * (maxTy - minTy + 1) > 64)
+            return EmptyLandcoverPng;
+
+        var tileLookup = new ConcurrentDictionary<(int X, int Y), ProcessedVectorTile>();
+        var coords = new List<(int X, int Y, int Idx)>();
+        int idx = 0;
+        for (int ty = minTy; ty <= maxTy; ty++)
+            for (int tx = minTx; tx <= maxTx; tx++)
+                coords.Add((tx, ty, idx++));
+
+        await Parallel.ForEachAsync(
+            coords,
+            new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = ct },
+            async (c, token) =>
+            {
+                var tile = await GetProcessedTileAsync(c.X, c.Y, c.Idx, token);
+                if (tile != null) tileLookup[(c.X, c.Y)] = tile;
+            });
+
+        if (tileLookup.IsEmpty)
+            return EmptyLandcoverPng;
+
+        var rgb = new byte[size * size * 3];
+        double spanLon = eastDeg - westDeg;
+        double mercNorth = Math.Log(Math.Tan(Math.PI / 4.0 + (northDeg * Math.PI / 180.0) / 2.0));
+        double mercSouth = Math.Log(Math.Tan(Math.PI / 4.0 + (southDeg * Math.PI / 180.0) / 2.0));
+        double spanMerc = mercNorth - mercSouth;
+
+        for (int row = 0; row < size; row++)
+        {
+            double v = (row + 0.5) / size;
+            double merc = mercNorth - v * spanMerc;
+            double lat = (2.0 * Math.Atan(Math.Exp(merc)) - Math.PI / 2.0) * (180.0 / Math.PI);
+            for (int col = 0; col < size; col++)
+            {
+                double u = (col + 0.5) / size;
+                double lon = westDeg + u * spanLon;
+                var (txF, tyF) = SwissCoordinates.LonLatToMercatorTileFrac(lon, lat, SwissVectorTileProcessor.MvtZoom);
+                int tx = (int)Math.Floor(txF);
+                int ty = (int)Math.Floor(tyF);
+                if (!tileLookup.TryGetValue((tx, ty), out var tile)) continue;
+                int px = Math.Clamp((int)((txF - tx) * SwissVectorTileProcessor.MaskSize), 0, SwissVectorTileProcessor.MaskSize - 1);
+                int py = Math.Clamp((int)((tyF - ty) * SwissVectorTileProcessor.MaskSize), 0, SwissVectorTileProcessor.MaskSize - 1);
+                byte m = tile.Mask256[py * SwissVectorTileProcessor.MaskSize + px];
+                int dst = (row * size + col) * 3;
+                rgb[dst] = (byte)((m & LandcoverBits.Forest) != 0 ? 255 : 0);
+                rgb[dst + 1] = (byte)((m & (LandcoverBits.Road | LandcoverBits.Building)) != 0 ? 255 : 0);
+                rgb[dst + 2] = (byte)((m & LandcoverBits.RockScree) != 0 ? 255 : ((m & LandcoverBits.Water) != 0 ? 188 : 0));
             }
         }
 

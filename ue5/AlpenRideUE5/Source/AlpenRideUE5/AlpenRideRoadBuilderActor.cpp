@@ -1473,10 +1473,8 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
                 const FVector Probe = C + R * (Side * (HalfW + 140.0f));
                 FHitResult Hit;
                 if (!IsTooCloseToAnyRoad(Probe, i, 95.0f) &&
-                    World->LineTraceSingleByChannel(Hit, Probe + FVector(0, 0, 4000.0), Probe - FVector(0, 0, 4000.0), ECC_Visibility, FenceQP) &&
-                    Hit.GetActor() && Hit.GetActor()->IsA(ACesium3DTileset::StaticClass()) &&
-                    Hit.ImpactNormal.Z > 0.80f &&
-                    FMath::Abs(Hit.Location.Z - C.Z) < 240.0)
+                    AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Probe + FVector(0, 0, 4000.0), Probe - FVector(0, 0, 4000.0), C.Z, 240.0, FenceQP, Hit) &&
+                    Hit.ImpactNormal.Z > 0.80f)
                 {
                     FencePostXforms.Add(FTransform(FRotator::ZeroRotator, Hit.Location + FVector(0, 0, 38.0f), FVector(0.045f, 0.045f, 0.96f)));
                     if (bHasPrevFence[SideSlot])
@@ -1561,33 +1559,15 @@ void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
     auto TraceTerrainZ = [&](const FVector& Pt, double ExpectedZ, double ToleranceCm, bool bRequireGentleNormal, double& OutZ) -> bool
     {
         ++TracesUsed;
-        TArray<FHitResult> Hits;
         const FVector Start(Pt.X, Pt.Y, ExpectedZ + 8000.0);
         const FVector End(Pt.X, Pt.Y, ExpectedZ - 8000.0);
-        if (!World->LineTraceMultiByChannel(Hits, Start, End, ECC_Visibility, QueryParams))
-        {
-            return false;
-        }
-        double BestDiff = ToleranceCm;
-        bool bFound = false;
         bool bSawAnyTilesetHit = false;
-        double BestZ = ExpectedZ;
-        for (const FHitResult& Hit : Hits)
+        FHitResult BestHit;
+        if (AlpenRideMath::TraceVisibleTerrain(
+                World, ACesium3DTileset::StaticClass(), Start, End, ExpectedZ, ToleranceCm, QueryParams, BestHit,
+                bRequireGentleNormal, &bSawAnyTilesetHit))
         {
-            if (!Hit.GetActor() || !Hit.GetActor()->IsA(ACesium3DTileset::StaticClass())) continue;
-            bSawAnyTilesetHit = true;
-            if (bRequireGentleNormal && Hit.ImpactNormal.Z < 0.45f) continue;
-            const double Diff = FMath::Abs(Hit.Location.Z - ExpectedZ);
-            if (Diff < BestDiff)
-            {
-                BestDiff = Diff;
-                BestZ = Hit.Location.Z;
-                bFound = true;
-            }
-        }
-        if (bFound)
-        {
-            OutZ = BestZ;
+            OutZ = BestHit.Location.Z;
             return true;
         }
         if (bSawAnyTilesetHit) ++RejectedCoarse;

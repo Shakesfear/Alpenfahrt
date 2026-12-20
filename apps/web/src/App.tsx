@@ -12,6 +12,7 @@ import {
   type FinishedRideSummary,
 } from './components/ExerciseSummaryModal.js';
 import { MiniMapOverlay } from './components/MiniMapOverlay.js';
+import { StreetRefCard } from './components/StreetRefCard.js';
 import { RiderProfileModal } from './components/RiderProfileModal.js';
 import {
   TrainingPlanModal,
@@ -192,6 +193,7 @@ export const App: React.FC = () => {
   const [trainingPlanTab, setTrainingPlanTab] = useState<'analytics' | 'builder' | 'schedule' | 'strava'>('analytics');
   const [stravaStatus, setStravaStatus] = useState<StravaStatusDto | null>(null);
   const [suggestedEftpW, setSuggestedEftpW] = useState<number | null>(null);
+  const [showMinimapStreetRef, setShowMinimapStreetRef] = useState(false);
   const [finishedSummary, setFinishedSummary] = useState<FinishedRideSummary | null>(null);
   const [audioEnabled, setAudioEnabled] = useState(false);
 
@@ -2300,6 +2302,15 @@ export const App: React.FC = () => {
                 ? 'Handlebar Cockpit: On (GPS Head-Unit)'
                 : 'Handlebar Cockpit: Off'}
             </button>
+            <button
+              type="button"
+              className={showMinimapStreetRef ? 'btn-secondary btn-active' : 'btn-secondary'}
+              style={{ width: '100%', fontSize: 11, padding: '6px 10px', marginTop: 6 }}
+              onClick={() => setShowMinimapStreetRef((v) => !v)}
+              title="Open read-only CC-BY-SA Panoramax street-level reference photo near your current position"
+            >
+              {showMinimapStreetRef ? 'Street Ref (Panoramax): On' : 'Street Ref (Panoramax): Off'}
+            </button>
 
             <div className="section-title">World &amp; Phantom Ghost</div>
             <div className="exercise-bar">
@@ -2488,6 +2499,24 @@ export const App: React.FC = () => {
       </div>
 
       {/* Bottom Left: Live OpenStreetMap / swisstopo Route Mini-Map (Full Route default, click to jump) */}
+      {activeRoute && showMinimapStreetRef && (() => {
+        const stIdx = activeRoute.stations.length
+          ? Math.min(
+              activeRoute.stations.length - 1,
+              Math.max(0, Math.round(((telemetry?.distanceM ?? 0) / Math.max(1, activeRoute.totalDistanceM)) * (activeRoute.stations.length - 1))),
+            )
+          : 0;
+        const st = activeRoute.stations[stIdx];
+        if (!st) return null;
+        return (
+          <StreetRefCard
+            lat={st.lat}
+            lon={st.lon}
+            headingRad={telemetry?.headingRad ?? st.headingRad ?? 0}
+            onClose={() => setShowMinimapStreetRef(false)}
+          />
+        );
+      })()}
       {activeRoute && (
         <div className="hud-bottom-left">
           <MiniMapOverlay

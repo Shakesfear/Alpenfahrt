@@ -772,4 +772,47 @@ public sealed class AlpenRideBackendTests
         Assert.Equal("IHDR", System.Text.Encoding.ASCII.GetString(png, 12, 4));
         Assert.Equal("IEND", System.Text.Encoding.ASCII.GetString(png, png.Length - 8, 4));
     }
+
+    [Fact]
+    public void SwissTlm3dService_MapsOfficialWidthAndSurfaceCodes()
+    {
+        Assert.Equal(14.0, AlpenRide.Api.Services.SwissTlm3dService.MapObjektartToWidthM(2, 4.0));
+        Assert.Equal(9.0, AlpenRide.Api.Services.SwissTlm3dService.MapObjektartToWidthM(20, 4.0));
+        Assert.Equal(7.0, AlpenRide.Api.Services.SwissTlm3dService.MapObjektartToWidthM(8, 4.0));
+        Assert.Equal(5.2, AlpenRide.Api.Services.SwissTlm3dService.MapObjektartToWidthM(10, 4.0));
+        Assert.Equal(2.4, AlpenRide.Api.Services.SwissTlm3dService.MapObjektartToWidthM(15, 4.0));
+        Assert.Equal(4.5, AlpenRide.Api.Services.SwissTlm3dService.MapObjektartToWidthM(999, 4.5));
+
+        Assert.False(AlpenRide.Api.Services.SwissTlm3dService.MapBelagsartToIsGravel(100, true));
+        Assert.True(AlpenRide.Api.Services.SwissTlm3dService.MapBelagsartToIsGravel(200, false));
+        Assert.True(AlpenRide.Api.Services.SwissTlm3dService.MapBelagsartToIsGravel(0, true));
+    }
+
+    [Fact]
+    public void SwissLidarCanopyService_DecodesLegendPaletteAndRoundTripPng()
+    {
+        Assert.Equal((byte)0, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(255, 255, 255));
+        Assert.Equal((byte)2, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(255, 255, 171));
+        Assert.Equal((byte)3, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(255, 255, 87));
+        Assert.Equal((byte)4, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(236, 252, 0));
+        Assert.Equal((byte)10, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(171, 245, 0));
+        Assert.Equal((byte)18, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(102, 235, 0));
+        Assert.Equal((byte)25, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(0, 201, 30));
+        Assert.Equal((byte)35, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(0, 158, 140));
+        Assert.Equal((byte)45, AlpenRide.Api.Services.SwissLidarCanopyService.DecodeVhmRgbToMeters(0, 105, 92));
+
+        // Round-trip 256x256 RGB PNG encoding -> decoding into exact LiDAR canopy height meters
+        var rgb = new byte[256 * 256 * 3];
+        for (int i = 0; i < 256 * 256; i++)
+        {
+            rgb[i * 3] = 255; rgb[i * 3 + 1] = 255; rgb[i * 3 + 2] = 255;
+        }
+        int idx = (10 * 256 + 20) * 3;
+        rgb[idx] = 0; rgb[idx + 1] = 158; rgb[idx + 2] = 140; // 35 m fir
+        var png = AlpenRide.Api.Services.SwissVectorService.EncodeRgbPng(256, 256, rgb);
+        var heights = AlpenRide.Api.Services.SwissLidarCanopyService.DecodePngToHeights(png);
+        Assert.NotNull(heights);
+        Assert.Equal((byte)0, heights![0]);
+        Assert.Equal((byte)35, heights[10 * 256 + 20]);
+    }
 }
