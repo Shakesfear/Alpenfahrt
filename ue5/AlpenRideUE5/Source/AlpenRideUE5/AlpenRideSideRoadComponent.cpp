@@ -1,4 +1,5 @@
 #include "AlpenRideSideRoadComponent.h"
+#include "AlpenRideRoadBuilderActor.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
 #include "ProceduralMeshComponent.h"
@@ -379,14 +380,15 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
         AlpenRideMath::AddOrientedQuad(Tris, Verts, Base + 1, Base + 3, Base + 6, Base + 7, (Right + FVector::UpVector * 0.4f).GetSafeNormal());
     };
 
+    const AAlpenRideRoadBuilderActor* OwnerRB = Cast<AAlpenRideRoadBuilderActor>(GetOwner());
     for (const FActiveRoadRef& AR : ActiveRoads)
     {
         if (TraceBudget <= 0) break;
         const FPendingSideRoad& SR = PendingSideRoads[AR.Index];
         const int32 M = SR.CachedUnrealPts.Num();
         const float HalfW = FMath::Max(150.0f, SR.WidthM * 50.0f);
-        // Paved asphalt sits at +18cm (clearly above Cesium ground, safely below main cycleway's +36cm deck).
-        const float DeckLiftCm = SR.bIsGravel ? 14.0f : 18.0f;
+        // Paved asphalt sits at +12cm (clearly above Cesium ground, well below main cycleway's +36cm deck).
+        const float DeckLiftCm = SR.bIsGravel ? 10.0f : 12.0f;
         const float StepCm = (AR.DistSq < 14000.0 * 14000.0) ? 1200.0f : 2400.0f;
 
         TArray<FVector>& Verts = SR.bIsGravel ? VertsG : VertsA;
@@ -433,11 +435,20 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
                     const float Slope = FMath::Abs(CurG.Z - PrevG.Z) / FMath::Max(SegLen, 1.0f);
                     if (SegLen >= 50.0f && Slope <= 0.24f)
                     {
-                        const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd / SegLen).GetSafeNormal();
-                        const float V0 = DistAcc * 0.0025f;
-                        DistAcc += SegLen;
-                        const float V1 = DistAcc * 0.0025f;
-                        EmitRoadQuadWithSkirts(Verts, Tris, UVs, PrevG, CurG, Right, HalfW, V0, V1);
+                        const FVector MidPt = 0.5 * (PrevG + CurG);
+                        // Skip quads buried inside the main cycleway so junction overlaps don't poke through or throw skirts across the road!
+                        if (!OwnerRB || !OwnerRB->IsTooCloseToMainRoad(MidPt, -25.0f))
+                        {
+                            const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd / SegLen).GetSafeNormal();
+                            const float V0 = DistAcc * 0.0025f;
+                            DistAcc += SegLen;
+                            const float V1 = DistAcc * 0.0025f;
+                            EmitRoadQuadWithSkirts(Verts, Tris, UVs, PrevG, CurG, Right, HalfW, V0, V1);
+                        }
+                        else
+                        {
+                            DistAcc += SegLen;
+                        }
                     }
                 }
 

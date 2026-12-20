@@ -258,8 +258,18 @@ bool AAlpenRideRoadBuilderActor::IsNearAnySideRoad(const FVector& WorldPt, float
     return SideRoadComp ? SideRoadComp->IsNearAnySideRoad(WorldPt, ExtraClearanceCm) : false;
 }
 
-bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
-    const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const
+bool AAlpenRideRoadBuilderActor::IsWaterSettled() const
+{
+    return !WaterComp || WaterComp->IsWaterSettled();
+}
+
+bool AAlpenRideRoadBuilderActor::IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const
+{
+    return WaterComp ? WaterComp->IsPointInOrNearWater(WorldPt, MarginCm) : false;
+}
+
+bool AAlpenRideRoadBuilderActor::IsTooCloseToMainRoad(
+    const FVector& WorldPt, float ExtraClearanceCm) const
 {
     const int32 N = CachedRoadCenters.Num();
     if (N < 2 || CurrentRoute.Stations.Num() != N) return false;
@@ -291,6 +301,7 @@ bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
                             115.0,
                             static_cast<double>(FMath::Max(CurrentRoute.Stations[j].RoadWidthM, CurrentRoute.Stations[j + 1].RoadWidthM)) * 50.0);
                         const double MinClear = SegHalfW + static_cast<double>(ExtraClearanceCm);
+                        if (MinClear <= 0.0) continue;
                         if (AlpenRideMath::DistSqPointToSegment2D(P, FVector2D(A.X, A.Y), FVector2D(B.X, B.Y)) < MinClear * MinClear)
                         {
                             return true;
@@ -301,6 +312,13 @@ bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
         }
     }
 
+    return false;
+}
+
+bool AAlpenRideRoadBuilderActor::IsTooCloseToAnyRoad(
+    const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const
+{
+    if (IsTooCloseToMainRoad(WorldPt, ExtraClearanceCm)) return true;
     return IsNearAnySideRoad(WorldPt, ExtraClearanceCm);
 }
 

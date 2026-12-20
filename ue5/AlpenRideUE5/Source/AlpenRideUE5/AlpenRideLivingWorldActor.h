@@ -184,7 +184,10 @@ private:
     TArray<FSwissTrafficVehicle> Vehicles;
     TArray<FAlpineBird> Birds;
     TArray<FAlpineAnimal> Animals;
-    TSet<int32> AttemptedHerdSlots;
+    TMap<int32, int32> HerdSlotNextMember;
+    TMap<int32, int32> HerdSlotHitCount;
+    TMap<int32, int32> HerdSlotRetries;
+    TMap<int32, double> HerdSlotRetryAfterSec;
     FVector TrackedRoadOriginPt = FVector::ZeroVector;
     bool bHasTrackedRoadOrigin = false;
     float WildlifeTimeSec = 0.0f;

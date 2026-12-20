@@ -37,6 +37,7 @@ public:
     int32 GetWaterCount() const { return PendingWaterPolys.Num(); }
     bool IsWaterFetchInFlight() const { return bWaterFetchInFlight; }
     bool IsWaterSettled() const { return LastWaterFetchDistM > -1e8 && !bWaterFetchInFlight && (PendingWaterPolys.Num() == 0 || WaterSettlePasses >= 1); }
+    bool IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Water")
     TObjectPtr<UProceduralMeshComponent> WaterMesh;

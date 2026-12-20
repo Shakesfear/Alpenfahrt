@@ -405,10 +405,84 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     else if (bIsSnowPreset) CloudCover = FMath::Max(CloudCover, 0.82f);
 
     Inst->SetVectorParameterValue(TEXT("WindCloudParams"), FLinearColor(WindSpd, WindDirRad, CloudCover, ElevDeg));
-    Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(ActiveOriginEleM), static_cast<float>(RiderElevationM), 0.0f, 0.0f));
+    double RoadZCm = LastRoadZCm;
+    if (APlayerController* PC = World->GetFirstPlayerController())
+    {
+        if (APawn* Pawn = PC->GetPawn())
+        {
+            RoadZCm = Pawn->GetActorLocation().Z - 165.0;
+            LastRoadZCm = RoadZCm;
+        }
+    }
+    Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(ActiveOriginEleM), static_cast<float>(RiderElevationM), static_cast<float>(RoadZCm), 0.0f));
     // Seasonal hook (Swiss High Summer default; flip Y -> 1.0 for Golden Larch Autumn, Z -> snowline bias cm)
     const float AutumnBlend = (CachedWeather.Preset == TEXT("autumn")) ? 1.0f : 0.0f;
     Inst->SetVectorParameterValue(TEXT("SeasonParams"), FLinearColor(AutumnBlend, AutumnBlend, 0.0f, 1.0f - AutumnBlend * 0.65f));
+    UpdateGwrMapMPC(true);
+}
+
+void AAlpenRideWeatherController::UpdateGwrMapMPC(bool bForce)
+{
+    UWorld* World = GetWorld();
+    if (!World || !WeatherMPC) return;
+    ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(World);
+    if (!Georef) return;
+
+    const double OrigLat = Georef->GetOriginLatitude();
+    const double OrigLon = Georef->GetOriginLongitude();
+    const double OrigEle = Georef->GetOriginHeight();
+    double CurRoadZCm = LastRoadZCm;
+    if (APlayerController* PC = World->GetFirstPlayerController())
+    {
+        if (APawn* Pawn = PC->GetPawn())
+        {
+            CurRoadZCm = Pawn->GetActorLocation().Z - 165.0;
+        }
+    }
+    if (!bForce &&
+        FMath::Abs(OrigLat - LastGwrOriginLat) < 1e-6 &&
+        FMath::Abs(OrigLon - LastGwrOriginLon) < 1e-6 &&
+        FMath::Abs(OrigEle - LastGwrOriginEle) < 0.5 &&
+        FMath::Abs(CurRoadZCm - LastRoadZCm) < 60.0)
+    {
+        return;
+    }
+
+    UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(WeatherMPC);
+    if (!Inst) return;
+
+    LastGwrOriginLat = OrigLat;
+    LastGwrOriginLon = OrigLon;
+    LastGwrOriginEle = OrigEle;
+    LastRoadZCm = CurRoadZCm;
+    Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(OrigEle), static_cast<float>(RiderElevationM), static_cast<float>(CurRoadZCm), 0.0f));
+
+    // Wangen SZ prototype bounds matching scripts/fetch-wangen-gwr.mjs (T_WangenGWR.meta.json)
+    constexpr double MinLat = 47.185;
+    constexpr double MaxLat = 47.198;
+    constexpr double MinLon = 8.874;
+    constexpr double MaxLon = 8.918;
+    constexpr double RefEleM = 424.0;
+
+    const FVector SW = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(MinLon, MinLat, RefEleM));
+    const FVector SE = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(MaxLon, MinLat, RefEleM));
+    const FVector NW = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(MinLon, MaxLat, RefEleM));
+
+    const FVector2D AxisU(SE.X - SW.X, SE.Y - SW.Y);
+    const FVector2D AxisV(NW.X - SW.X, NW.Y - SW.Y);
+    const double LenU2 = FMath::Max(1.0, AxisU.SizeSquared());
+    const double LenV2 = FMath::Max(1.0, AxisV.SizeSquared());
+
+    Inst->SetVectorParameterValue(
+        TEXT("GwrBasisU"),
+        FLinearColor(static_cast<float>(SW.X), static_cast<float>(SW.Y),
+            static_cast<float>(AxisU.X / LenU2), static_cast<float>(AxisU.Y / LenU2)));
+    Inst->SetVectorParameterValue(
+        TEXT("GwrBasisV"),
+        FLinearColor(static_cast<float>(AxisV.X / LenV2), static_cast<float>(AxisV.Y / LenV2),
+            1.0f, 0.0f));
+    UE_LOG(LogTemp, Log, TEXT("[AlpenGWR] Updated MPC basis for Wangen SZ (orig=%.5f,%.5f SW=%.0f,%.0f span=%.0fx%.0f m)"),
+        OrigLat, OrigLon, SW.X, SW.Y, AxisU.Size() * 0.01, AxisV.Size() * 0.01);
 }
 
 void AAlpenRideWeatherController::Tick(float DeltaTime)
@@ -422,6 +496,7 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
     if (!Pawn) return;
 
     const FVector CamPos = Pawn->GetActorLocation();
+    UpdateGwrMapMPC(false);
     // Deferred deterministic SkyLight cubemap recapture AFTER NightSkyDome/Sun/Atmosphere render state updates!
     if (PendingSkyRecaptureFrames > 0)
     {

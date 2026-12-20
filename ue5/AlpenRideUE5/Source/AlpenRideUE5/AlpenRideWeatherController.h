@@ -65,6 +65,7 @@ protected:
 private:
     void BuildStarfieldAndPrecip();
     void UpdateWeatherMPC();
+    void UpdateGwrMapMPC(bool bForce = false);
     void ComputeAlpineSolarAngles(float LocalHour, bool bUseLiveDate, float& OutElevDeg, float& OutAzimDeg) const;
     void ApplyWeather(const FAlpenRideWeatherState& Weather);
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
@@ -91,6 +92,10 @@ private:
     double RouteOriginElevationM = 1175.0;
     double RiderElevationM = 1175.0;
     double LastFogAnchorZ = -1e9;
+    double LastGwrOriginLat = 999.0;
+    double LastGwrOriginLon = 999.0;
+    double LastGwrOriginEle = -99999.0;
+    double LastRoadZCm = 0.0;
     bool bNightStarsVisible = false;
     bool bPrecipActive = false;
     bool bPrecipIsSnow = true;

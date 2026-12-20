@@ -164,8 +164,11 @@ public:
     const TArray<FVector>& GetCachedRoadRights() const { return CachedRoadRights; }
     const TArray<uint8>& GetStationGrounded() const { return StationGrounded; }
     int32 FindStationIndexNearDist(double DistM) const;
+    bool IsTooCloseToMainRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
     bool IsTooCloseToAnyRoad(const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const;
     bool IsNearAnySideRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
+    bool IsWaterSettled() const;
+    bool IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const;
 
 protected:
     virtual void BeginPlay() override;

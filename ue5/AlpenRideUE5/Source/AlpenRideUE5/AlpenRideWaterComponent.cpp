@@ -59,12 +59,14 @@ void UAlpenRideWaterComponent::ReprojectToGeoref(ACesiumGeoreference* Georef)
         for (FPendingWaterPoly& WP : PendingWaterPolys)
         {
             WP.CachedUnrealRing.Reset(WP.Wgs84LonLatEle.Num());
+            WP.CachedBounds2D.Init();
             FVector Sum = FVector::ZeroVector;
             for (const FVector& LLH : WP.Wgs84LonLatEle)
             {
                 const FVector P = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(
                     FVector(LLH.X, LLH.Y, LLH.Z + AlpenRideMath::SwissGeoidUndulationM));
                 WP.CachedUnrealRing.Add(P);
+                WP.CachedBounds2D += FVector2D(P.X, P.Y);
                 Sum += P;
             }
             if (WP.CachedUnrealRing.Num() > 0)
@@ -90,6 +92,73 @@ void UAlpenRideWaterComponent::ReprojectToGeoref(ACesiumGeoreference* Georef)
     }
     if (WaterMesh) WaterMesh->ClearAllMeshSections();
     InvalidateSettle();
+}
+
+bool UAlpenRideWaterComponent::IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const
+{
+    if (PendingWaterPolys.Num() == 0) return false;
+
+    const FVector2D P(WorldPt.X, WorldPt.Y);
+    const double MarginSq = static_cast<double>(MarginCm) * static_cast<double>(MarginCm);
+
+    auto PointInRing2D = [](const FVector2D& Pt, const TArray<FVector>& Ring) -> bool
+    {
+        const int32 N = Ring.Num();
+        if (N < 3) return false;
+        bool bInside = false;
+        for (int32 i = 0, j = N - 1; i < N; j = i++)
+        {
+            const double Yi = Ring[i].Y;
+            const double Yj = Ring[j].Y;
+            if ((Yi > Pt.Y) != (Yj > Pt.Y))
+            {
+                const double InterX = Ring[j].X + (Pt.Y - Yj) * (Ring[i].X - Ring[j].X) / (Yi - Yj);
+                if (Pt.X < InterX) bInside = !bInside;
+            }
+        }
+        return bInside;
+    };
+
+    auto NearRingEdge2D = [](const FVector2D& Pt, const TArray<FVector>& Ring, double MaxDistSq) -> bool
+    {
+        const int32 N = Ring.Num();
+        if (N < 2 || MaxDistSq <= 0.0) return false;
+        for (int32 i = 0, j = N - 1; i < N; j = i++)
+        {
+            if (AlpenRideMath::DistSqPointToSegment2D(
+                    Pt, FVector2D(Ring[j].X, Ring[j].Y), FVector2D(Ring[i].X, Ring[i].Y)) < MaxDistSq)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const FPendingWaterPoly& WP : PendingWaterPolys)
+    {
+        if (WP.CachedUnrealRing.Num() < 3 || !WP.CachedBounds2D.bIsValid) continue;
+        if (WP.CachedBounds2D.ComputeSquaredDistanceToPoint(P) > MarginSq) continue;
+
+        if (PointInRing2D(P, WP.CachedUnrealRing))
+        {
+            // Inside an island hole = dry land unless right at the island's shoreline
+            bool bOnIsland = false;
+            for (const TArray<FVector>& Hole : WP.CachedUnrealHoles)
+            {
+                if (PointInRing2D(P, Hole))
+                {
+                    bOnIsland = !NearRingEdge2D(P, Hole, MarginSq);
+                    break;
+                }
+            }
+            if (!bOnIsland) return true;
+        }
+        else if (NearRingEdge2D(P, WP.CachedUnrealRing, MarginSq))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void UAlpenRideWaterComponent::MaybeTriggerWaterFetch(const FString& RouteId, double RiderDistM, UMaterialInterface* WaterMat)

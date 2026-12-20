@@ -326,6 +326,7 @@ struct FPendingWaterPoly
     TArray<FVector> CachedUnrealRing;
     TArray<TArray<FVector>> CachedUnrealHoles;
     FVector2D FlowDir = FVector2D::ZeroVector; // Normalized (East, North) downstream tangent for rivers/streams
+    FBox2D CachedBounds2D = FBox2D(ForceInit);
     FVector CachedCenter = FVector::ZeroVector;
 };
 

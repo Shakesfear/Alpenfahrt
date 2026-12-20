@@ -515,13 +515,16 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
             bHasTrackedRoadOrigin = true;
             TrackedRoadOriginPt = Centers[0];
             Animals.Reset();
-            AttemptedHerdSlots.Reset();
+            HerdSlotNextMember.Reset();
+            HerdSlotHitCount.Reset();
+            HerdSlotRetries.Reset();
+            HerdSlotRetryAfterSec.Reset();
             LastHerdSeedSlot = INDEX_NONE;
             ClearAllWildlifeInstances();
         }
     }
 
-    // Prune animals far behind or ahead
+    // Prune animals far away OR standing inside newly streamed water polygons!
     const int32 RiderSlot = FMath::FloorToInt(RiderDistanceM / 95.0);
     if (Animals.Num() > 0)
     {
@@ -529,24 +532,33 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
         float DummyW = 250.0f;
         FString RC, Surf, Str;
         double REle = 500.0;
-        if (RB->SampleRouteFrame(RiderDistanceM, RiderPos, RiderFwd, RiderRight, DummyW, RC, Surf, Str, REle))
+        const bool bHaveRiderPos = RB->SampleRouteFrame(RiderDistanceM, RiderPos, RiderFwd, RiderRight, DummyW, RC, Surf, Str, REle);
+        Animals.RemoveAll([&](const FAlpineAnimal& A)
         {
-            Animals.RemoveAll([&](const FAlpineAnimal& A)
+            if (bHaveRiderPos && FVector::DistSquared2D(A.GroundPos, RiderPos) > 42000.0 * 42000.0)
             {
-                return FVector::DistSquared2D(A.GroundPos, RiderPos) > 42000.0 * 42000.0;
-            });
-        }
+                return true;
+            }
+            return RB->IsPointInOrNearWater(A.GroundPos, 400.0f);
+        });
     }
+
+    // Wait until water polygons finish streaming so we never spawn livestock into lakes/rivers blind after a teleport
+    const bool bCanProbeNewHerds = RB->IsWaterSettled();
+    const double NowSec = static_cast<double>(WildlifeTimeSec);
 
     // Incrementally try placing grazing herds along slots [-1 .. +4] around rider (~95 m spacing, max 4 raycasts/frame)
     int32 TracesThisTick = 0;
     FCollisionQueryParams QP(SCENE_QUERY_STAT(AlpenRideAnimalGround), true, this);
     QP.bReturnPhysicalMaterial = false;
     const int32 MaxSlot = FMath::FloorToInt(RouteTotalDistanceM / 95.0);
-    for (int32 Slot = FMath::Max(1, RiderSlot - 1); Slot <= FMath::Min(MaxSlot - 1, RiderSlot + 4) && TracesThisTick < 4; ++Slot)
+    for (int32 Slot = FMath::Max(1, RiderSlot - 1); bCanProbeNewHerds && Slot <= FMath::Min(MaxSlot - 1, RiderSlot + 4) && TracesThisTick < 4; ++Slot)
     {
-        if (AttemptedHerdSlots.Contains(Slot) || Animals.Num() >= 28) continue;
-        AttemptedHerdSlots.Add(Slot);
+        if (Animals.Num() >= 28) break;
+        if (const double* RetryAt = HerdSlotRetryAfterSec.Find(Slot))
+        {
+            if (NowSec < *RetryAt) continue;
+        }
 
         const double SlotDistM = Slot * 95.0 + ((Slot * 29) % 23);
         FVector Pos, Fwd, Right;
@@ -554,17 +566,25 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
         FString RoadClass, Surface, Structure;
         double EleM = 500.0;
         if (!RB->SampleRouteFrame(SlotDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM)) continue;
-        if (Structure == TEXT("tunnel") || Structure == TEXT("bridge")) continue;
+        if (Structure == TEXT("tunnel") || Structure == TEXT("bridge"))
+        {
+            HerdSlotNextMember.Add(Slot, 999);
+            continue;
+        }
+
+        const bool bSheepHerd = (EleM >= 1150.0) && ((Slot % 2) == 0);
+        const int32 HerdCount = bSheepHerd ? 4 : 3;
+        int32 NextM = HerdSlotNextMember.FindRef(Slot);
+        if (NextM >= HerdCount) continue;
 
         const float Side = ((Slot & 1) == 0) ? 1.0f : -1.0f;
         const float BaseOffM = 14.0f + ((Slot * 17) % 22);
         const int32 CenterIdx = RB->FindStationIndexNearDist(SlotDistM);
-        const bool bSheepHerd = (EleM >= 1150.0) && ((Slot % 2) == 0);
-        const int32 HerdCount = bSheepHerd ? 4 : 3;
+        int32& HitCount = HerdSlotHitCount.FindOrAdd(Slot);
 
-        for (int32 m = 0; m < HerdCount && TracesThisTick < 4; ++m)
+        for (; NextM < HerdCount && TracesThisTick < 4; ++NextM)
         {
-            const uint32 H = static_cast<uint32>(Slot * 73856093 ^ m * 19349663);
+            const uint32 H = static_cast<uint32>(Slot * 73856093 ^ NextM * 19349663);
             const float AlongM = ((H & 0xFFu) / 255.0f - 0.5f) * 18.0f;
             const float LatM = BaseOffM + (((H >> 8) & 0xFFu) / 255.0f) * 12.0f;
             const FVector Probe = Pos + Fwd * (AlongM * 100.0f) + Right * (Side * LatM * 100.0f);
@@ -578,7 +598,9 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
             {
                 continue;
             }
+            ++HitCount;
             if (Hit.ImpactNormal.Z < 0.80f) continue;
+            if (RB->IsPointInOrNearWater(Hit.Location, 550.0f)) continue;
             if (RB->IsTooCloseToAnyRoad(Hit.Location, CenterIdx, 420.0f)) continue;
 
             FAlpineAnimal A;
@@ -588,9 +610,29 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
                 ? (0.90f + ((H >> 24) & 0x1Fu) / 31.0f * 0.24f)
                 : (0.92f + ((H >> 24) & 0x1Fu) / 31.0f * 0.22f);
             A.GrazePhase = ((H >> 12) & 0xFFu) / 255.0f * 6.283f;
-            A.GrazeSpeed = 0.25f + (m % 3) * 0.09f;
+            A.GrazeSpeed = 0.25f + (NextM % 3) * 0.09f;
             A.Kind = bSheepHerd ? 2 : static_cast<uint8>((H >> 4) & 1u);
             Animals.Add(A);
+        }
+
+        if (NextM >= HerdCount && HitCount == 0)
+        {
+            // Zero Cesium terrain hits (tiles likely still streaming after a jump): retry up to 3 times!
+            int32& Retries = HerdSlotRetries.FindOrAdd(Slot);
+            if (Retries < 3)
+            {
+                ++Retries;
+                HerdSlotNextMember.Add(Slot, 0);
+                HerdSlotRetryAfterSec.Add(Slot, NowSec + 1.5);
+            }
+            else
+            {
+                HerdSlotNextMember.Add(Slot, HerdCount);
+            }
+        }
+        else
+        {
+            HerdSlotNextMember.Add(Slot, NextM);
         }
     }
 
@@ -728,7 +770,10 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     SeedTrafficAroundRider(0.0);
     SeedBirdsAroundRider(0.0);
     Animals.Reset();
-    AttemptedHerdSlots.Reset();
+    HerdSlotNextMember.Reset();
+    HerdSlotHitCount.Reset();
+    HerdSlotRetries.Reset();
+    HerdSlotRetryAfterSec.Reset();
     bHasTrackedRoadOrigin = false;
     ClearAllWildlifeInstances();
 }
@@ -762,7 +807,10 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         SeedTrafficAroundRider(RiderDistanceM);
         SeedBirdsAroundRider(RiderDistanceM);
         Animals.Reset();
-        AttemptedHerdSlots.Reset();
+        HerdSlotNextMember.Reset();
+    HerdSlotHitCount.Reset();
+    HerdSlotRetries.Reset();
+    HerdSlotRetryAfterSec.Reset();
         ClearAllWildlifeInstances();
         PacerDistanceM = FMath::Clamp(RiderDistanceM + 45.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
     }
