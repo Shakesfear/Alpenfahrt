@@ -76,6 +76,7 @@ struct FAlpenRideRiderPose
     UPROPERTY(BlueprintReadOnly) bool bShowTraffic = true;
     UPROPERTY(BlueprintReadOnly) bool bShowOtherRiders = true;
     UPROPERTY(BlueprintReadOnly) bool bShowPrGhost = false;
+    UPROPERTY(BlueprintReadOnly) bool bShowCows = true;
     UPROPERTY(BlueprintReadOnly) double PrGhostDistM = -1.0;
     UPROPERTY(BlueprintReadOnly) float PrGhostSpeedMs = 0.0f;
 };

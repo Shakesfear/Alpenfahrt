@@ -145,15 +145,37 @@ namespace AlpenRideMath
         }
     }
 
+    // Centripetal Catmull-Rom (alpha = 0.5, Barry-Goldman): mathematically cusp- and loop-free on uneven station gaps!
     inline FVector EvalCatmullRomXYLinearZ(
         const FVector& P0, const FVector& P1, const FVector& P2, const FVector& P3, double T)
     {
-        const double T2 = T * T;
-        const double T3 = T2 * T;
-        const double X = 0.5 * ((2.0 * P1.X) + (-P0.X + P2.X) * T + (2.0 * P0.X - 5.0 * P1.X + 4.0 * P2.X - P3.X) * T2 + (-P0.X + 3.0 * P1.X - 3.0 * P2.X + P3.X) * T3);
-        const double Y = 0.5 * ((2.0 * P1.Y) + (-P0.Y + P2.Y) * T + (2.0 * P0.Y - 5.0 * P1.Y + 4.0 * P2.Y - P3.Y) * T2 + (-P0.Y + 3.0 * P1.Y - 3.0 * P2.Y + P3.Y) * T3);
+        const FVector2D Q0(P0.X, P0.Y);
+        const FVector2D Q1(P1.X, P1.Y);
+        const FVector2D Q2(P2.X, P2.Y);
+        const FVector2D Q3(P3.X, P3.Y);
+
+        const double D12 = FVector2D::Distance(Q1, Q2);
         const double Z = FMath::Lerp(P1.Z, P2.Z, T);
-        return FVector(X, Y, Z);
+        if (D12 < 50.0)
+        {
+            return FVector(FMath::Lerp(P1.X, P2.X, T), FMath::Lerp(P1.Y, P2.Y, T), Z);
+        }
+
+        const double D01 = FMath::Max(1.0, FVector2D::Distance(Q0, Q1));
+        const double D23 = FMath::Max(1.0, FVector2D::Distance(Q2, Q3));
+        const double T0 = 0.0;
+        const double T1 = T0 + FMath::Sqrt(D01);
+        const double T2 = T1 + FMath::Sqrt(D12);
+        const double T3 = T2 + FMath::Sqrt(D23);
+        const double U = FMath::Lerp(T1, T2, T);
+
+        const FVector2D A1 = Q0 * ((T1 - U) / (T1 - T0)) + Q1 * ((U - T0) / (T1 - T0));
+        const FVector2D A2 = Q1 * ((T2 - U) / (T2 - T1)) + Q2 * ((U - T1) / (T2 - T1));
+        const FVector2D A3 = Q2 * ((T3 - U) / (T3 - T2)) + Q3 * ((U - T2) / (T3 - T2));
+        const FVector2D B1 = A1 * ((T2 - U) / (T2 - T0)) + A2 * ((U - T0) / (T2 - T0));
+        const FVector2D B2 = A2 * ((T3 - U) / (T3 - T1)) + A3 * ((U - T1) / (T3 - T1));
+        const FVector2D C  = B1 * ((T2 - U) / (T2 - T1)) + B2 * ((U - T1) / (T2 - T1));
+        return FVector(C.X, C.Y, Z);
     }
 
     inline double DistSqPointToSegment2D(const FVector2D& P, const FVector2D& A, const FVector2D& B)

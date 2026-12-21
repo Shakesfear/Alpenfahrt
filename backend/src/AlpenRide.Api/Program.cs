@@ -140,6 +140,7 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
      .AllowAnyHeader()));
 
 builder.Services.AddSingleton(_ => new AppDatabase(dbPath));
+builder.Services.AddSingleton(_ => new GwrTileService(dataDir));
 builder.Services.AddSingleton(_ =>
 {
     var handler = new SocketsHttpHandler
@@ -615,6 +616,21 @@ app.MapGet("/api/routes/{id}/buildings", (string id, AppDatabase database) =>
     if (route == null) return Results.NotFound(new { error = "Route not found" });
     // Swiss routes stream official swisstopo swissBUILDINGS3D 3D Tiles directly
     return Results.Json(new { buildings = Array.Empty<BuildingFootprint>(), source = "swiss3d" }, AlpenJson.Options);
+});
+
+// Nationwide BFS GWR (OPEN-BY) building attribute tile API (data/gwr-ch-index.sqlite, separate from cycling-cache.sqlite)
+app.MapGet("/api/gwr/status", (GwrTileService gwrSvc) => Results.Json(gwrSvc.GetStatus(), AlpenJson.Options));
+app.MapGet("/api/gwr/tile", (double lat, double lon, double? halfM, int? size, HttpContext ctx, GwrTileService gwrSvc) =>
+{
+    var tile = gwrSvc.BuildTile(lat, lon, halfM ?? 1280.0, size ?? 1024);
+    if (tile == null) return Results.NotFound(new { error = "GWR index unavailable or out of Swiss bounds" });
+    ctx.Response.Headers["X-Gwr-MinLat"] = tile.MinLat.ToString("F7", System.Globalization.CultureInfo.InvariantCulture);
+    ctx.Response.Headers["X-Gwr-MaxLat"] = tile.MaxLat.ToString("F7", System.Globalization.CultureInfo.InvariantCulture);
+    ctx.Response.Headers["X-Gwr-MinLon"] = tile.MinLon.ToString("F7", System.Globalization.CultureInfo.InvariantCulture);
+    ctx.Response.Headers["X-Gwr-MaxLon"] = tile.MaxLon.ToString("F7", System.Globalization.CultureInfo.InvariantCulture);
+    ctx.Response.Headers["X-Gwr-Size"] = tile.Size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    ctx.Response.Headers["X-Gwr-Count"] = tile.BuildingCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    return Results.File(tile.RgbaBytes, "application/octet-stream");
 });
 
 // Phase B2 Heavy-Compute Binary Terrain Endpoint: decodes Quantized Mesh + 4-pass conforming corridor carving + normals in C#!

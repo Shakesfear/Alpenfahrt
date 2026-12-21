@@ -506,6 +506,18 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
     UWorld* World = GetWorld();
     if (!RB || !World || !CowBodyBrownISM || !CowBodyCreamISM || !SheepBodyWhiteISM) return;
 
+    if (!bShowCows)
+    {
+        if (CowBodyBrownISM->GetInstanceCount() > 0) CowBodyBrownISM->ClearInstances();
+        if (CowBodyCreamISM->GetInstanceCount() > 0) CowBodyCreamISM->ClearInstances();
+        if (AnimalHeadBrownISM && AnimalHeadBrownISM->GetInstanceCount() > 0) AnimalHeadBrownISM->ClearInstances();
+        if (AnimalHeadCreamISM && AnimalHeadCreamISM->GetInstanceCount() > 0) AnimalHeadCreamISM->ClearInstances();
+        if (AnimalLegDarkISM && AnimalLegDarkISM->GetInstanceCount() > 0) AnimalLegDarkISM->ClearInstances();
+        if (CowBellBrassISM && CowBellBrassISM->GetInstanceCount() > 0) CowBellBrassISM->ClearInstances();
+        if (SheepBodyWhiteISM->GetInstanceCount() > 0) SheepBodyWhiteISM->ClearInstances();
+        return;
+    }
+
     // Detect floating-origin rebases even when rider distance barely moved
     const TArray<FVector>& Centers = RB->GetCachedRoadCenters();
     if (Centers.Num() > 0)
@@ -785,6 +797,7 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
     RiderSpeedMs = Pose.SpeedMs;
     bShowTraffic = Pose.bShowTraffic;
     bShowOtherRiders = Pose.bShowOtherRiders;
+    bShowCows = Pose.bShowCows;
     bShowPrGhost = Pose.bShowPrGhost && !Pose.bWorkoutActive && Pose.PrGhostDistM >= 0.0;
     TargetPrGhostDistM = Pose.PrGhostDistM;
     PrGhostSpeedMs = Pose.PrGhostSpeedMs;

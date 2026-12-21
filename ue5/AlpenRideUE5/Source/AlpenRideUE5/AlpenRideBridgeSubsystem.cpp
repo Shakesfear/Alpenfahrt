@@ -275,11 +275,13 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
         LatestPose.bShowTraffic = true;
         LatestPose.bShowOtherRiders = true;
         LatestPose.bShowPrGhost = false;
+        LatestPose.bShowCows = true;
         LatestPose.PrGhostDistM = -1.0;
         LatestPose.PrGhostSpeedMs = 0.0f;
         Root->TryGetBoolField(TEXT("showTraffic"), LatestPose.bShowTraffic);
         Root->TryGetBoolField(TEXT("showOtherRiders"), LatestPose.bShowOtherRiders);
         Root->TryGetBoolField(TEXT("showPrGhost"), LatestPose.bShowPrGhost);
+        Root->TryGetBoolField(TEXT("showCows"), LatestPose.bShowCows);
         if (Root->TryGetNumberField(TEXT("prGhostDistM"), WkNum))
             LatestPose.PrGhostDistM = WkNum;
         if (Root->TryGetNumberField(TEXT("prGhostSpeedMs"), WkNum))

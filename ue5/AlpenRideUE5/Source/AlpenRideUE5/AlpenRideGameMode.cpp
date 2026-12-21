@@ -297,6 +297,7 @@ void AAlpenRideGameMode::StartPlay()
         WeatherCtrl->SkyAtmosphere = SkyAtmo;
         WeatherCtrl->HeightFog = Fog;
         WeatherCtrl->PostProcessVolume = PPV;
+        WeatherCtrl->InitGwrStreaming(SwissBuildings);
         WeatherCtrl->ApplyCurrentWeather();
     }
 

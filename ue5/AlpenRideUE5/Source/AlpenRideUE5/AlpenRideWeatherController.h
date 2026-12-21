@@ -14,6 +14,8 @@ class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 class UMaterialParameterCollection;
 class UMaterialInstanceDynamic;
+class UTexture2D;
+class ACesium3DTileset;
 
 /**
  * Live-drives UE5 DirectionalLight (Swiss latitude solar arc + Golden Hour + Alpine Night),
@@ -57,6 +59,7 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> PrecipISM;
 
     void ApplyCurrentWeather();
+    void InitGwrStreaming(ACesium3DTileset* BuildingsTileset);
 
 protected:
     virtual void BeginPlay() override;
@@ -66,6 +69,7 @@ private:
     void BuildStarfieldAndPrecip();
     void UpdateWeatherMPC();
     void UpdateGwrMapMPC(bool bForce = false);
+    void MaybeFetchGwrTile(double Lat, double Lon);
     void ComputeAlpineSolarAngles(float LocalHour, bool bUseLiveDate, float& OutElevDeg, float& OutAzimDeg) const;
     void ApplyWeather(const FAlpenRideWeatherState& Weather);
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
@@ -82,6 +86,23 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMaterialInterface> RainStreakMat;
+
+    UPROPERTY()
+    TObjectPtr<UTexture2D> GwrRuntimeTex;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> GwrBuildingsMID;
+
+    bool bHasGwrTile = false;
+    bool bGwrFetchInFlight = false;
+    double LastGwrFetchLat = 999.0;
+    double LastGwrFetchLon = 999.0;
+    double GwrMinLat = 47.185;
+    double GwrMaxLat = 47.198;
+    double GwrMinLon = 8.874;
+    double GwrMaxLon = 8.918;
+    double GwrRefEleM = 424.0;
+    uint32 GwrRequestGen = 0;
 
     bool bHasSkyDome = false;
     int32 PendingSkyRecaptureFrames = 0;

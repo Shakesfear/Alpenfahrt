@@ -942,6 +942,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
 
             const FVector& C0 = SubCenters[k];
             const FVector& C1 = SubCenters[k + 1];
+            if (FVector::DistSquared2D(C0, C1) < 100.0) continue;
             const FVector& R0 = SubRights[k];
             const FVector& R1 = SubRights[k + 1];
             const float HalfW0 = SubHalfW[k];
@@ -1023,6 +1024,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
 
             const FVector& C0 = SubCenters[k];
             const FVector& C1 = SubCenters[k + 1];
+            if (FVector::DistSquared2D(C0, C1) < 100.0) continue;
             const FVector& R0 = SubRights[k];
             const FVector& R1 = SubRights[k + 1];
             const float HalfW0 = SubHalfW[k];
@@ -1119,6 +1121,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
 
             const FVector& C0 = SubCenters[k];
             const FVector& C1 = SubCenters[k + 1];
+            if (FVector::DistSquared2D(C0, C1) < 100.0) continue;
             const FVector& R0 = SubRights[k];
             const FVector& R1 = SubRights[k + 1];
             const float TunHW0 = SubHalfW[k] + 68.0f;
@@ -1244,6 +1247,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
 
             const FVector& C0 = SubCenters[k];
             const FVector& C1 = SubCenters[k + 1];
+            if (FVector::DistSquared2D(C0, C1) < 100.0) continue;
             const FVector& R0 = SubRights[k];
             const FVector& R1 = SubRights[k + 1];
             const double Dist0 = SubDistM[k];

@@ -1,6 +1,13 @@
 #include "AlpenRideWeatherController.h"
 #include "AlpenRideBridgeSubsystem.h"
+#include "AlpenRideMathHelpers.h"
 #include "CesiumGeoreference.h"
+#include "Cesium3DTileset.h"
+#include "Engine/Texture2D.h"
+#include "HttpModule.h"
+#include "Interfaces/IHttpRequest.h"
+#include "Interfaces/IHttpResponse.h"
+#include "Async/Async.h"
 #include "Engine/DirectionalLight.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/SkyLight.h"
@@ -261,13 +268,148 @@ void AAlpenRideWeatherController::ApplyCurrentWeather()
     ApplyWeather(CachedWeather);
 }
 
+void AAlpenRideWeatherController::InitGwrStreaming(ACesium3DTileset* BuildingsTileset)
+{
+    if (!BuildingsTileset) return;
+    constexpr int32 TexSize = 1024;
+    if (!GwrRuntimeTex)
+    {
+        GwrRuntimeTex = UTexture2D::CreateTransient(TexSize, TexSize, PF_R8G8B8A8, TEXT("GwrRuntimeAttrTex"));
+        if (GwrRuntimeTex)
+        {
+            GwrRuntimeTex->SRGB = false;
+            GwrRuntimeTex->Filter = TF_Nearest;
+            GwrRuntimeTex->AddressX = TA_Clamp;
+            GwrRuntimeTex->AddressY = TA_Clamp;
+            GwrRuntimeTex->NeverStream = true;
+            if (FTexturePlatformData* PlatformData = GwrRuntimeTex->GetPlatformData())
+            {
+                if (PlatformData->Mips.Num() > 0)
+                {
+                    FTexture2DMipMap& Mip = PlatformData->Mips[0];
+                    if (void* Data = Mip.BulkData.Lock(LOCK_READ_WRITE))
+                    {
+                        FMemory::Memzero(Data, TexSize * TexSize * 4);
+                    }
+                    Mip.BulkData.Unlock();
+                }
+            }
+            GwrRuntimeTex->UpdateResource();
+        }
+    }
+
+    if (UMaterialInterface* BaseMat = BuildingsTileset->GetMaterial())
+    {
+        GwrBuildingsMID = UMaterialInstanceDynamic::Create(BaseMat, BuildingsTileset);
+        if (GwrBuildingsMID && GwrRuntimeTex)
+        {
+            GwrBuildingsMID->SetTextureParameterValue(TEXT("GwrAttrTex"), GwrRuntimeTex);
+            BuildingsTileset->SetMaterial(GwrBuildingsMID);
+            UE_LOG(LogTemp, Log, TEXT("[AlpenGWR] Bound live nationwide GwrAttrTex (1024x1024 PF_R8G8B8A8) to swissBUILDINGS3D!"));
+        }
+    }
+
+    bHasGwrTile = false;
+    LastGwrFetchLat = 999.0;
+    LastGwrFetchLon = 999.0;
+}
+
+void AAlpenRideWeatherController::MaybeFetchGwrTile(double Lat, double Lon)
+{
+    if (!GwrRuntimeTex || bGwrFetchInFlight) return;
+    if (Lat < 45.7 || Lat > 47.9 || Lon < 5.8 || Lon > 10.6) return;
+
+    if (bHasGwrTile)
+    {
+        const double DLatM = (Lat - LastGwrFetchLat) * 111320.0;
+        const double DLonM = (Lon - LastGwrFetchLon) * 111320.0 * FMath::Max(0.2, FMath::Cos(FMath::DegreesToRadians(Lat)));
+        if (DLatM * DLatM + DLonM * DLonM < 550.0 * 550.0) return;
+    }
+
+    bGwrFetchInFlight = true;
+    LastGwrFetchLat = Lat;
+    LastGwrFetchLon = Lon;
+    const uint32 ReqGen = ++GwrRequestGen;
+    const double RefEle = RiderElevationM;
+
+    const FString Url = FString::Printf(
+        TEXT("%s/api/gwr/tile?lat=%.6f&lon=%.6f&halfM=1280&size=1024"),
+        *AlpenRideMath::GetApiBaseUrl(), Lat, Lon);
+
+    TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+    Req->SetURL(Url);
+    Req->SetVerb(TEXT("GET"));
+    Req->SetTimeout(12.0f);
+
+    TWeakObjectPtr<AAlpenRideWeatherController> WeakSelf(this);
+    Req->OnProcessRequestComplete().BindLambda(
+        [WeakSelf, ReqGen, RefEle](FHttpRequestPtr, FHttpResponsePtr Resp, bool bOk)
+        {
+            const bool bValid = bOk && Resp.IsValid() && Resp->GetResponseCode() == 200;
+            TArray<uint8> Bytes;
+            double MinLat = 0, MaxLat = 0, MinLon = 0, MaxLon = 0;
+            int32 Size = 0, Count = 0;
+            if (bValid)
+            {
+                MinLat = FCString::Atod(*Resp->GetHeader(TEXT("X-Gwr-MinLat")));
+                MaxLat = FCString::Atod(*Resp->GetHeader(TEXT("X-Gwr-MaxLat")));
+                MinLon = FCString::Atod(*Resp->GetHeader(TEXT("X-Gwr-MinLon")));
+                MaxLon = FCString::Atod(*Resp->GetHeader(TEXT("X-Gwr-MaxLon")));
+                Size = FCString::Atoi(*Resp->GetHeader(TEXT("X-Gwr-Size")));
+                Count = FCString::Atoi(*Resp->GetHeader(TEXT("X-Gwr-Count")));
+                Bytes = Resp->GetContent();
+            }
+
+            AsyncTask(ENamedThreads::GameThread,
+                [WeakSelf, ReqGen, RefEle, bValid, MinLat, MaxLat, MinLon, MaxLon, Size, Count, Data = MoveTemp(Bytes)]() mutable
+                {
+                    AAlpenRideWeatherController* Self = WeakSelf.Get();
+                    if (!Self || Self->GwrRequestGen != ReqGen) return;
+                    Self->bGwrFetchInFlight = false;
+
+                    if (!bValid || !Self->GwrRuntimeTex || Size != 1024 || Data.Num() != 1024 * 1024 * 4)
+                    {
+                        return;
+                    }
+                    if (FTexturePlatformData* PlatformData = Self->GwrRuntimeTex->GetPlatformData())
+                    {
+                        if (PlatformData->Mips.Num() > 0)
+                        {
+                            FTexture2DMipMap& Mip = PlatformData->Mips[0];
+                            if (void* Dest = Mip.BulkData.Lock(LOCK_READ_WRITE))
+                            {
+                                FMemory::Memcpy(Dest, Data.GetData(), Data.Num());
+                            }
+                            Mip.BulkData.Unlock();
+                            Self->GwrRuntimeTex->UpdateResource();
+                        }
+                    }
+
+                    Self->GwrMinLat = MinLat;
+                    Self->GwrMaxLat = MaxLat;
+                    Self->GwrMinLon = MinLon;
+                    Self->GwrMaxLon = MaxLon;
+                    Self->GwrRefEleM = RefEle;
+                    Self->bHasGwrTile = true;
+                    Self->UpdateGwrMapMPC(true);
+                    UE_LOG(LogTemp, Log, TEXT("[AlpenGWR] Streamed live GWR tile (%.5f,%.5f..%.5f,%.5f): %d real Swiss buildings"),
+                        MinLat, MinLon, MaxLat, MaxLon, Count);
+                });
+        });
+    Req->ProcessRequest();
+}
+
 void AAlpenRideWeatherController::HandleRouteLoaded(const FAlpenRideRouteData& Route)
 {
     RouteOriginLat = Route.OriginLat;
     RouteOriginLon = Route.OriginLon;
     RouteOriginElevationM = Route.OriginElevationM;
     RiderElevationM = Route.OriginElevationM;
+    bHasGwrTile = false;
+    LastGwrFetchLat = 999.0;
+    LastGwrFetchLon = 999.0;
     ApplyWeather(CachedWeather);
+    MaybeFetchGwrTile(Route.OriginLat, Route.OriginLon);
 }
 
 void AAlpenRideWeatherController::ComputeAlpineSolarAngles(
@@ -316,6 +458,7 @@ void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& P
 {
     const double PrevEleM = RiderElevationM;
     RiderElevationM = Pose.ElevationM;
+    MaybeFetchGwrTile(Pose.Latitude, Pose.Longitude);
     // Re-evaluate snowline / rain-vs-snow transition when climbing or descending significantly
     if (FMath::Abs(RiderElevationM - PrevEleM) > 25.0)
     {
@@ -457,16 +600,17 @@ void AAlpenRideWeatherController::UpdateGwrMapMPC(bool bForce)
     LastRoadZCm = CurRoadZCm;
     Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(OrigEle), static_cast<float>(RiderElevationM), static_cast<float>(CurRoadZCm), 0.0f));
 
-    // Wangen SZ prototype bounds matching scripts/fetch-wangen-gwr.mjs (T_WangenGWR.meta.json)
-    constexpr double MinLat = 47.185;
-    constexpr double MaxLat = 47.198;
-    constexpr double MinLon = 8.874;
-    constexpr double MaxLon = 8.918;
-    constexpr double RefEleM = 424.0;
+    // Live nationwide GWR tile bounds (falls back cleanly to procedural archetypes when bHasGwrTile=false!)
+    if (!bHasGwrTile)
+    {
+        Inst->SetVectorParameterValue(TEXT("GwrBasisU"), FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+        Inst->SetVectorParameterValue(TEXT("GwrBasisV"), FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+        return;
+    }
 
-    const FVector SW = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(MinLon, MinLat, RefEleM));
-    const FVector SE = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(MaxLon, MinLat, RefEleM));
-    const FVector NW = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(MinLon, MaxLat, RefEleM));
+    const FVector SW = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(GwrMinLon, GwrMinLat, GwrRefEleM));
+    const FVector SE = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(GwrMaxLon, GwrMinLat, GwrRefEleM));
+    const FVector NW = Georef->TransformLongitudeLatitudeHeightPositionToUnreal(FVector(GwrMinLon, GwrMaxLat, GwrRefEleM));
 
     const FVector2D AxisU(SE.X - SW.X, SE.Y - SW.Y);
     const FVector2D AxisV(NW.X - SW.X, NW.Y - SW.Y);
@@ -481,8 +625,6 @@ void AAlpenRideWeatherController::UpdateGwrMapMPC(bool bForce)
         TEXT("GwrBasisV"),
         FLinearColor(static_cast<float>(AxisV.X / LenV2), static_cast<float>(AxisV.Y / LenV2),
             1.0f, 0.0f));
-    UE_LOG(LogTemp, Log, TEXT("[AlpenGWR] Updated MPC basis for Wangen SZ (orig=%.5f,%.5f SW=%.0f,%.0f span=%.0fx%.0f m)"),
-        OrigLat, OrigLon, SW.X, SW.Y, AxisU.Size() * 0.01, AxisV.Size() * 0.01);
 }
 
 void AAlpenRideWeatherController::Tick(float DeltaTime)

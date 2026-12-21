@@ -214,6 +214,7 @@ private:
     bool bShowTraffic = true;
     bool bShowOtherRiders = true;
     bool bShowPrGhost = false;
+    bool bShowCows = true;
     bool bGhostCurrentlyVisible = false;
     double TargetPrGhostDistM = -1.0;
     double SmoothPrGhostDistM = -1.0;

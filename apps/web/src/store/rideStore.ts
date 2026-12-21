@@ -110,6 +110,7 @@ interface WorldVisibilityPrefs {
   showTraffic: boolean;
   showOtherRiders: boolean;
   showPrGhost: boolean;
+  showCows: boolean;
   conditionsAffectSpeed: boolean;
 }
 
@@ -122,13 +123,14 @@ function loadWorldPrefs(): WorldVisibilityPrefs {
         showTraffic: typeof p.showTraffic === 'boolean' ? p.showTraffic : true,
         showOtherRiders: typeof p.showOtherRiders === 'boolean' ? p.showOtherRiders : true,
         showPrGhost: typeof p.showPrGhost === 'boolean' ? p.showPrGhost : true,
+        showCows: typeof p.showCows === 'boolean' ? p.showCows : true,
         conditionsAffectSpeed: typeof p.conditionsAffectSpeed === 'boolean' ? p.conditionsAffectSpeed : false,
       };
     }
   } catch {
     // ignore invalid storage
   }
-  return { showTraffic: true, showOtherRiders: true, showPrGhost: true, conditionsAffectSpeed: false };
+  return { showTraffic: true, showOtherRiders: true, showPrGhost: true, showCows: true, conditionsAffectSpeed: false };
 }
 
 function saveWorldPrefs(prefs: WorldVisibilityPrefs): void {
@@ -163,6 +165,7 @@ interface RideStoreState {
   showTraffic: boolean;
   showOtherRiders: boolean;
   showPrGhost: boolean;
+  showCows: boolean;
   conditionsAffectSpeed: boolean;
   graphicsQuality: GraphicsQuality;
   renderEngine: RenderEngineMode;
@@ -193,6 +196,7 @@ interface RideStoreState {
   setShowTraffic: (show: boolean) => void;
   setShowOtherRiders: (show: boolean) => void;
   setShowPrGhost: (show: boolean) => void;
+  setShowCows: (show: boolean) => void;
   setConditionsAffectSpeed: (enabled: boolean) => void;
   setGraphicsQuality: (quality: GraphicsQuality) => void;
   setRenderEngine: (engine: RenderEngineMode) => void;
@@ -226,6 +230,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
   showTraffic: initialWorldPrefs.showTraffic,
   showOtherRiders: initialWorldPrefs.showOtherRiders,
   showPrGhost: initialWorldPrefs.showPrGhost,
+  showCows: initialWorldPrefs.showCows,
   conditionsAffectSpeed: initialWorldPrefs.conditionsAffectSpeed,
   graphicsQuality: 'high',
   renderEngine: 'ue5',
@@ -273,6 +278,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
         showTraffic,
         showOtherRiders: s.showOtherRiders,
         showPrGhost: s.showPrGhost,
+        showCows: s.showCows,
         conditionsAffectSpeed: s.conditionsAffectSpeed,
       });
       return { showTraffic };
@@ -283,6 +289,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
         showTraffic: s.showTraffic,
         showOtherRiders,
         showPrGhost: s.showPrGhost,
+        showCows: s.showCows,
         conditionsAffectSpeed: s.conditionsAffectSpeed,
       });
       return { showOtherRiders };
@@ -293,9 +300,21 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
         showTraffic: s.showTraffic,
         showOtherRiders: s.showOtherRiders,
         showPrGhost,
+        showCows: s.showCows,
         conditionsAffectSpeed: s.conditionsAffectSpeed,
       });
       return { showPrGhost };
+    }),
+  setShowCows: (showCows) =>
+    set((s) => {
+      saveWorldPrefs({
+        showTraffic: s.showTraffic,
+        showOtherRiders: s.showOtherRiders,
+        showPrGhost: s.showPrGhost,
+        showCows,
+        conditionsAffectSpeed: s.conditionsAffectSpeed,
+      });
+      return { showCows };
     }),
   setConditionsAffectSpeed: (conditionsAffectSpeed) =>
     set((s) => {
@@ -303,6 +322,7 @@ export const useRideStore = create<RideStoreState>((set, get) => ({
         showTraffic: s.showTraffic,
         showOtherRiders: s.showOtherRiders,
         showPrGhost: s.showPrGhost,
+        showCows: s.showCows,
         conditionsAffectSpeed,
       });
       return { conditionsAffectSpeed };

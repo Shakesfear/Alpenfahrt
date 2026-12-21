@@ -37,6 +37,7 @@ export interface Ue5RiderPoseMessage {
   showTraffic?: boolean;
   showOtherRiders?: boolean;
   showPrGhost?: boolean;
+  showCows?: boolean;
   prGhostDistM?: number;
   prGhostSpeedMs?: number;
   /** Lightweight BLE/pause diagnostics (ignored by UE5, useful for LAN debugging) */

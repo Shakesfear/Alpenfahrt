@@ -303,6 +303,7 @@ export const App: React.FC = () => {
     showTraffic,
     showOtherRiders,
     showPrGhost,
+    showCows,
     conditionsAffectSpeed,
     graphicsQuality,
     renderEngine,
@@ -332,6 +333,7 @@ export const App: React.FC = () => {
     setShowTraffic,
     setShowOtherRiders,
     setShowPrGhost,
+    setShowCows,
     setConditionsAffectSpeed,
     setGraphicsQuality,
     setRenderEngine,
@@ -856,6 +858,7 @@ export const App: React.FC = () => {
           showTraffic: cur.showTraffic,
           showOtherRiders: cur.showOtherRiders,
           showPrGhost: ghostVisible,
+          showCows: cur.showCows,
           prGhostDistM: ghostVisible && ghost.distanceM !== null ? ghost.distanceM : -1,
           prGhostSpeedMs: ghostVisible ? ghost.speedMs : 0,
           bleState: bleTr.state,
@@ -2393,6 +2396,15 @@ export const App: React.FC = () => {
                 {showOtherRiders ? 'Other Riders: On' : 'Other Riders: Off'}
               </button>
             </div>
+            <button
+              type="button"
+              className={showCows ? 'btn-secondary btn-active' : 'btn-secondary'}
+              style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+              onClick={() => setShowCows(!showCows)}
+              title="Show or hide grazing Swiss cows and Alpine sheep along pastures (saved across rides)"
+            >
+              {showCows ? 'Cows & Sheep: On' : 'Cows & Sheep: Off'}
+            </button>
             <button
               type="button"
               className={showPrGhost && !isWorkoutActive ? 'btn-secondary btn-active' : 'btn-secondary'}
