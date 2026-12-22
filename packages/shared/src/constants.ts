@@ -55,6 +55,11 @@ export const DEFAULT_WEATHER_STATE: WeatherState = {
   cloudCover: 0.25,
   wetness: 0.0,
   timeOfDayHours: 9.5,
+  snowDepthM: 0,
+  snowfallCmH: 0,
+  snowAgeHours: 12,
+  lakeIceFraction: 0,
+  roadClearState: 'dry',
 };
 
 /** Approximate WGS84 bounding box covering Switzerland & Liechtenstein */

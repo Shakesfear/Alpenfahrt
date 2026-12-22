@@ -375,6 +375,24 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             LatestWeather.WindSpeedMs = static_cast<float>((*WObj)->GetNumberField(TEXT("windSpeedMs")));
             LatestWeather.WindFromDeg = static_cast<float>((*WObj)->GetNumberField(TEXT("windFromDeg")));
             LatestWeather.Wetness = static_cast<float>((*WObj)->GetNumberField(TEXT("wetness")));
+            double NumVal = 0.0;
+            LatestWeather.TemperatureC = (*WObj)->TryGetNumberField(TEXT("temperatureC"), NumVal) ? static_cast<float>(NumVal) : 15.0f;
+            LatestWeather.HumidityPct = (*WObj)->TryGetNumberField(TEXT("humidityPct"), NumVal) ? static_cast<float>(NumVal) : 55.0f;
+            LatestWeather.SnowDepthM = (*WObj)->TryGetNumberField(TEXT("snowDepthM"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 5.0f) : 0.0f;
+            LatestWeather.SnowfallCmH = (*WObj)->TryGetNumberField(TEXT("snowfallCmH"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 50.0f) : 0.0f;
+            LatestWeather.SnowAgeHours = (*WObj)->TryGetNumberField(TEXT("snowAgeHours"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 720.0f) : 12.0f;
+            LatestWeather.LakeIceFraction = (*WObj)->TryGetNumberField(TEXT("lakeIceFraction"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 1.0f) : 0.0f;
+            FString ClearState;
+            LatestWeather.RoadClearState = (*WObj)->TryGetStringField(TEXT("roadClearState"), ClearState) && !ClearState.IsEmpty()
+                ? ClearState
+                : TEXT("dry");
+            if (LatestWeather.Preset == TEXT("high_pass_snow") && LatestWeather.SnowDepthM < 0.1f)
+            {
+                LatestWeather.SnowDepthM = 0.85f;
+                LatestWeather.SnowfallCmH = FMath::Max(LatestWeather.SnowfallCmH, 4.5f);
+                LatestWeather.RoadClearState = TEXT("slush");
+                if (LatestWeather.TemperatureC > 0.0f) LatestWeather.TemperatureC = -1.5f;
+            }
             OnWeatherUpdated.Broadcast(LatestWeather);
         }
     }

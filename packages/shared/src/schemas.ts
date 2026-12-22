@@ -112,6 +112,15 @@ export const WeatherPresetSchema = z.enum([
 ]);
 export type WeatherPreset = z.infer<typeof WeatherPresetSchema>;
 
+export const RoadClearStateSchema = z.enum([
+  'dry',
+  'damp_salt',
+  'slush',
+  'packed_snow',
+  'black_ice',
+]);
+export type RoadClearState = z.infer<typeof RoadClearStateSchema>;
+
 export const WeatherStateSchema = z.object({
   preset: WeatherPresetSchema,
   /** Ambient air temperature at reference elevation (Celsius) */
@@ -140,6 +149,20 @@ export const WeatherStateSchema = z.object({
   wetness: z.number().min(0).max(1),
   /** Local Swiss solar time in fractional hours [0..24) */
   timeOfDayHours: z.number().min(0).max(24),
+  /** Total ground snowpack depth in meters [0..5] */
+  snowDepthM: z.number().min(0).max(5).default(0),
+  /** Preceding-hour snowfall rate in cm/h [0..50] */
+  snowfallCmH: z.number().min(0).max(50).default(0),
+  /** Estimated snowpack age in hours since last fresh snowfall [0..720] */
+  snowAgeHours: z.number().min(0).max(720).default(12),
+  /** Lake surface ice fraction [0..1] */
+  lakeIceFraction: z.number().min(0).max(1).default(0),
+  /** Derived winter road surface clearing state */
+  roadClearState: RoadClearStateSchema.default('dry'),
+  /** Optional 0cm soil/road surface temperature (Celsius) */
+  soilTemp0Cm: z.number().min(-40).max(50).optional(),
+  /** Source of snowpack observation ('preset' | 'open-meteo' | 'slf-imis') */
+  snowSource: z.string().optional(),
 });
 export type WeatherState = z.infer<typeof WeatherStateSchema>;
 

@@ -1020,6 +1020,7 @@ export class SceneManager {
         cu.uCloudCover.value,
         cu.uCloudSunDir.value,
         cu.uCloudDaylight.value,
+        this.weather.snowDepthM ?? 0,
       );
       this.computeGrass.setSnowline(this.origin.getOrigin().elevation, this.weather.freezingLevelM);
 

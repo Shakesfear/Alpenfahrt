@@ -553,7 +553,7 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
         SheepWhiteStandISM, SheepWhiteGrazeISM, SheepBlackStandISM, SheepBlackGrazeISM,
     };
 
-    if (!bShowCows)
+    if (!bShowCows || bSnowShelterActive)
     {
         for (UInstancedStaticMeshComponent* C : AllLivestockISMs)
         {
@@ -876,6 +876,19 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
 void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
+    CurrentSnowDepthM = Weather.SnowDepthM;
+    const bool bShelterNow = (Weather.Preset == TEXT("high_pass_snow")) || (Weather.SnowDepthM > 0.15f);
+    if (bShelterNow && !bSnowShelterActive)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter shelter active (snow=%.2fm, preset=%s) — sheltering cows & sheep"),
+            Weather.SnowDepthM, *Weather.Preset);
+    }
+    else if (!bShelterNow && bSnowShelterActive)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter shelter lifted (snow=%.2fm, preset=%s) — grazing resumed"),
+            Weather.SnowDepthM, *Weather.Preset);
+    }
+    bSnowShelterActive = bShelterNow;
 }
 
 void AAlpenRideLivingWorldActor::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)

@@ -534,14 +534,51 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
         ActiveOriginEleM = Georef->GetOriginHeight();
     }
     const float SnowLineZCm = static_cast<float>((EffectiveFreezeM - ActiveOriginEleM) * 100.0);
-    const float SnowAmount = (bIsSnowPreset || (bIsLive && EffectiveFreezeM < 2200.0)) ? 1.0f : 0.85f;
+    const float SnowDepthM = bIsSnowPreset
+        ? FMath::Max(0.85f, CachedWeather.SnowDepthM)
+        : FMath::Clamp(CachedWeather.SnowDepthM, 0.0f, 5.0f);
+    const float SnowAmount = (bIsSnowPreset || (bIsLive && (EffectiveFreezeM < 2200.0 || SnowDepthM > 0.05f))) ? 1.0f : 0.85f;
     const float Wetness = bIsStorm ? 0.92f : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f);
 
     Inst->SetVectorParameterValue(TEXT("SnowParams"), FLinearColor(SnowLineZCm, SnowAmount, Wetness, NightGlow));
 
+    // Phase 0: Continuous physical snowpack, road clear state, winter FX & sun direction vector for aspect melt
+    float RoadPlowStateIdx = 0.0f;
+    if (CachedWeather.RoadClearState == TEXT("damp_salt")) RoadPlowStateIdx = 1.0f;
+    else if (CachedWeather.RoadClearState == TEXT("slush")) RoadPlowStateIdx = 2.0f;
+    else if (CachedWeather.RoadClearState == TEXT("packed_snow")) RoadPlowStateIdx = 3.0f;
+    else if (CachedWeather.RoadClearState == TEXT("black_ice")) RoadPlowStateIdx = 4.0f;
+    else if (bIsSnowPreset) RoadPlowStateIdx = 2.0f;
+
+    const float SlushWetness = (RoadPlowStateIdx == 2.0f)
+        ? FMath::Max(0.62f, Wetness)
+        : ((RoadPlowStateIdx == 1.0f || RoadPlowStateIdx == 4.0f) ? FMath::Max(0.32f, Wetness * 0.85f) : (SnowDepthM > 0.05f ? Wetness * 0.45f : 0.0f));
+    const float SnowAgeFactor = FMath::Clamp((CachedWeather.SnowAgeHours - 2.0f) / 120.0f, 0.0f, 1.0f);
+    Inst->SetVectorParameterValue(TEXT("WinterParams"), FLinearColor(SnowDepthM, SlushWetness, SnowAgeFactor, RoadPlowStateIdx));
+
     // Drive live wind waves on grass/trees/water + dynamic Volumetric Alpine Cloud coverage!
     const float WindSpd = FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f);
     const float WindDirRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+    const float TempC = bIsSnowPreset ? FMath::Min(CachedWeather.TemperatureC, -1.5f) : CachedWeather.TemperatureC;
+    const float SpindriftIntensity = (SnowDepthM > 0.08f)
+        ? FMath::Clamp((WindSpd - 2.5f) / 11.0f, 0.0f, 1.0f) * FMath::Lerp(1.0f, 0.35f, SnowAgeFactor)
+        : 0.0f;
+    const float LakeIceFrac = bIsSnowPreset
+        ? FMath::Max(0.45f, FMath::Clamp(CachedWeather.LakeIceFraction, 0.0f, 1.0f))
+        : FMath::Clamp(CachedWeather.LakeIceFraction, 0.0f, 1.0f);
+    const float BreathIntensity = FMath::Clamp((6.0f - TempC) / 18.0f, 0.0f, 1.0f);
+    const float RimeFrostAmount = (TempC <= 0.0f && (CachedWeather.HumidityPct >= 78.0f || bIsSnowPreset || CachedWeather.SnowfallCmH > 0.1f))
+        ? FMath::Clamp((-TempC / 8.0f) * 0.65f + (CachedWeather.SnowfallCmH > 0.1f ? 0.35f : 0.0f), 0.0f, 1.0f)
+        : 0.0f;
+    Inst->SetVectorParameterValue(TEXT("WinterFXParams"), FLinearColor(SpindriftIntensity, LakeIceFrac, BreathIntensity, RimeFrostAmount));
+
+    FVector ToSunDir(0.0f, -0.78f, 0.62f);
+    if (SunLight)
+    {
+        ToSunDir = -SunLight->GetActorForwardVector().GetSafeNormal();
+    }
+    Inst->SetVectorParameterValue(TEXT("WinterSunDir"), FLinearColor(ToSunDir.X, ToSunDir.Y, ToSunDir.Z, Daylight));
+
     float CloudCover = FMath::Clamp(CachedWeather.CloudCover, 0.0f, 1.0f);
     if (bIsStorm) CloudCover = FMath::Max(CloudCover, 0.92f);
     else if (bIsFog) CloudCover = FMath::Max(CloudCover, 0.72f);

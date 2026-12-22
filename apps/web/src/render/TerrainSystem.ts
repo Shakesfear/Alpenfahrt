@@ -207,6 +207,7 @@ export interface TerrainStatus {
 interface TerrainTslUniforms {
   uOriginElevationM: ReturnType<typeof uniform<number>>;
   uSnowlineM: ReturnType<typeof uniform<number>>;
+  uSnowDepthM: ReturnType<typeof uniform<number>>;
   uWetness: ReturnType<typeof uniform<number>>;
   uCloudTime: ReturnType<typeof uniform<number>>;
   uCloudCover: ReturnType<typeof uniform<number>>;
@@ -405,12 +406,15 @@ function createAlpineTerrainMaterial(
   const hSlope = clamp(slopeMask.mul(1.15).add(rockStrataVal.sub(pbrHeight).mul(0.22).mul(slopeMask)), 0.0, 1.0);
   const rockBlended = mix(groundColor, granite, hSlope.mul(0.92));
 
-  // 3. Dynamic alpine snowline + crisp hash micro-glints (replaces uniform sin/noise blocks)
+  // 3. Dynamic alpine snowline + lightweight aspect-driven melt + crisp hash micro-glints
   const snowNoise = terrFbmTsl(pXZ.mul(0.015)).sub(0.5).mul(180.0);
+  const sunDirXZ = normalize(vec2(uniforms.uCloudSunDir.x, uniforms.uCloudSunDir.z).add(vec2(0.0001, 0.0001)));
+  const sunAspect = clamp(dot(normalize(vec2(wn.x, wn.z).add(vec2(0.0001, 0.0001))), sunDirXZ), float(-1.0), float(1.0));
+  const aspectMeltBias = sunAspect.mul(smoothstep(0.05, 0.45, float(1.0).sub(wn.y))).mul(float(165.0).sub(clamp(uniforms.uSnowDepthM, 0.0, 1.5).mul(55.0)));
   const snowAltMask = smoothstep(
     uniforms.uSnowlineM.sub(140.0),
     uniforms.uSnowlineM.add(120.0),
-    absEle.add(snowNoise),
+    absEle.add(snowNoise).sub(aspectMeltBias),
   );
   const snowMask = snowAltMask.mul(smoothstep(0.58, 0.82, wn.y));
   const snowSparkle = step(0.968, terrHashTsl(floor(positionWorld.xz.mul(7.0)).add(vec2(floor(positionWorld.y.mul(3.5)))))).mul(ultraNear);
@@ -509,6 +513,7 @@ export class TerrainSystem {
     this.uniforms = {
       uOriginElevationM: uniform(1500.0),
       uSnowlineM: uniform(2650.0),
+      uSnowDepthM: uniform(0.0),
       uWetness: uniform(0.0),
       uCloudTime: uniform(0.0),
       uCloudCover: uniform(0.25),
@@ -578,9 +583,11 @@ export class TerrainSystem {
     cloudCover = 0.25,
     sunDir?: THREE.Vector3,
     daylight = 1.0,
+    snowDepthM = 0.0,
   ): void {
     this.uniforms.uOriginElevationM.value = originElevationM;
     this.uniforms.uSnowlineM.value = freezingLevelM + 120;
+    this.uniforms.uSnowDepthM.value = Math.max(0, Math.min(5, snowDepthM));
     this.uniforms.uWetness.value = Math.max(0, Math.min(1, wetness));
     this.uniforms.uCloudTime.value = cloudTime;
     this.uniforms.uCloudCover.value = cloudCover;

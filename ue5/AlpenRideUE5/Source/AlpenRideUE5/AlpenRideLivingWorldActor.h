@@ -228,6 +228,8 @@ private:
     bool bShowOtherRiders = true;
     bool bShowPrGhost = false;
     bool bShowCows = true;
+    float CurrentSnowDepthM = 0.0f;
+    bool bSnowShelterActive = false;
     bool bGhostCurrentlyVisible = false;
     double TargetPrGhostDistM = -1.0;
     double SmoothPrGhostDistM = -1.0;

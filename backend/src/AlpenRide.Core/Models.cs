@@ -115,6 +115,13 @@ public sealed class WeatherState
     public double CloudCover { get; set; } = 0.25;
     public double Wetness { get; set; } = 0;
     public double TimeOfDayHours { get; set; } = 9.5;
+    public double SnowDepthM { get; set; } = 0;
+    public double SnowfallCmH { get; set; } = 0;
+    public double SnowAgeHours { get; set; } = 12;
+    public double LakeIceFraction { get; set; } = 0;
+    public string RoadClearState { get; set; } = "dry";
+    public double? SoilTemp0Cm { get; set; }
+    public string? SnowSource { get; set; }
 }
 
 public sealed class BuildingFootprint
