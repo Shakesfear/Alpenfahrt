@@ -78,6 +78,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<UInstancedStaticMeshComponent> PostBusYellowISM;
 
+    // Phase 3 Swiss municipal orange snowplow (Schneepflug) active when SnowDepthM > 0.15m
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> SnowplowISM;
+
     // Dynamic vehicle headlight beams for the 2 closest oncoming/nearby vehicles at night & inside tunnels!
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<USpotLightComponent> TrafficHeadlightA;
@@ -186,6 +190,7 @@ private:
     void SeedTrafficAroundRider(double CenterDistM);
     void ClearAllTrafficInstances();
     void UpdateTraffic(float DeltaTime);
+    void UpdateSnowplow(float DeltaTime);
     void BuildWildlifeAssets();
     void SeedBirdsAroundRider(double CenterDistM);
     void ClearAllWildlifeInstances();
@@ -232,6 +237,8 @@ private:
     bool bShowPrGhost = false;
     bool bShowCows = true;
     float CurrentSnowDepthM = 0.0f;
+    double SnowplowDistanceM = 85.0;
+    bool bSnowplowSeeded = false;
     bool bSnowShelterActive = false;
     bool bGhostCurrentlyVisible = false;
     double TargetPrGhostDistM = -1.0;

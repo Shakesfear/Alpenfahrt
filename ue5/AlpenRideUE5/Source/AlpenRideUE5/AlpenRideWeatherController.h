@@ -58,6 +58,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
     TObjectPtr<UInstancedStaticMeshComponent> PrecipISM;
 
+    // Phase 3 wind-driven ground spindrift (Schneefegen) & rider cold-air breath vapor
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
+    TObjectPtr<UInstancedStaticMeshComponent> SpindriftISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
+    TObjectPtr<UInstancedStaticMeshComponent> BreathISM;
+
     void ApplyCurrentWeather();
     void InitGwrStreaming(ACesium3DTileset* BuildingsTileset);
 
@@ -125,5 +132,11 @@ private:
     TArray<FVector> PrecipRelOffsets;
     TArray<float> PrecipSpeeds;
     TArray<float> PrecipPhases;
+    TArray<FVector> SpindriftOffsets;
+    TArray<float> SpindriftPhases;
     float PrecipTimeSec = 0.0f;
+    float BreathTimeSec = 0.0f;
+    float RiderPowerW = 0.0f;
+    float CurrentSnowDepthM = 0.0f;
+    bool bWinterFxActive = false;
 };

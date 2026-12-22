@@ -38,6 +38,7 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     CarBodyBlueISM = MakeTrafficISM(TEXT("TrafficBlueCars"), true);
     CarBodyWhiteISM = MakeTrafficISM(TEXT("TrafficWhiteVans"), true);
     PostBusYellowISM = MakeTrafficISM(TEXT("TrafficSwissPostBus"), true);
+    SnowplowISM = MakeTrafficISM(TEXT("TrafficSwissSnowplow"), true);
     PostBusStripeRedISM = MakeTrafficISM(TEXT("TrafficPostBusRedStripe"), false);
     VehicleCabinGlassISM = MakeTrafficISM(TEXT("TrafficCabinGlass"), false);
     VehicleWheelISM = MakeTrafficISM(TEXT("TrafficWheels"), false);
@@ -179,6 +180,13 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         }
         CarBodyWhiteISM->SetStaticMesh(VanMesh);
         PostBusYellowISM->SetStaticMesh(PostBusMesh);
+    }
+    if (SnowplowISM)
+    {
+        if (UStaticMesh* PlowMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSnowplow.SM_SwissSnowplow")))
+        {
+            SnowplowISM->SetStaticMesh(PlowMesh);
+        }
     }
     else
     {
@@ -961,6 +969,7 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     const float SafeDt = FMath::Clamp(DeltaTime, 0.0f, 0.1f);
     WildlifeTimeSec += SafeDt;
     UpdateTraffic(SafeDt);
+    UpdateSnowplow(SafeDt);
     UpdateBirds(SafeDt);
     UpdateAnimals(SafeDt);
     UpdatePacerCyclist(SafeDt);
@@ -1206,6 +1215,54 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
         {
             Beams[b]->SetIntensity(0.0f);
         }
+    }
+}
+
+void AAlpenRideLivingWorldActor::UpdateSnowplow(float DeltaTime)
+{
+    if (!SnowplowISM) return;
+    if (CurrentSnowDepthM <= 0.15f || !bShowTraffic)
+    {
+        if (SnowplowISM->GetInstanceCount() > 0) SnowplowISM->ClearInstances();
+        bSnowplowSeeded = false;
+        return;
+    }
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !bHasRoute) return;
+
+    if (!bSnowplowSeeded || FMath::Abs(SnowplowDistanceM - RiderDistanceM) > 450.0)
+    {
+        SnowplowDistanceM = FMath::Clamp(RiderDistanceM + 92.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
+        bSnowplowSeeded = true;
+    }
+    else
+    {
+        SnowplowDistanceM -= 6.5 * DeltaTime; // Steady oncoming pass plow pass
+        if (SnowplowDistanceM < RiderDistanceM - 160.0)
+        {
+            SnowplowDistanceM = FMath::Clamp(RiderDistanceM + 260.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
+        }
+    }
+
+    FVector Pos, Fwd, Right;
+    float HalfWCm = 250.0f;
+    FString RoadClass, Surface, Structure;
+    double EleM = 500.0;
+    if (!RB->SampleRouteFrame(SnowplowDistanceM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
+    {
+        return;
+    }
+    const FVector GroundCenter = Pos - Right * FMath::Max(62.0f, HalfWCm * 0.42f);
+    const FQuat PlowQ = (-Fwd).Rotation().Quaternion();
+    const FTransform Xf(PlowQ, GroundCenter, FVector(0.92f));
+    if (SnowplowISM->GetInstanceCount() == 1)
+    {
+        SnowplowISM->UpdateInstanceTransform(0, Xf, false, true, true);
+    }
+    else
+    {
+        SnowplowISM->ClearInstances();
+        SnowplowISM->AddInstance(Xf, false);
     }
 }
 

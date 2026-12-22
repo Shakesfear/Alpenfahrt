@@ -680,6 +680,7 @@ void AAlpenRideRoadBuilderActor::HandleWeatherUpdated(const FAlpenRideWeatherSta
     const bool bCrossedPoles = (CurrentSnowDepthM > 0.25f) != (NewDepthM > 0.25f);
     const bool bDepthShifted = FMath::Abs(NewDepthM - CurrentSnowDepthM) >= 0.14f;
     CurrentSnowDepthM = NewDepthM;
+    if (FoliageComp) FoliageComp->SetWinterState(CurrentSnowDepthM);
     if (CurrentSnowDepthM <= 0.08f)
     {
         ClearSnowDeformTexture();
@@ -757,6 +758,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     LastObservedSideRoadVersion = 0;
     if (WaterComp) WaterComp->ResetForRoute(Route.RouteId);
     if (FoliageComp) FoliageComp->ResetForRoute(N, Route.RouteId);
+    if (FoliageComp) FoliageComp->SetWinterState(CurrentSnowDepthM);
 
     ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld());
     if (Georef)

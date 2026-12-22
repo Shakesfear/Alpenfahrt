@@ -28,6 +28,8 @@ public:
 
     void CreateSubobjects(AActor* Owner, USceneComponent* Root);
     void EnsureAssetsLoaded();
+    /** Hides summer grasses/flowers & strips deciduous leaves to bare winter branches when snow > 0.15m. */
+    void SetWinterState(float SnowDepthM);
     void ResetForRoute(int32 StationCount, const FString& RouteId);
     void HandleBigJump(
         int32 StationCount,
@@ -157,6 +159,8 @@ private:
     TArray<uint8> StationGrassSeeded;
     double LastGrassMaxEleM = 2150.0;
     float GrassSettleTimerSec = 0.9f;
+    bool bWinterBareActive = false;
+    TMap<FName, TArray<TObjectPtr<UMaterialInterface>>> SavedSummerDecidMats;
 
     int32 GrassPoolCursors[6] = { 0, 0, 0, 0, 0, 0 };
     int32 GrassVerifyCursor = 0;

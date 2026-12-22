@@ -174,6 +174,72 @@ void UAlpenRideFoliageComponent::EnsureAssetsLoaded()
     AssignMesh(AlpineBoulders, TEXT("/Game/AlpenRide/Foliage/boulder_01/boulder_01_1k/StaticMeshes/boulder_01_1k.boulder_01_1k"));
 }
 
+void UAlpenRideFoliageComponent::SetWinterState(float SnowDepthM)
+{
+    const bool bHideSummerUnderstory = (SnowDepthM > 0.12f);
+    UInstancedStaticMeshComponent* Understory[7] = {
+        GrassClumps, DenseGrassB, MeadowGrassC, TallMeadowD, WildflowersA, WildflowersB, ForestFerns
+    };
+    for (UInstancedStaticMeshComponent* C : Understory)
+    {
+        if (C)
+        {
+            C->SetVisibility(!bHideSummerUnderstory);
+            C->SetHiddenInGame(bHideSummerUnderstory);
+        }
+    }
+
+    const bool bBareNow = (SnowDepthM > 0.15f);
+    if (bBareNow == bWinterBareActive) return;
+    bWinterBareActive = bBareNow;
+
+    UMaterialInterface* BareLeafMat = LoadObject<UMaterialInterface>(
+        nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpenDeciduousBareLeaf.M_AlpenDeciduousBareLeaf"));
+
+    UInstancedStaticMeshComponent* DecidTrees[4] = {
+        BroadleafTreesA, BroadleafTreesB, BeechCanopyTrees, OrchardTrees
+    };
+    for (UInstancedStaticMeshComponent* Comp : DecidTrees)
+    {
+        if (!Comp || !Comp->GetStaticMesh()) continue;
+        const FName Key = Comp->GetFName();
+        const TArray<FStaticMaterial>& Slots = Comp->GetStaticMesh()->GetStaticMaterials();
+        if (bBareNow && BareLeafMat)
+        {
+            if (!SavedSummerDecidMats.Contains(Key))
+            {
+                TArray<TObjectPtr<UMaterialInterface>> Saved;
+                Saved.Reserve(Slots.Num());
+                for (int32 idx = 0; idx < Slots.Num(); ++idx)
+                {
+                    Saved.Add(Comp->GetMaterial(idx));
+                }
+                SavedSummerDecidMats.Add(Key, MoveTemp(Saved));
+            }
+            for (int32 idx = 0; idx < Slots.Num(); ++idx)
+            {
+                const FString SName = Slots[idx].MaterialSlotName.ToString();
+                if (SName.Contains(TEXT("leave"), ESearchCase::IgnoreCase)
+                    || SName.Contains(TEXT("leaf"), ESearchCase::IgnoreCase)
+                    || SName.Contains(TEXT("foliage"), ESearchCase::IgnoreCase)
+                    || SName.Contains(TEXT("twig"), ESearchCase::IgnoreCase))
+                {
+                    Comp->SetMaterial(idx, BareLeafMat);
+                }
+            }
+        }
+        else if (const TArray<TObjectPtr<UMaterialInterface>>* Saved = SavedSummerDecidMats.Find(Key))
+        {
+            for (int32 idx = 0; idx < Saved->Num(); ++idx)
+            {
+                if ((*Saved)[idx]) Comp->SetMaterial(idx, (*Saved)[idx]);
+            }
+        }
+    }
+    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter botany updated: snow=%.2fm bareDeciduous=%d hideSummerGrass=%d"),
+        SnowDepthM, bBareNow ? 1 : 0, bHideSummerUnderstory ? 1 : 0);
+}
+
 FVector UAlpenRideFoliageComponent::GetComponentPivotOffsetLocal(const UInstancedStaticMeshComponent* Comp) const
 {
     if (!Comp) return FVector::ZeroVector;

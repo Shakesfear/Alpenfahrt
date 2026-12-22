@@ -79,6 +79,26 @@ AAlpenRideWeatherController::AAlpenRideWeatherController()
     PrecipISM->bNeverDistanceCull = true;
     PrecipISM->SetBoundsScale(100.0f);
     PrecipISM->SetVisibility(false);
+
+    SpindriftISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("AlpineSpindriftISM"));
+    SpindriftISM->SetupAttachment(Root);
+    SpindriftISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SpindriftISM->SetCastShadow(false);
+    SpindriftISM->bAffectDistanceFieldLighting = false;
+    SpindriftISM->bDisallowNanite = true;
+    SpindriftISM->bNeverDistanceCull = true;
+    SpindriftISM->SetBoundsScale(100.0f);
+    SpindriftISM->SetVisibility(false);
+
+    BreathISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("RiderBreathISM"));
+    BreathISM->SetupAttachment(Root);
+    BreathISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    BreathISM->SetCastShadow(false);
+    BreathISM->bAffectDistanceFieldLighting = false;
+    BreathISM->bDisallowNanite = true;
+    BreathISM->bNeverDistanceCull = true;
+    BreathISM->SetBoundsScale(20.0f);
+    BreathISM->SetVisibility(false);
 }
 
 void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
@@ -212,6 +232,49 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
             InitXforms.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.036f)));
         }
         PrecipISM->AddInstances(InitXforms, false);
+    }
+
+    if ((PrecipQuad || Sphere) && SpindriftISM)
+    {
+        UStaticMesh* Quad = PrecipQuad ? PrecipQuad : Sphere;
+        SpindriftISM->SetStaticMesh(Quad);
+        if (UMaterialInterface* SpinMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpineSpindrift.M_AlpineSpindrift")))
+        {
+            SpindriftISM->SetMaterial(0, SpinMat);
+        }
+        constexpr int32 NumSpin = 96;
+        SpindriftOffsets.Reserve(NumSpin);
+        SpindriftPhases.Reserve(NumSpin);
+        TArray<FTransform> SX;
+        SX.Reserve(NumSpin);
+        for (int32 i = 0; i < NumSpin; ++i)
+        {
+            uint32 h = static_cast<uint32>(i * 747796405u ^ 0x517cc1b7u);
+            h ^= h >> 15;
+            const float X = ((static_cast<float>(h & 0x3FFu) / 1023.0f) - 0.15f) * 2800.0f;
+            const float Y = ((static_cast<float>((h >> 10) & 0x3FFu) / 1023.0f) - 0.5f) * 1400.0f;
+            const float Z = -140.0f + static_cast<float>((h >> 20) & 0xFFu) / 255.0f * 130.0f;
+            SpindriftOffsets.Add(FVector(X, Y, Z));
+            SpindriftPhases.Add(static_cast<float>(h & 0xFFu) * 0.0246f);
+            SX.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(1.8f, 0.35f, 0.35f)));
+        }
+        SpindriftISM->AddInstances(SX, false);
+    }
+
+    if ((PrecipQuad || Sphere) && BreathISM)
+    {
+        BreathISM->SetStaticMesh(PrecipQuad ? PrecipQuad : Sphere);
+        if (UMaterialInterface* BrMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_RiderBreath.M_RiderBreath")))
+        {
+            BreathISM->SetMaterial(0, BrMat);
+        }
+        TArray<FTransform> BX;
+        BX.Reserve(6);
+        for (int32 i = 0; i < 6; ++i)
+        {
+            BX.Add(FTransform(FRotator::ZeroRotator, FVector(120.0f, 0.0f, 20.0f), FVector(0.01f)));
+        }
+        BreathISM->AddInstances(BX, false);
     }
 }
 
@@ -458,6 +521,7 @@ void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& P
 {
     const double PrevEleM = RiderElevationM;
     RiderElevationM = Pose.ElevationM;
+    RiderPowerW = FMath::Max(0.0f, Pose.PowerW);
     MaybeFetchGwrTile(Pose.Latitude, Pose.Longitude);
     // Re-evaluate snowline / rain-vs-snow transition when climbing or descending significantly
     if (FMath::Abs(RiderElevationM - PrevEleM) > 25.0)
@@ -686,9 +750,54 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
         }
     }
     // Keep starfield dome, moon & precipitation box centered cleanly around the cyclist!
-    if (bNightStarsVisible || bPrecipActive)
+    if (bNightStarsVisible || bPrecipActive || bWinterFxActive)
     {
         SetActorLocation(CamPos);
+    }
+
+    if (bWinterFxActive && SpindriftISM && SpindriftOffsets.Num() > 0)
+    {
+        const float WindSpd = FMath::Max(2.2f, FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f));
+        const float WindRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+        const FVector WindDir(-FMath::Sin(WindRad), FMath::Cos(WindRad), 0.0f);
+        const float DriftSpeed = WindSpd * 105.0f;
+        const FRotator RibbonRot = WindDir.Rotation();
+        TArray<FTransform> SX;
+        SX.SetNumUninitialized(SpindriftOffsets.Num());
+        for (int32 i = 0; i < SpindriftOffsets.Num(); ++i)
+        {
+            FVector& P = SpindriftOffsets[i];
+            const float Ph = SpindriftPhases[i];
+            P.X += (WindDir.X * DriftSpeed + FMath::Sin(PrecipTimeSec * 1.4f + Ph) * 35.0f) * DeltaTime;
+            P.Y += (WindDir.Y * DriftSpeed + FMath::Cos(PrecipTimeSec * 1.2f + Ph) * 35.0f) * DeltaTime;
+            if (P.X > 2200.0f) P.X -= 4200.0f; else if (P.X < -2000.0f) P.X += 4200.0f;
+            if (P.Y > 1100.0f) P.Y -= 2200.0f; else if (P.Y < -1100.0f) P.Y += 2200.0f;
+            const float ZBob = P.Z + FMath::Sin(PrecipTimeSec * 2.1f + Ph) * 26.0f;
+            const float Len = 1.6f + (i % 5) * 0.55f + (WindSpd * 0.08f);
+            SX[i] = FTransform(FRotator(0.0f, RibbonRot.Yaw, 90.0f), FVector(P.X, P.Y, ZBob), FVector(Len, 0.55f, 0.28f));
+        }
+        SpindriftISM->BatchUpdateInstancesTransforms(0, SX, false, true, true);
+    }
+
+    if (bWinterFxActive && BreathISM)
+    {
+        BreathTimeSec += DeltaTime;
+        const float EffortRate = FMath::Lerp(0.32f, 0.85f, FMath::Clamp(RiderPowerW / 320.0f, 0.0f, 1.0f));
+        const FVector Fwd = PC->GetControlRotation().Vector().GetSafeNormal();
+        const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+        TArray<FTransform> BX;
+        BX.SetNumUninitialized(6);
+        for (int32 i = 0; i < 6; ++i)
+        {
+            const float Life = FMath::Fmod(BreathTimeSec * EffortRate + static_cast<float>(i) / 6.0f, 1.0f);
+            const float DistFwd = 95.0f + Life * 155.0f;
+            const float LiftZ = -18.0f + Life * 44.0f;
+            const float SideY = FMath::Sin(Life * 5.0f + i) * 8.0f;
+            const float Scale = FMath::Lerp(0.08f, 0.42f, Life) * FMath::Clamp(1.0f - FMath::Max(0.0f, Life - 0.55f) * 2.2f, 0.0f, 1.0f);
+            const FVector LocalPos = Fwd * DistFwd + Right * SideY + FVector(0.0, 0.0, LiftZ);
+            BX[i] = FTransform(Fwd.Rotation(), LocalPos, FVector(FMath::Max(0.005f, Scale)));
+        }
+        BreathISM->BatchUpdateInstancesTransforms(0, BX, false, true, true);
     }
 
     if (bPrecipActive && PrecipISM && PrecipRelOffsets.Num() > 0)
@@ -772,6 +881,10 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     const bool bIsStorm = (Weather.Preset == TEXT("thunderstorm"));
     const bool bIsFog = (Weather.Preset == TEXT("valley_fog"));
     const bool bIsSnow = (Weather.Preset == TEXT("high_pass_snow"));
+    CurrentSnowDepthM = bIsSnow ? FMath::Max(0.85f, Weather.SnowDepthM) : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
+    bWinterFxActive = (CurrentSnowDepthM > 0.12f) || bIsSnow;
+    if (SpindriftISM) SpindriftISM->SetVisibility(bWinterFxActive);
+    if (BreathISM) BreathISM->SetVisibility(bWinterFxActive);
     const bool bIsFoehn = (Weather.Preset == TEXT("foehn"));
     const bool bIsNight = (Weather.Preset == TEXT("alpine_night")) || (Daylight < 0.08f);
 
