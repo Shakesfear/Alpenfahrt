@@ -899,6 +899,46 @@ void AAlpenRideLivingWorldActor::HandleProfileUpdated(const FAlpenRideRiderProfi
     }
 }
 
+void AAlpenRideLivingWorldActor::GetActiveDeformStamps(TArray<FVector4>& OutStamps) const
+{
+    OutStamps.Reset();
+    const AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !bHasRoute) return;
+
+    FVector Pos, Fwd, Right;
+    float HalfWCm = 250.0f;
+    FString RoadClass, Surface, Structure;
+    double EleM = 500.0;
+
+    if (bShowOtherRiders && RB->SampleRouteFrame(PacerDistanceM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM))
+    {
+        const FVector PacerPos = Pos + Right * FMath::Clamp(HalfWCm * 0.25f, 45.0f, 110.0f);
+        OutStamps.Add(FVector4(PacerPos.X, PacerPos.Y, 16.0f, 0.85f));
+    }
+
+    if (bShowTraffic)
+    {
+        for (const FSwissTrafficVehicle& V : Vehicles)
+        {
+            const double RelDistM = V.DistanceM - RiderDistanceM;
+            if (FMath::Abs(RelDistM) > 18.0) continue;
+            if (!RB->SampleRouteFrame(V.DistanceM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM)) continue;
+            const float NormalLane = FMath::Max(65.0f, HalfWCm * 0.32f);
+            const float PassLane = -FMath::Max(95.0f, HalfWCm * 0.34f);
+            const float PassAlpha = 1.0f - FMath::SmoothStep(34.0f, 52.0f, static_cast<float>(FMath::Abs(RelDistM)));
+            const float LaneLatCm = (V.Direction < 0.0f)
+                ? -FMath::Max(125.0f, HalfWCm * 0.48f)
+                : FMath::Lerp(NormalLane, PassLane, PassAlpha);
+            const FVector Center = Pos + Right * LaneLatCm;
+            const float WheelHalf = (V.Style == 3) ? 105.0f : 82.0f;
+            const FVector L = Center - Right * WheelHalf;
+            const FVector R = Center + Right * WheelHalf;
+            OutStamps.Add(FVector4(L.X, L.Y, 24.0f, 1.0f));
+            OutStamps.Add(FVector4(R.X, R.Y, 24.0f, 1.0f));
+        }
+    }
+}
+
 void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);

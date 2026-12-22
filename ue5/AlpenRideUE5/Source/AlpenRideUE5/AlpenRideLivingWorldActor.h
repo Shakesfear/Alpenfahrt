@@ -154,6 +154,9 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Ghost")
     TObjectPtr<UStaticMeshComponent> GhostBeaconMesh;
 
+    /** Returns active wheel-track stamp world points (X, Y, RadiusCm, Strength) for RT_SnowDeform. */
+    void GetActiveDeformStamps(TArray<FVector4>& OutStamps) const;
+
     // Glowing 3D Overhead Workout Section Transition Arch (visible in final 15s before each interval)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Workout")
     TObjectPtr<USceneComponent> WorkoutArchRoot;

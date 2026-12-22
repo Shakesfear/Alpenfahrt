@@ -268,6 +268,37 @@ bool UAlpenRideSideRoadComponent::IsNearAnySideRoad(const FVector& WorldPt, floa
     return false;
 }
 
+bool UAlpenRideSideRoadComponent::IsCrossJunctionAt(const FVector& WorldPt, const FVector& RoadFwd2D, float ExtraClearanceCm) const
+{
+    const FVector2D P(WorldPt.X, WorldPt.Y);
+    const FVector2D RF = FVector2D(RoadFwd2D.X, RoadFwd2D.Y).GetSafeNormal();
+    for (const FPendingSideRoad& SR : PendingSideRoads)
+    {
+        const int32 M = SR.CachedUnrealPts.Num();
+        if (M < 2 || !SR.CachedBounds2D.bIsValid) continue;
+
+        const double SideHalfW = FMath::Max(150.0, static_cast<double>(SR.WidthM) * 50.0);
+        const double MinClear = SideHalfW + static_cast<double>(ExtraClearanceCm);
+        const double MinClearSq = MinClear * MinClear;
+        if (SR.CachedBounds2D.ComputeSquaredDistanceToPoint(P) > MinClearSq) continue;
+
+        for (int32 m = 0; m < M - 1; ++m)
+        {
+            const FVector2D A(SR.CachedUnrealPts[m].X, SR.CachedUnrealPts[m].Y);
+            const FVector2D B(SR.CachedUnrealPts[m + 1].X, SR.CachedUnrealPts[m + 1].Y);
+            if (AlpenRideMath::DistSqPointToSegment2D(P, A, B) < MinClearSq)
+            {
+                const FVector2D SegDir = (B - A).GetSafeNormal();
+                if (RF.IsNearlyZero() || SegDir.IsNearlyZero() || FMath::Abs(FVector2D::DotProduct(SegDir, RF)) < 0.72)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void UAlpenRideSideRoadComponent::BuildGeometry(
     const FVector& RefPos,
     UMaterialInterface* AsphaltMat,

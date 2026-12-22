@@ -10,6 +10,8 @@ class UProceduralMeshComponent;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+class UMaterialParameterCollection;
+class UTexture2D;
 class UAlpenRideSideRoadComponent;
 class UAlpenRideWaterComponent;
 class UAlpenRideFoliageComponent;
@@ -19,6 +21,7 @@ struct FRoadChunkSlot
     UProceduralMeshComponent* RoadMesh = nullptr;
     UProceduralMeshComponent* StructureMesh = nullptr;
     UProceduralMeshComponent* MarkingsMesh = nullptr;
+    UProceduralMeshComponent* SnowbankMesh = nullptr;
     int32 ChunkIndex = INDEX_NONE;
     bool bDirty = true;
 };
@@ -63,6 +66,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TArray<TObjectPtr<UProceduralMeshComponent>> ChunkMarkingsMeshes;
 
+    // Sculpted 3D plowed snowbanks (Schneewaelle) emitted when SnowDepthM > 0.10m
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TArray<TObjectPtr<UProceduralMeshComponent>> ChunkSnowbankMeshes;
+
     // Roadside furniture & Swiss cycling landmarks (#5)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Road")
     TObjectPtr<UInstancedStaticMeshComponent> RoadsideBollards;
@@ -93,6 +100,16 @@ public:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Landmarks")
     TObjectPtr<UInstancedStaticMeshComponent> Streetlights;
+
+    // Phase 1 authentic Swiss winter pass hardware
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> SnowPoles;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> GritBoxes;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> AvalancheFences;
 
     // Materials
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
@@ -140,6 +157,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> WaterMaterial;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> SnowbankMaterial;
+
     static FVector Wgs84ToUnrealCm(
         double Lat, double Lon, double EleM,
         double OriginLat, double OriginLon, double OriginEleM);
@@ -167,6 +187,7 @@ public:
     bool IsTooCloseToMainRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
     bool IsTooCloseToAnyRoad(const FVector& WorldPt, int32 CenterStationIdx, float ExtraClearanceCm) const;
     bool IsNearAnySideRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
+    bool IsCrossJunctionAt(const FVector& WorldPt, const FVector& RoadFwd2D, float ExtraClearanceCm) const;
     bool IsWaterSettled() const;
     bool IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const;
 
@@ -177,6 +198,10 @@ protected:
 private:
     void HandleRouteLoaded(const FAlpenRideRouteData& Route);
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
+    void HandleWeatherUpdated(const FAlpenRideWeatherState& Weather);
+    void InitSnowDeformTexture();
+    void ClearSnowDeformTexture();
+    void UpdateSnowDeform(const FVector& RiderWorldPos, float DeltaTime);
     void RebaseGeoreferenceOrigin(double NewLon, double NewLat, double NewEleM);
     void RebuildStationWorldCoords(class ACesiumGeoreference* Georef);
     void FetchUe5SceneData(const FString& RouteId);
@@ -226,4 +251,22 @@ private:
     double LastGroundOffsetCm = 0.0;
     bool bHasGroundOffset = false;
     int32 LocalRoadRefreshCursor = 0;
+
+    // Phase 1: Winter snowpack state & scrolling 256x256 world-locked tire-rut deformation map
+    float CurrentSnowDepthM = 0.0f;
+    static constexpr int32 SnowDeformRes = 256;
+    static constexpr double SnowDeformSpanCm = 2800.0;
+    UPROPERTY()
+    TObjectPtr<UTexture2D> SnowDeformTex;
+    UPROPERTY()
+    TObjectPtr<UMaterialParameterCollection> WeatherMPC;
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> AsphaltMID;
+    UPROPERTY()
+    TObjectPtr<UMaterialInstanceDynamic> CobblestoneMID;
+    TArray<uint8> SnowDeformPixels;
+    bool bHasSnowDeformAnchor = false;
+    int32 SnowDeformOriginTX = 0;
+    int32 SnowDeformOriginTY = 0;
+    float SnowDeformAccumSec = 0.0f;
 };

@@ -47,6 +47,8 @@ public:
 
     void BuildGeometry(const FVector& RefPos, UMaterialInterface* AsphaltMat, UMaterialInterface* GravelMat);
     bool IsNearAnySideRoad(const FVector& WorldPt, float ExtraClearanceCm) const;
+    /** Returns true only when a non-parallel side road crosses/intersects the curb (safe for snowbanks & snow poles). */
+    bool IsCrossJunctionAt(const FVector& WorldPt, const FVector& RoadFwd2D, float ExtraClearanceCm) const;
     bool HasPendingSideRoads() const { return PendingSideRoads.Num() > 0; }
     bool IsFetchInFlight() const { return bFetchInFlight; }
     int32 GetSideRoadCount() const { return PendingSideRoads.Num(); }

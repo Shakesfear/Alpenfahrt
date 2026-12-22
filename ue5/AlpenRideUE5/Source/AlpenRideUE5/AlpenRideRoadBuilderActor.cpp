@@ -2,6 +2,7 @@
 #include "AlpenRideSideRoadComponent.h"
 #include "AlpenRideWaterComponent.h"
 #include "AlpenRideFoliageComponent.h"
+#include "AlpenRideLivingWorldActor.h"
 #include "AlpenRideBridgeSubsystem.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
@@ -10,9 +11,13 @@
 #include "Engine/GameInstance.h"
 #include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialParameterCollectionInstance.h"
+#include "Rendering/Texture2DResource.h"
 #include "HttpModule.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
@@ -41,6 +46,7 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     ChunkRoadMeshes.Reserve(NumRoadChunks);
     ChunkStructureMeshes.Reserve(NumRoadChunks);
     ChunkMarkingsMeshes.Reserve(NumRoadChunks);
+    ChunkSnowbankMeshes.Reserve(NumRoadChunks);
     ChunkSlots.SetNum(NumRoadChunks);
     for (int32 s = 0; s < NumRoadChunks; ++s)
     {
@@ -71,9 +77,19 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
         MM->bVisibleInRayTracing = false;
         ChunkMarkingsMeshes.Add(MM);
 
+        const FName BankName(*FString::Printf(TEXT("SnowbankChunk_%02d"), s));
+        UProceduralMeshComponent* BM = CreateDefaultSubobject<UProceduralMeshComponent>(BankName);
+        BM->SetupAttachment(Root);
+        BM->bUseAsyncCooking = false;
+        BM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        BM->SetCastShadow(true); // Plowed snowbanks cast crisp low-angle grazing shadows!
+        BM->bVisibleInRayTracing = false;
+        ChunkSnowbankMeshes.Add(BM);
+
         ChunkSlots[s].RoadMesh = RM;
         ChunkSlots[s].StructureMesh = SM;
         ChunkSlots[s].MarkingsMesh = MM;
+        ChunkSlots[s].SnowbankMesh = BM;
         ChunkSlots[s].ChunkIndex = INDEX_NONE;
         ChunkSlots[s].bDirty = true;
     }
@@ -90,6 +106,11 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     VelolandPlates = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("VelolandSignPlates"), true, 32000);
     KilometerStones = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissKilometerStones"), false, 28000);
     Streetlights = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissUrbanStreetlights"), true, 36000);
+
+    // Phase 1 authentic Swiss winter pass hardware
+    SnowPoles = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissSnowPoles"), true, 48000);
+    GritBoxes = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissGritBoxes"), true, 32000);
+    AvalancheFences = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissAvalancheFences"), true, 65000);
 }
 
 FVector AAlpenRideRoadBuilderActor::Wgs84ToUnrealCm(
@@ -174,6 +195,15 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
         WaterMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissAlpineWater.M_SwissAlpineWater"));
     if (!WaterMaterial) WaterMaterial = MakeTintedMaterial(FLinearColor(0.03f, 0.14f, 0.19f));
 
+    if (!SnowbankMaterial)
+        SnowbankMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SwissSnowbank.M_SwissSnowbank"));
+    if (!SnowbankMaterial) SnowbankMaterial = MakeTintedMaterial(FLinearColor(0.90f, 0.93f, 0.98f));
+
+    if (!WeatherMPC)
+        WeatherMPC = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/AlpenRide/Materials/MPC_AlpenWeather.MPC_AlpenWeather"));
+
+    InitSnowDeformTexture();
+
     if (FoliageComp)
     {
         FoliageComp->EnsureAssetsLoaded();
@@ -196,6 +226,9 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     BindSculpted(PassStoneWalls,   TEXT("/Game/AlpenRide/Meshes/SM_SwissStoneParapet.SM_SwissStoneParapet"));
     BindSculpted(KilometerStones,  TEXT("/Game/AlpenRide/Meshes/SM_SwissKmStone.SM_SwissKmStone"));
     BindSculpted(Streetlights,     TEXT("/Game/AlpenRide/Meshes/SM_SwissStreetlight.SM_SwissStreetlight"));
+    BindSculpted(SnowPoles,        TEXT("/Game/AlpenRide/Meshes/SM_SwissSnowPole.SM_SwissSnowPole"));
+    BindSculpted(GritBoxes,        TEXT("/Game/AlpenRide/Meshes/SM_SwissGritBox.SM_SwissGritBox"));
+    BindSculpted(AvalancheFences,  TEXT("/Game/AlpenRide/Meshes/SM_SwissAvalancheFence.SM_SwissAvalancheFence"));
 
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
     {
@@ -230,6 +263,8 @@ void AAlpenRideRoadBuilderActor::BeginPlay()
         {
             Bridge->OnRouteLoaded.AddUObject(this, &AAlpenRideRoadBuilderActor::HandleRouteLoaded);
             Bridge->OnRiderPoseUpdated.AddUObject(this, &AAlpenRideRoadBuilderActor::HandlePoseUpdated);
+            Bridge->OnWeatherUpdated.AddUObject(this, &AAlpenRideRoadBuilderActor::HandleWeatherUpdated);
+            HandleWeatherUpdated(Bridge->GetLatestWeather());
             if (Bridge->HasActiveRoute())
             {
                 HandleRouteLoaded(Bridge->GetActiveRoute());
@@ -256,6 +291,11 @@ int32 AAlpenRideRoadBuilderActor::FindStationIndexNearDist(double DistM) const
 bool AAlpenRideRoadBuilderActor::IsNearAnySideRoad(const FVector& WorldPt, float ExtraClearanceCm) const
 {
     return SideRoadComp ? SideRoadComp->IsNearAnySideRoad(WorldPt, ExtraClearanceCm) : false;
+}
+
+bool AAlpenRideRoadBuilderActor::IsCrossJunctionAt(const FVector& WorldPt, const FVector& RoadFwd2D, float ExtraClearanceCm) const
+{
+    return SideRoadComp ? SideRoadComp->IsCrossJunctionAt(WorldPt, RoadFwd2D, ExtraClearanceCm) : false;
 }
 
 bool AAlpenRideRoadBuilderActor::IsWaterSettled() const
@@ -454,6 +494,210 @@ void AAlpenRideRoadBuilderActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
     }
 }
 
+void AAlpenRideRoadBuilderActor::InitSnowDeformTexture()
+{
+    if (!SnowDeformTex)
+    {
+        SnowDeformTex = UTexture2D::CreateTransient(SnowDeformRes, SnowDeformRes, PF_G8);
+        if (SnowDeformTex)
+        {
+            SnowDeformTex->SRGB = false;
+            SnowDeformTex->Filter = TF_Bilinear;
+            SnowDeformTex->AddressX = TA_Clamp;
+            SnowDeformTex->AddressY = TA_Clamp;
+            SnowDeformTex->UpdateResource();
+        }
+        SnowDeformPixels.Init(0, SnowDeformRes * SnowDeformRes);
+    }
+
+    if (AsphaltMaterial && !AsphaltMID)
+    {
+        AsphaltMID = UMaterialInstanceDynamic::Create(AsphaltMaterial, this);
+        if (AsphaltMID && SnowDeformTex) AsphaltMID->SetTextureParameterValue(TEXT("SnowDeformTex"), SnowDeformTex);
+    }
+    if (CobblestoneMaterial && !CobblestoneMID)
+    {
+        CobblestoneMID = UMaterialInstanceDynamic::Create(CobblestoneMaterial, this);
+        if (CobblestoneMID && SnowDeformTex) CobblestoneMID->SetTextureParameterValue(TEXT("SnowDeformTex"), SnowDeformTex);
+    }
+}
+
+void AAlpenRideRoadBuilderActor::ClearSnowDeformTexture()
+{
+    if (SnowDeformPixels.Num() > 0)
+    {
+        FMemory::Memzero(SnowDeformPixels.GetData(), SnowDeformPixels.Num());
+    }
+    bHasSnowDeformAnchor = false;
+    if (SnowDeformTex && SnowDeformTex->GetResource())
+    {
+        FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, SnowDeformRes, SnowDeformRes);
+        uint8* DataCopy = new uint8[SnowDeformRes * SnowDeformRes];
+        FMemory::Memzero(DataCopy, SnowDeformRes * SnowDeformRes);
+        SnowDeformTex->UpdateTextureRegions(0, 1, Region, SnowDeformRes, 1, DataCopy, [](uint8* Src, const FUpdateTextureRegion2D* Rgn)
+        {
+            delete[] Src;
+            delete Rgn;
+        });
+    }
+    if (UWorld* World = GetWorld())
+    {
+        if (WeatherMPC)
+        {
+            if (UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(WeatherMPC))
+            {
+                Inst->SetVectorParameterValue(TEXT("SnowDeformBounds"), FLinearColor(0.0f, 0.0f, static_cast<float>(SnowDeformSpanCm), 0.0f));
+            }
+        }
+    }
+}
+
+void AAlpenRideRoadBuilderActor::UpdateSnowDeform(const FVector& RiderWorldPos, float DeltaTime)
+{
+    if (CurrentSnowDepthM <= 0.08f || !SnowDeformTex || SnowDeformPixels.Num() != SnowDeformRes * SnowDeformRes)
+    {
+        return;
+    }
+    SnowDeformAccumSec += DeltaTime;
+    if (SnowDeformAccumSec < 0.05f) return;
+    SnowDeformAccumSec = 0.0f;
+
+    const double TexelCm = SnowDeformSpanCm / static_cast<double>(SnowDeformRes);
+    const int32 CurTX = FMath::FloorToInt(RiderWorldPos.X / TexelCm);
+    const int32 CurTY = FMath::FloorToInt(RiderWorldPos.Y / TexelCm);
+
+    if (!bHasSnowDeformAnchor || FMath::Abs(CurTX - SnowDeformOriginTX) >= SnowDeformRes / 2 || FMath::Abs(CurTY - SnowDeformOriginTY) >= SnowDeformRes / 2)
+    {
+        ClearSnowDeformTexture();
+        bHasSnowDeformAnchor = true;
+        SnowDeformOriginTX = CurTX;
+        SnowDeformOriginTY = CurTY;
+    }
+    else if (CurTX != SnowDeformOriginTX || CurTY != SnowDeformOriginTY)
+    {
+        const int32 dX = CurTX - SnowDeformOriginTX;
+        const int32 dY = CurTY - SnowDeformOriginTY;
+        TArray<uint8> Shifted;
+        Shifted.Init(0, SnowDeformRes * SnowDeformRes);
+        for (int32 y = 0; y < SnowDeformRes; ++y)
+        {
+            const int32 SrcY = y + dY;
+            if (SrcY < 0 || SrcY >= SnowDeformRes) continue;
+            for (int32 x = 0; x < SnowDeformRes; ++x)
+            {
+                const int32 SrcX = x + dX;
+                if (SrcX < 0 || SrcX >= SnowDeformRes) continue;
+                Shifted[y * SnowDeformRes + x] = SnowDeformPixels[SrcY * SnowDeformRes + SrcX];
+            }
+        }
+        SnowDeformPixels = MoveTemp(Shifted);
+        SnowDeformOriginTX = CurTX;
+        SnowDeformOriginTY = CurTY;
+    }
+
+    // Gentle snow-fill decay over time so tracks soften subtly during active snowfall
+    const int32 Decay = (CurrentSnowDepthM > 0.35f) ? 1 : 0;
+    if (Decay > 0)
+    {
+        for (uint8& P : SnowDeformPixels)
+        {
+            if (P > 0) P = static_cast<uint8>(FMath::Max(0, static_cast<int32>(P) - Decay));
+        }
+    }
+
+    const double CenterX = (static_cast<double>(SnowDeformOriginTX) + 0.5) * TexelCm;
+    const double CenterY = (static_cast<double>(SnowDeformOriginTY) + 0.5) * TexelCm;
+
+    auto StampCircle = [&](double WX, double WY, float RadCm, float Strength)
+    {
+        const double FX = ((WX - CenterX) / SnowDeformSpanCm + 0.5) * static_cast<double>(SnowDeformRes);
+        const double FY = ((WY - CenterY) / SnowDeformSpanCm + 0.5) * static_cast<double>(SnowDeformRes);
+        const double RT = FMath::Max(1.0, static_cast<double>(RadCm) / TexelCm);
+        const int32 X0 = FMath::Clamp(FMath::FloorToInt(FX - RT), 0, SnowDeformRes - 1);
+        const int32 X1 = FMath::Clamp(FMath::CeilToInt(FX + RT), 0, SnowDeformRes - 1);
+        const int32 Y0 = FMath::Clamp(FMath::FloorToInt(FY - RT), 0, SnowDeformRes - 1);
+        const int32 Y1 = FMath::Clamp(FMath::CeilToInt(FY + RT), 0, SnowDeformRes - 1);
+        for (int32 y = Y0; y <= Y1; ++y)
+        {
+            for (int32 x = X0; x <= X1; ++x)
+            {
+                const double D = FMath::Sqrt((x - FX) * (x - FX) + (y - FY) * (y - FY));
+                if (D > RT) continue;
+                const uint8 Val = static_cast<uint8>(FMath::Clamp((1.0 - D / RT) * Strength * 255.0, 0.0, 255.0));
+                uint8& Dst = SnowDeformPixels[y * SnowDeformRes + x];
+                if (Val > Dst) Dst = Val;
+            }
+        }
+    };
+
+    // Player cyclist tire track
+    StampCircle(RiderWorldPos.X, RiderWorldPos.Y, 15.0f, 1.0f);
+
+    if (UWorld* World = GetWorld())
+    {
+        TArray<FVector4> ExtraStamps;
+        for (TActorIterator<AAlpenRideLivingWorldActor> It(World); It; ++It)
+        {
+            It->GetActiveDeformStamps(ExtraStamps);
+            break;
+        }
+        for (const FVector4& S : ExtraStamps)
+        {
+            StampCircle(S.X, S.Y, static_cast<float>(S.Z), static_cast<float>(S.W));
+        }
+
+        if (WeatherMPC)
+        {
+            if (UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(WeatherMPC))
+            {
+                Inst->SetVectorParameterValue(TEXT("SnowDeformBounds"),
+                    FLinearColor(static_cast<float>(CenterX), static_cast<float>(CenterY), static_cast<float>(SnowDeformSpanCm), 1.0f));
+            }
+        }
+    }
+
+    if (SnowDeformTex->GetResource())
+    {
+        FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, SnowDeformRes, SnowDeformRes);
+        uint8* DataCopy = new uint8[SnowDeformRes * SnowDeformRes];
+        FMemory::Memcpy(DataCopy, SnowDeformPixels.GetData(), SnowDeformRes * SnowDeformRes);
+        SnowDeformTex->UpdateTextureRegions(0, 1, Region, SnowDeformRes, 1, DataCopy, [](uint8* Src, const FUpdateTextureRegion2D* Rgn)
+        {
+            delete[] Src;
+            delete Rgn;
+        });
+    }
+}
+
+void AAlpenRideRoadBuilderActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
+{
+    const float NewDepthM = (Weather.Preset == TEXT("high_pass_snow"))
+        ? FMath::Max(0.85f, Weather.SnowDepthM)
+        : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
+    const bool bCrossedBank = (CurrentSnowDepthM > 0.10f) != (NewDepthM > 0.10f);
+    const bool bCrossedPoles = (CurrentSnowDepthM > 0.25f) != (NewDepthM > 0.25f);
+    const bool bDepthShifted = FMath::Abs(NewDepthM - CurrentSnowDepthM) >= 0.14f;
+    CurrentSnowDepthM = NewDepthM;
+    if (CurrentSnowDepthM <= 0.08f)
+    {
+        ClearSnowDeformTexture();
+    }
+    if (bCrossedBank || bCrossedPoles || bDepthShifted)
+    {
+        for (FRoadChunkSlot& Slot : ChunkSlots)
+        {
+            Slot.bDirty = true;
+        }
+        bFurnitureDirty = true;
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter road rebuild: snowDepth=%.2fm (preset=%s, hasRoute=%d)"),
+            CurrentSnowDepthM, *Weather.Preset, bHasRoute ? 1 : 0);
+        if (bHasRoute)
+        {
+            UpdateActiveRoadChunks();
+        }
+    }
+}
+
 void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Route)
 {
     EnsureAssetsLoaded();
@@ -485,9 +729,11 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
         if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
         if (Slot.StructureMesh) Slot.StructureMesh->ClearAllMeshSections();
         if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
+        if (Slot.SnowbankMesh) Slot.SnowbankMesh->ClearAllMeshSections();
     }
     bFurnitureDirty = true;
     LastFurnitureCenterChunk = INDEX_NONE;
+    ClearSnowDeformTexture();
 
     if (RoadsideBollards) RoadsideBollards->ClearInstances();
     if (GuardrailPosts) GuardrailPosts->ClearInstances();
@@ -499,6 +745,9 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     if (VelolandPlates) VelolandPlates->ClearInstances();
     if (KilometerStones) KilometerStones->ClearInstances();
     if (Streetlights) Streetlights->ClearInstances();
+    if (SnowPoles) SnowPoles->ClearInstances();
+    if (GritBoxes) GritBoxes->ClearInstances();
+    if (AvalancheFences) AvalancheFences->ClearInstances();
 
     const int32 N = Route.Stations.Num();
     if (SideRoadComp) SideRoadComp->ResetForRoute(Route.RouteId);
@@ -553,9 +802,11 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
         if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
         if (Slot.StructureMesh) Slot.StructureMesh->ClearAllMeshSections();
         if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
+        if (Slot.SnowbankMesh) Slot.SnowbankMesh->ClearAllMeshSections();
     }
     bFurnitureDirty = true;
     LastFurnitureCenterChunk = INDEX_NONE;
+    ClearSnowDeformTexture();
 
     if (RoadsideBollards) RoadsideBollards->ClearInstances();
     if (GuardrailPosts) GuardrailPosts->ClearInstances();
@@ -567,6 +818,9 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
     if (VelolandPlates) VelolandPlates->ClearInstances();
     if (KilometerStones) KilometerStones->ClearInstances();
     if (Streetlights) Streetlights->ClearInstances();
+    if (SnowPoles) SnowPoles->ClearInstances();
+    if (GritBoxes) GritBoxes->ClearInstances();
+    if (AvalancheFences) AvalancheFences->ClearInstances();
 
     RebuildStationWorldCoords(Georef);
 
@@ -720,6 +974,7 @@ void AAlpenRideRoadBuilderActor::UpdateActiveRoadChunks()
                 Slot.bDirty = false;
                 if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
                 if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
+                if (Slot.SnowbankMesh) Slot.SnowbankMesh->ClearAllMeshSections();
             }
             continue;
         }
@@ -743,6 +998,7 @@ void AAlpenRideRoadBuilderActor::UpdateActiveRoadChunks()
             Slot.bDirty = false;
             if (Slot.RoadMesh) Slot.RoadMesh->ClearAllMeshSections();
             if (Slot.MarkingsMesh) Slot.MarkingsMesh->ClearAllMeshSections();
+            if (Slot.SnowbankMesh) Slot.SnowbankMesh->ClearAllMeshSections();
         }
     }
 
@@ -774,6 +1030,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
     Slot.RoadMesh->ClearAllMeshSections();
     if (Slot.StructureMesh) Slot.StructureMesh->ClearAllMeshSections();
     Slot.MarkingsMesh->ClearAllMeshSections();
+    if (Slot.SnowbankMesh) Slot.SnowbankMesh->ClearAllMeshSections();
     if (EndIdx <= StartIdx) return;
 
     const TArray<FVector>& Centers = CachedRoadCenters;
@@ -920,8 +1177,8 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
         }
     };
 
-    BuildSurfaceSection(0, TEXT("asphalt"), AsphaltMaterial);
-    BuildSurfaceSection(1, TEXT("cobblestone"), CobblestoneMaterial);
+    BuildSurfaceSection(0, TEXT("asphalt"), AsphaltMID ? static_cast<UMaterialInterface*>(AsphaltMID.Get()) : AsphaltMaterial.Get());
+    BuildSurfaceSection(1, TEXT("cobblestone"), CobblestoneMID ? static_cast<UMaterialInterface*>(CobblestoneMID.Get()) : CobblestoneMaterial.Get());
     BuildSurfaceSection(2, TEXT("gravel"), GravelMaterial);
 
     // 1b. Biome-Aware Road Shoulders (Section 3 = Rural Verge, Section 7 = Urban Granite Curb/Sidewalk, Section 8 = Alpine Granite Gravel!)
@@ -997,6 +1254,97 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
         EmitShoulder(3, RuralBuf,  GrassVergeMaterial ? GrassVergeMaterial.Get() : RetainingWallMaterial.Get());
         EmitShoulder(7, UrbanBuf,  UrbanCurbMaterial ? UrbanCurbMaterial.Get() : TunnelConcreteMaterial.Get());
         EmitShoulder(8, AlpineBuf, AlpineShoulderMaterial ? AlpineShoulderMaterial.Get() : RetainingWallMaterial.Get());
+    }
+
+    // 1b-winter. Sculpted 3D Plowed Snowbanks (Schneewaelle) — continuous stitched 7-point pillowy strip!
+    if (CurrentSnowDepthM > 0.10f && Slot.SnowbankMesh)
+    {
+        TArray<FVector> BkVerts;
+        TArray<int32> BkTris;
+        TArray<FVector> BkNormals;
+        TArray<FVector2D> BkUVs;
+
+        const float BaseBankH = FMath::Clamp(22.0f + CurrentSnowDepthM * 48.0f, 22.0f, 92.0f);
+        auto SampleBankH = [&](double DistM, float Side, const FVector& EdgePt, const FVector& Fwd2D) -> float
+        {
+            if (IsCrossJunctionAt(EdgePt, Fwd2D, 35.0f)) return 0.0f;
+            const float Wave = 0.72f
+                + 0.28f * FMath::Sin(static_cast<float>(DistM) * 0.085f + Side * 2.1f)
+                + 0.18f * FMath::Cos(static_cast<float>(DistM) * 0.23f - Side * 1.4f)
+                + 0.09f * FMath::Sin(static_cast<float>(DistM) * 0.59f + Side * 0.9f);
+            return FMath::Max(16.0f, BaseBankH * Wave * (Side < 0.0f ? 0.92f : 1.08f));
+        };
+
+        constexpr int32 ProfN = 7;
+        for (const float Side : { -1.0f, 1.0f })
+        {
+            bool bPrevValid = false;
+            int32 PrevRingBase = INDEX_NONE;
+
+            for (int32 k = 0; k < SN; ++k)
+            {
+                const bool bBlocked = (SubStructure[k] == TEXT("bridge") || SubStructure[k] == TEXT("tunnel"));
+                const FVector& C = SubCenters[k];
+                const FVector& R = SubRights[k];
+                const FVector Fwd2D = (k + 1 < SN)
+                    ? (SubCenters[k + 1] - C).GetSafeNormal2D()
+                    : ((k > 0) ? (C - SubCenters[k - 1]).GetSafeNormal2D() : FVector::ForwardVector);
+                const float HalfW = SubHalfW[k];
+                const float Cam = SubCamber[k];
+                const FVector EdgePt = OffsetRoadPt(C, R, Side * HalfW, Cam);
+                const float H = bBlocked ? 0.0f : SampleBankH(SubDistM[k], Side, EdgePt, Fwd2D);
+                if (H < 4.0f)
+                {
+                    bPrevValid = false;
+                    PrevRingBase = INDEX_NONE;
+                    continue;
+                }
+
+                // Organic lateral snowplow throw wiggle (never ruler-straight jersey barriers!)
+                const float LS = 11.0f * FMath::Sin(static_cast<float>(SubDistM[k]) * 0.19f + Side * 1.7f)
+                               + 6.0f  * FMath::Cos(static_cast<float>(SubDistM[k]) * 0.43f - Side * 0.8f);
+                const float V = static_cast<float>(SubCumLenCm[k] * 0.0025);
+                const int32 RingBase = BkVerts.Num();
+
+                // Rounded 7-point Swiss snowbank cross-section tucked tightly from road gutter to hillside
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW - 4.0f + LS * 0.25f), Cam) - FVector(0, 0, 2.0f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 10.0f + LS * 0.65f), Cam) + FVector(0, 0, H * 0.46f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 28.0f + LS), Cam) + FVector(0, 0, H * 0.86f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 58.0f + LS), Cam) + FVector(0, 0, H * 1.00f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 104.0f + LS * 0.5f), Cam) + FVector(0, 0, H * 0.72f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 178.0f), Cam) + FVector(0, 0, H * 0.26f - 14.0f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 265.0f), Cam) - FVector(0, 0, 62.0f));
+                BkUVs.Add(FVector2D(0.00f, V));
+                BkUVs.Add(FVector2D(0.14f, V));
+                BkUVs.Add(FVector2D(0.30f, V));
+                BkUVs.Add(FVector2D(0.48f, V));
+                BkUVs.Add(FVector2D(0.66f, V));
+                BkUVs.Add(FVector2D(0.84f, V));
+                BkUVs.Add(FVector2D(1.00f, V));
+
+                if (bPrevValid && PrevRingBase != INDEX_NONE)
+                {
+                    for (int32 p = 0; p < ProfN - 1; ++p)
+                    {
+                        AlpenRideMath::AddQuadUpward(BkTris, BkVerts, PrevRingBase + p, RingBase + p, PrevRingBase + p + 1, RingBase + p + 1);
+                    }
+                }
+                bPrevValid = true;
+                PrevRingBase = RingBase;
+            }
+        }
+
+        if (BkVerts.Num() > 0)
+        {
+            AlpenRideMath::ComputeSmoothNormals(BkVerts, BkTris, BkNormals);
+            for (FVector& Nrm : BkNormals)
+            {
+                Nrm = FMath::Lerp(Nrm, FVector::UpVector, 0.22f).GetSafeNormal();
+            }
+            Slot.SnowbankMesh->CreateMeshSection_LinearColor(
+                0, BkVerts, BkTris, BkNormals, BkUVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+            if (SnowbankMaterial) Slot.SnowbankMesh->SetMaterial(0, SnowbankMaterial);
+        }
     }
 
     // 1c. Section 4: Real 3D Swiss Concrete/Stone Bridges (deck girders, curbs, parapets & support piers!)
@@ -1319,9 +1667,15 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     TArray<FTransform> VeloPlateXforms;
     TArray<FTransform> KmStoneXforms;
     TArray<FTransform> StreetlightXforms;
+    TArray<FTransform> SnowPoleXforms;
+    TArray<FTransform> GritBoxXforms;
+    TArray<FTransform> AvFenceXforms;
 
     double LastBollardDistM = -1000.0;
     double LastStreetlightDistM = -1000.0;
+    double LastSnowPoleDistM = -1000.0;
+    double LastGritBoxDistM = -1000.0;
+    double LastAvFenceDistM = -1000.0;
     int32 LastVelolandBlock = -1;
     int32 LastKmStoneBlock = -1;
 
@@ -1378,6 +1732,56 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
                 // Mesh arm extends +Y: on right side (+1), face -Fwd so +Y points inward across roadway; on left side (-1), face +Fwd!
                 const FRotator LampRot = (LampSide > 0.0f) ? (-Fwd2D).Rotation() : Fwd2D.Rotation();
                 StreetlightXforms.Add(FTransform(LampRot, LampBase - FVector(0, 0, 12.0f), FVector(1.0f)));
+            }
+        }
+
+        // 1c. Authentic 3.2m orange/black Swiss Schneepfaehle (>= 1,500m OR whenever SnowDepthM > 0.25m!)
+        if (!bIsBridgeOrTunnel && (St.ElevationM >= 1500.0 || CurrentSnowDepthM > 0.25f) && StDistM - LastSnowPoleDistM >= 42.0)
+        {
+            LastSnowPoleDistM = StDistM;
+            const FVector Fwd2D = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
+            const FRotator PoleRot = Fwd2D.Rotation();
+            for (const float Side : { -1.0f, 1.0f })
+            {
+                const FVector PoleBase = C + R * ((HalfW + 64.0f) * Side);
+                if (!IsCrossJunctionAt(PoleBase, Fwd2D, 65.0f))
+                {
+                    SnowPoleXforms.Add(FTransform(PoleRot, PoleBase + FVector(0, 0, -6.0f), FVector(1.38f, 1.38f, 1.0f)));
+                }
+            }
+        }
+
+        // 1d. Classic green Swiss Splittkiste grit/salt boxes (~420m near winter roads & mountain passes!)
+        if (!bIsBridgeOrTunnel && (CurrentSnowDepthM > 0.12f || St.ElevationM >= 1200.0) && StDistM - LastGritBoxDistM >= 420.0)
+        {
+            LastGritBoxDistM = StDistM;
+            const float Side = (FMath::FloorToInt(StDistM / 420.0) % 2 == 0) ? 1.0f : -1.0f;
+            const FVector Fwd2D = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
+            const FVector BoxBase = C + R * ((HalfW + 178.0f) * Side);
+            if (!IsCrossJunctionAt(BoxBase, Fwd2D, 110.0f) && !IsTooCloseToAnyRoad(BoxBase, i, 90.0f))
+            {
+                // Front (+X) faces inward toward road center!
+                const FRotator BoxRot = (-R * Side).Rotation();
+                GritBoxXforms.Add(FTransform(BoxRot, BoxBase - FVector(0, 0, 12.0f), FVector(1.0f)));
+            }
+        }
+
+        // 1e. High-Alpine Lawinenverbauungen (avalanche snow-retention bridges on steep slopes >= 1,550m!)
+        if (World && !bIsBridgeOrTunnel && St.ElevationM >= 1550.0 && StDistM >= RiderD - 60.0 && StDistM <= RiderD + 520.0 && StDistM - LastAvFenceDistM >= 22.0)
+        {
+            LastAvFenceDistM = StDistM;
+            for (const float Side : { -1.0f, 1.0f })
+            {
+                const FVector Probe = C + R * (Side * (HalfW + 1850.0f));
+                FHitResult Hit;
+                if (AlpenRideMath::TraceVisibleTerrain(World, ACesium3DTileset::StaticClass(), Probe + FVector(0, 0, 6000.0), Probe - FVector(0, 0, 3000.0), C.Z + 800.0, 2600.0, FenceQP, Hit)
+                    && Hit.Location.Z > C.Z + 380.0
+                    && Hit.ImpactNormal.Z < 0.86f
+                    && Hit.ImpactNormal.Z > 0.35f)
+                {
+                    const FVector DownhillXY(-R.X * Side, -R.Y * Side, 0.0);
+                    AvFenceXforms.Add(FTransform(DownhillXY.GetSafeNormal().Rotation(), Hit.Location - FVector(0, 0, 15.0f), FVector(1.0f)));
+                }
             }
         }
 
@@ -1545,6 +1949,14 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     ApplyISM(VelolandPlates, VeloPlateXforms);
     ApplyISM(KilometerStones, KmStoneXforms);
     ApplyISM(Streetlights, StreetlightXforms);
+    ApplyISM(SnowPoles, SnowPoleXforms);
+    ApplyISM(GritBoxes, GritBoxXforms);
+    ApplyISM(AvalancheFences, AvFenceXforms);
+    if (CurrentSnowDepthM > 0.10f)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter furniture @ %.2fkm (snow=%.2fm): poles=%d gritBoxes=%d avFences=%d"),
+            RiderD * 0.001, CurrentSnowDepthM, SnowPoleXforms.Num(), GritBoxXforms.Num(), AvFenceXforms.Num());
+    }
 }
 
 void AAlpenRideRoadBuilderActor::GroundRoadNearRider()
@@ -1961,6 +2373,10 @@ void AAlpenRideRoadBuilderActor::Tick(float DeltaTime)
     const double TickT0 = FPlatformTime::Seconds();
     double GroundMs = 0.0, GrassMs = 0.0, ReverifyMs = 0.0, StreamMs = 0.0, SideRoadMs = 0.0, WaterMs = 0.0;
 
+    if (bHasRoute && CurrentSnowDepthM > 0.08f)
+    {
+        UpdateSnowDeform(RefPos, DeltaTime);
+    }
     if (bHasRoute)
     {
         RoadGroundAccumSec += DeltaTime;
