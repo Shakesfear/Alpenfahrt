@@ -192,7 +192,7 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
             }
         }
 
-        constexpr int32 NumParticles = 900;
+        constexpr int32 NumParticles = 3200;
         PrecipRelOffsets.Reserve(NumParticles);
         PrecipSpeeds.Reserve(NumParticles);
         PrecipPhases.Reserve(NumParticles);
@@ -203,13 +203,13 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
         {
             uint32 h = static_cast<uint32>(i * 2654435761u ^ 0x9e3779b9u);
             h ^= h >> 16;
-            const float X = ((static_cast<float>(h & 0x3FFu) / 1023.0f) - 0.5f) * 1800.0f;
-            const float Y = ((static_cast<float>((h >> 10) & 0x3FFu) / 1023.0f) - 0.5f) * 1800.0f;
-            const float Z = ((static_cast<float>((h >> 20) & 0x3FFu) / 1023.0f) - 0.30f) * 1000.0f;
+            const float X = ((static_cast<float>(h & 0x3FFu) / 1023.0f) - 0.5f) * 2400.0f;
+            const float Y = ((static_cast<float>((h >> 10) & 0x3FFu) / 1023.0f) - 0.5f) * 2400.0f;
+            const float Z = ((static_cast<float>((h >> 20) & 0x3FFu) / 1023.0f) - 0.25f) * 1200.0f;
             PrecipRelOffsets.Add(FVector(X, Y, Z));
-            PrecipSpeeds.Add(0.65f + static_cast<float>(h & 0x3Fu) / 110.0f);
+            PrecipSpeeds.Add(0.55f + static_cast<float>(h & 0x3Fu) / 96.0f);
             PrecipPhases.Add(static_cast<float>((h >> 6) & 0xFFu) * 0.025f);
-            InitXforms.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.085f)));
+            InitXforms.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.036f)));
         }
         PrecipISM->AddInstances(InitXforms, false);
     }
@@ -657,31 +657,62 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
     if (bPrecipActive && PrecipISM && PrecipRelOffsets.Num() > 0)
     {
         PrecipTimeSec += DeltaTime;
-        const float FallSpeedCmS = bPrecipIsSnow ? 155.0f : 1550.0f;
-        const float WindCmS = FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f) * (bPrecipIsSnow ? 38.0f : 65.0f);
+        const float FallSpeedCmS = bPrecipIsSnow ? 132.0f : 1550.0f;
+        const float WindCmS = FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f) * (bPrecipIsSnow ? 48.0f : 65.0f);
         const float WindRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
         // Meteorological WindFromDeg is the bearing wind blows FROM, so particles drift opposite (+180 deg)
         const FVector WindVec(-FMath::Sin(WindRad) * WindCmS, FMath::Cos(WindRad) * WindCmS, 0.0f);
-
-        const FVector Scale = bPrecipIsSnow ? FVector(0.088f, 0.088f, 0.088f) : FVector(0.036f, 0.036f, 0.72f);
-        const FRotator StreakRot = bPrecipIsSnow ? FRotator::ZeroRotator : FRotator(12.0f, 0.0f, 0.0f);
 
         TArray<FTransform> Xforms;
         Xforms.SetNumUninitialized(PrecipRelOffsets.Num());
         for (int32 i = 0; i < PrecipRelOffsets.Num(); ++i)
         {
             FVector& P = PrecipRelOffsets[i];
-            const float Spd = PrecipSpeeds[i];
+            const float Phase = PrecipPhases[i];
+            // 3 natural depth/size tiers for snow: 70% fine powder, 25% mid flakes, 5% soft close bokeh flakes
+            float TierScale = 0.036f;
+            if (bPrecipIsSnow)
+            {
+                const int32 Bucket = i % 20;
+                const float Sub = static_cast<float>((i * 37) % 100) / 100.0f;
+                if (Bucket == 0)      TierScale = 0.074f + Sub * 0.026f;
+                else if (Bucket < 6)  TierScale = 0.048f + Sub * 0.026f;
+                else                  TierScale = 0.026f + Sub * 0.020f;
+            }
+            const float SizeFallMul = bPrecipIsSnow ? (0.68f + TierScale * 8.0f) : 1.0f;
+            const float Spd = PrecipSpeeds[i] * SizeFallMul;
+
             P.Z -= FallSpeedCmS * Spd * DeltaTime;
-            P.X += (WindVec.X + (bPrecipIsSnow ? FMath::Sin(PrecipTimeSec * 2.2f + PrecipPhases[i]) * 52.0f : 0.0f)) * DeltaTime;
-            P.Y += (WindVec.Y + (bPrecipIsSnow ? FMath::Cos(PrecipTimeSec * 1.9f + PrecipPhases[i]) * 52.0f : 0.0f)) * DeltaTime;
+            if (bPrecipIsSnow)
+            {
+                const float SwirlX = FMath::Sin(PrecipTimeSec * 1.9f + Phase) * 44.0f + FMath::Sin(PrecipTimeSec * 0.7f + Phase * 2.3f) * 28.0f;
+                const float SwirlY = FMath::Cos(PrecipTimeSec * 1.6f + Phase * 1.1f) * 44.0f + FMath::Cos(PrecipTimeSec * 0.6f + Phase * 1.9f) * 28.0f;
+                P.X += (WindVec.X + SwirlX) * DeltaTime;
+                P.Y += (WindVec.Y + SwirlY) * DeltaTime;
+            }
+            else
+            {
+                P.X += WindVec.X * DeltaTime;
+                P.Y += WindVec.Y * DeltaTime;
+            }
 
-            if (P.Z < -300.0f) P.Z += 1000.0f;
-            if (P.X > 900.0f) P.X -= 1800.0f; else if (P.X < -900.0f) P.X += 1800.0f;
-            if (P.Y > 900.0f) P.Y -= 1800.0f; else if (P.Y < -900.0f) P.Y += 1800.0f;
+            if (P.Z < -300.0f) P.Z += 1200.0f;
+            if (P.X > 1200.0f) P.X -= 2400.0f; else if (P.X < -1200.0f) P.X += 2400.0f;
+            if (P.Y > 1200.0f) P.Y -= 2400.0f; else if (P.Y < -1200.0f) P.Y += 2400.0f;
 
-            const float SizeVar = 0.65f + (i % 7) * 0.11f;
-            Xforms[i] = FTransform(StreakRot, P, Scale * SizeVar);
+            if (bPrecipIsSnow)
+            {
+                const FRotator TumbleRot(
+                    FMath::Sin(PrecipTimeSec * 1.1f + Phase) * 28.0f,
+                    PrecipTimeSec * 18.0f + Phase * 40.0f,
+                    FMath::Cos(PrecipTimeSec * 0.9f + Phase) * 24.0f);
+                Xforms[i] = FTransform(TumbleRot, P, FVector(TierScale));
+            }
+            else
+            {
+                const float SizeVar = 0.65f + (i % 7) * 0.11f;
+                Xforms[i] = FTransform(FRotator(12.0f, 0.0f, 0.0f), P, FVector(0.036f, 0.036f, 0.72f) * SizeVar);
+            }
         }
         PrecipISM->BatchUpdateInstancesTransforms(0, Xforms, false, true, true);
     }
@@ -754,7 +785,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         {
             FLinearColor DayCol = FMath::Lerp(FLinearColor(0.99f, 0.99f, 0.97f), FLinearColor(1.0f, 0.56f, 0.24f), Golden * 0.82f);
             if (bIsStorm) DayCol = FLinearColor(0.62f, 0.70f, 0.82f);
-            else if (bIsSnow) DayCol = FLinearColor(0.84f, 0.91f, 1.0f);
+            else if (bIsSnow) DayCol = FLinearColor(0.95f, 0.97f, 1.0f);
             else if (bIsFog) DayCol = FLinearColor(0.92f, 0.94f, 0.96f);
 
             const FLinearColor NightCol(0.38f, 0.54f, 0.88f);
@@ -764,7 +795,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             if (bIsFoehn) DayLux = 14.5f;
             else if (bIsStorm) DayLux = 1.6f;
             else if (bIsFog) DayLux = 3.2f;
-            else if (bIsSnow) DayLux = 4.5f;
+            else if (bIsSnow) DayLux = 7.6f;
 
             const float FinalLux = bIsNight ? 0.24f : FMath::Lerp(0.35f, DayLux, Daylight);
             DLC->SetIntensity(FinalLux);
@@ -793,8 +824,9 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
         else if (bIsSnow && !bIsNight)
         {
-            SkyIntensity = 1.25f;
-            LowerBounce = FLinearColor(0.48f, 0.53f, 0.62f, 1.0f);
+            // Crisp Rayleigh blue sky bounce into snow shadows (replaces flat grey overcast!)
+            SkyIntensity = 1.08f;
+            LowerBounce = FLinearColor(0.28f, 0.42f, 0.68f, 1.0f);
         }
         else if (Golden > 0.35f && !bIsNight)
         {
@@ -886,11 +918,12 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
         else if (bIsSnow)
         {
-            FogCol = FLinearColor(0.86f, 0.91f, 0.98f);
-            Density = FMath::Max(Density, 0.024f);
-            Falloff = 0.002f;
-            MaxOpacity = 0.90f;
-            StartDistCm = 450.0f;
+            // Keep Alpine winter depth readable so snowy forests & peaks stand out behind light snowfall
+            FogCol = FLinearColor(0.76f, 0.85f, 0.96f);
+            Density = 0.0068f;
+            Falloff = 0.018f;
+            MaxOpacity = 0.72f;
+            StartDistCm = 2400.0f;
         }
         else if (bIsFoehn)
         {
@@ -971,10 +1004,11 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         }
         else if (bIsSnow)
         {
-            EvBias = -0.05f;
-            Tint = FLinearColor(0.93f, 0.97f, 1.0f);
-            Sat = 1.04;
-            Con = 1.08;
+            EvBias = -0.22f;
+            S.FilmToe = 0.40f;
+            Tint = FLinearColor(0.94f, 0.97f, 1.02f);
+            Sat = 1.08;
+            Con = 1.12;
         }
         else if (Golden > 0.35f)
         {

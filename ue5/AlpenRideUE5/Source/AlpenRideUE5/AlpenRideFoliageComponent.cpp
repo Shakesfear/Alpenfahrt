@@ -137,40 +137,38 @@ void UAlpenRideFoliageComponent::EnsureAssetsLoaded()
         if (UMaterialInterface* M2 = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_FirSaplingDead.MI_FirSaplingDead")))
             YoungFirs->SetMaterial(2, M2);
     }
-    if (OrchardTrees)
+    auto BindDeciduousSlots = [](UInstancedStaticMeshComponent* Comp, UMaterialInterface* LeavesMat, UMaterialInterface* TrunkMat, UMaterialInterface* BranchMat)
     {
-        if (UMaterialInterface* OrchardLeaves = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_OrchardLeaves.MI_OrchardLeaves")))
+        if (!Comp || !Comp->GetStaticMesh()) return;
+        const TArray<FStaticMaterial>& Mats = Comp->GetStaticMesh()->GetStaticMaterials();
+        for (int32 SlotIdx = 0; SlotIdx < Mats.Num(); ++SlotIdx)
         {
-            // Apply tuned leaf instance onto whichever slot uses leaves (check static mesh material slot name!)
-            if (UStaticMesh* OM = OrchardTrees->GetStaticMesh())
+            const FString SlotName = Mats[SlotIdx].MaterialSlotName.ToString();
+            if (LeavesMat && SlotName.Contains(TEXT("leave"), ESearchCase::IgnoreCase))
             {
-                const TArray<FStaticMaterial>& Mats = OM->GetStaticMaterials();
-                for (int32 SlotIdx = 0; SlotIdx < Mats.Num(); ++SlotIdx)
-                {
-                    if (Mats[SlotIdx].MaterialSlotName.ToString().Contains(TEXT("leave"), ESearchCase::IgnoreCase))
-                    {
-                        OrchardTrees->SetMaterial(SlotIdx, OrchardLeaves);
-                    }
-                }
+                Comp->SetMaterial(SlotIdx, LeavesMat);
+            }
+            else if (BranchMat && SlotName.Contains(TEXT("branch"), ESearchCase::IgnoreCase))
+            {
+                Comp->SetMaterial(SlotIdx, BranchMat);
+            }
+            else if (TrunkMat && SlotName.Contains(TEXT("trunk"), ESearchCase::IgnoreCase))
+            {
+                Comp->SetMaterial(SlotIdx, TrunkMat);
             }
         }
+    };
+    UMaterialInterface* OrchardTrunk = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_OrchardTrunk.MI_OrchardTrunk"));
+    UMaterialInterface* OrchardBranches = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_OrchardBranches.MI_OrchardBranches"));
+    if (OrchardTrees)
+    {
+        UMaterialInterface* OrchardLeaves = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_OrchardLeaves.MI_OrchardLeaves"));
+        BindDeciduousSlots(OrchardTrees, OrchardLeaves, OrchardTrunk, OrchardBranches);
     }
     if (BeechCanopyTrees)
     {
-        if (UMaterialInterface* BeechLeaves = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_BeechCanopyLeaves.MI_BeechCanopyLeaves")))
-        {
-            if (UStaticMesh* BM = BeechCanopyTrees->GetStaticMesh())
-            {
-                const TArray<FStaticMaterial>& Mats = BM->GetStaticMaterials();
-                for (int32 SlotIdx = 0; SlotIdx < Mats.Num(); ++SlotIdx)
-                {
-                    if (Mats[SlotIdx].MaterialSlotName.ToString().Contains(TEXT("leave"), ESearchCase::IgnoreCase))
-                    {
-                        BeechCanopyTrees->SetMaterial(SlotIdx, BeechLeaves);
-                    }
-                }
-            }
-        }
+        UMaterialInterface* BeechLeaves = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/FoliageInstances/MI_BeechCanopyLeaves.MI_BeechCanopyLeaves"));
+        BindDeciduousSlots(BeechCanopyTrees, BeechLeaves, OrchardTrunk, OrchardBranches);
     }
     AssignMesh(AlpineRocks, TEXT("/Game/AlpenRide/Foliage/rock_07/rock_07/StaticMeshes/rock_07.rock_07"));
     AssignMesh(AlpineBoulders, TEXT("/Game/AlpenRide/Foliage/boulder_01/boulder_01_1k/StaticMeshes/boulder_01_1k.boulder_01_1k"));
@@ -757,7 +755,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
             if ((SideLc & (0x02 | 0x04 | 0x08)) != 0) continue;
 
             const bool bHighAlpine = (Route.Stations[i].ElevationM > 1400.0);
-            static const float BandOffsets[12] = { 26.0f, 52.0f, 84.0f, 126.0f, 182.0f, 255.0f, 350.0f, 480.0f, 650.0f, 880.0f, 1180.0f, 1580.0f };
+            static const float BandOffsets[12] = { 26.0f, 58.0f, 98.0f, 150.0f, 218.0f, 305.0f, 415.0f, 560.0f, 750.0f, 995.0f, 1300.0f, 1680.0f };
             for (int32 g = 0; g < 12; ++g)
             {
                 if (bHighAlpine && (g % 2 == 1)) continue;
@@ -768,8 +766,8 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                 }
                 uint32 h = static_cast<uint32>(i * 2654435761u ^ (g + 11) * 2246822519u ^ (Side > 0 ? 0x9e3779b9u : 0x517cc1b7u));
                 h ^= h >> 16;
-                const float LatCm = HalfW + BandOffsets[g] + static_cast<float>(h & 0x7F) * (g < 3 ? 0.14f : (g < 6 ? 0.35f : 0.70f));
-                const float AlongCm = (static_cast<float>((h >> 7) & 0xFF) / 255.0f - 0.5f) * 140.0f;
+                const float LatCm = HalfW + BandOffsets[g] + (static_cast<float>(h & 0xFF) / 255.0f - 0.5f) * (g < 3 ? 28.0f : (g < 6 ? 68.0f : 145.0f));
+                const float AlongCm = (static_cast<float>((h >> 8) & 0xFF) / 255.0f - 0.5f) * 520.0f;
                 const FVector SampleXY = C + R * (Side * LatCm) + Fwd * AlongCm;
 
                 if (RoadBuilder.IsTooCloseToAnyRoad(SampleXY, i, 22.0f)) continue;
@@ -783,15 +781,18 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
                 bAnyHit = true;
                 if (Hit.ImpactNormal.Z < 0.74f) continue;
 
-                // Tight tangent projection (<=95cm along, <=48cm lateral) eliminates mid-air floating grass walls on sloping banks!
+                // Continuous overlapping meadow scatter spanning full 7.5m station stride & adjacent band gaps (eliminates grid rows!)
                 const FVector Nrm = Hit.ImpactNormal.GetSafeNormal();
                 const FVector FwdPlane = (Fwd - Nrm * FVector::DotProduct(Fwd, Nrm)).GetSafeNormal();
                 const FVector LatPlane = (R - Nrm * FVector::DotProduct(R, Nrm)).GetSafeNormal();
                 const bool bRollingMeadow = (Nrm.Z > 0.80f);
-                static const float BandLatHalfSpans[12] = { 14.0f, 16.0f, 20.0f, 24.0f, 28.0f, 34.0f, 40.0f, 46.0f, 48.0f, 48.0f, 48.0f, 48.0f };
-                const float AlongHalfSpan = bRollingMeadow ? 95.0f : 55.0f;
-                const float LatHalfSpan = bRollingMeadow ? BandLatHalfSpans[g] : 18.0f;
-                const int32 TuftsInPatch = bHighAlpine ? 5 : (bRollingMeadow ? ((g < 5) ? 16 : ((g < 9) ? 12 : 9)) : 3);
+                static const float BandLatHalfSpans[12] = { 22.0f, 28.0f, 36.0f, 48.0f, 64.0f, 84.0f, 112.0f, 148.0f, 190.0f, 235.0f, 280.0f, 330.0f };
+                const float AlongHalfSpan = bRollingMeadow ? 360.0f : 175.0f;
+                const float LatHalfSpan = bRollingMeadow ? BandLatHalfSpans[g] : 42.0f;
+                // Organic low-frequency meadow density modulation breaks up uniform ribbons
+                const float DensityWave = 0.65f + 0.50f * (0.5f + 0.5f * FMath::Sin(static_cast<float>(Hit.Location.X) * 0.0017f + static_cast<float>(Hit.Location.Y) * 0.0013f));
+                const int32 BaseTufts = bHighAlpine ? 5 : (bRollingMeadow ? ((g < 5) ? 18 : ((g < 9) ? 13 : 10)) : 4);
+                const int32 TuftsInPatch = FMath::Max(2, FMath::RoundToInt(BaseTufts * DensityWave));
 
                 const int32 ParcelX = FMath::FloorToInt(Hit.Location.X / 8500.0);
                 const int32 ParcelY = FMath::FloorToInt(Hit.Location.Y / 8500.0);
@@ -1072,9 +1073,10 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
     QueryParams.bReturnPhysicalMaterial = false;
 
     const int32 MaxTracesPerTick = bBulkLoading ? 80 : 32;      // Foreground raycasts (<460m)
-    const int32 MaxFastDemPerTick = bAllowDistantFastDem ? (bBulkLoading ? 220 : 100) : 0;
-    const int32 MaxScanPerTick = bBulkLoading ? 10000 : 4000;
+    const int32 MaxFastDemPerTick = bAllowDistantFastDem ? (bBulkLoading ? 64 : 24) : 0;
+    const int32 MaxScanPerTick = bBulkLoading ? 6000 : 3000;
     int32 TracesUsed = 0;
+    int32 FarTracesUsed = 0;
     int32 FastDemPlaced = 0;
     int32 PlacedThisBatch = 0;
 
@@ -1149,11 +1151,30 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
         const double MaxRadSq = FMath::Min(Item.bIsTree ? MaxTreeRadiusSq : MaxFoliageRadiusSq, MaxDistOverrideSq);
         if (DistSq > MaxRadSq) return false;
 
-        // FAST ZERO-RAYCAST PATH (#2): Distant trees (>460m) with pre-baked swisstopo DTM2 height spawn immediately!
+        // Grounded distant tree path (>460m): snap onto rendered Cesium tile so trees NEVER float in sky above coarse/missing ridges!
         if (Item.bIsTree && Item.bExactDem && DistSq > NearPriorityRadSq)
         {
-            if (FastDemPlaced >= MaxFastDemPerTick) return false;
+            if (FastDemPlaced >= MaxFastDemPerTick || FarTracesUsed >= MaxFastDemPerTick) return false;
             if (PlacedTreeCount >= SoftDistantTreeCap && DistSq > MidRangeCapRadSq)
+            {
+                Item.bPlaced = true;
+                UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
+                return false;
+            }
+
+            ++FarTracesUsed;
+            FHitResult FarHit;
+            bool bSawFarTileset = false;
+            const FVector FarStart = ApproxPos + FVector(0.0, 0.0, 140000.0);
+            const FVector FarEnd = ApproxPos - FVector(0.0, 0.0, 140000.0);
+            const bool bFarGrounded = AlpenRideMath::TraceVisibleTerrain(
+                World, ACesium3DTileset::StaticClass(), FarStart, FarEnd, ApproxPos.Z, 45000.0, QueryParams, FarHit, false, &bSawFarTileset);
+            if (!bSawFarTileset)
+            {
+                // Terrain tile is not visible/loaded here yet — defer so no tree ever floats in empty sky!
+                return false;
+            }
+            if (!bFarGrounded)
             {
                 Item.bPlaced = true;
                 UnplacedTreeEstimate = FMath::Max(0, UnplacedTreeEstimate - 1);
@@ -1167,19 +1188,18 @@ void UAlpenRideFoliageComponent::StreamGroundedFoliageNearRider(
             {
                 const float MeshMinZ = Target->GetStaticMesh()->GetBoundingBox().Min.Z;
                 const FVector PivotOff = GetComponentPivotOffsetLocal(Target);
-                // Extra root sink on un-raycasted distant hillside trees (-115cm; -185cm above 1100m alpine passes) so ZERO trunks hover!
-                const double FastSinkCm = (Item.Ele > 1100.0) ? 185.0 : 115.0;
-                const FVector GroundLoc = ApproxPos - FVector(0.0, 0.0, FastSinkCm);
+                const double FastSinkCm = (Item.Ele > 1100.0) ? 145.0 : 85.0;
+                const FVector GroundLoc = FarHit.Location - FVector(0.0, 0.0, FastSinkCm);
                 const FTransform Xform = AlpenRideMath::ComputeGroundedTreeTransform(
-                    GroundLoc, FVector(0.0f, 0.0f, 0.90f), Item.YawDeg, TreeScale, MeshMinZ, bIsBroadleaf, PivotOff);
+                    GroundLoc, FarHit.ImpactNormal, Item.YawDeg, TreeScale, MeshMinZ, bIsBroadleaf, PivotOff);
 
                 FTreeBatchEntry Entry;
                 Entry.Xform = Xform;
                 Entry.Ref.Comp = Target;
                 Entry.Ref.InstanceIdx = -1;
-                Entry.Ref.WorldXY = FVector(ApproxPos.X, ApproxPos.Y, 0.0);
-                Entry.Ref.CurrentZ = ApproxPos.Z;
-                Entry.Ref.CurrentNormalZ = 0.90f;
+                Entry.Ref.WorldXY = FVector(FarHit.Location.X, FarHit.Location.Y, 0.0);
+                Entry.Ref.CurrentZ = FarHit.Location.Z;
+                Entry.Ref.CurrentNormalZ = FarHit.ImpactNormal.Z;
                 Entry.Ref.Scale = TreeScale;
                 Entry.Ref.YawDeg = Item.YawDeg;
                 Entry.Ref.MeshMinZ = MeshMinZ;

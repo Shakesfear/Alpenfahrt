@@ -181,13 +181,13 @@ void AAlpenRideGameMode::StartPlay()
         SwissTerrain->SetTilesetSource(ETilesetSource::FromUrl);
         SwissTerrain->SetUrl(TEXT("https://3d.geo.admin.ch/ch.swisstopo.terrain.3d/v1/layer.json"));
         SwissTerrain->SetCreatePhysicsMeshes(true); // Ground trees, grass, side roads & camera onto swissALTI3D (zero-thrash with patched Cesium3DTileset)
-        SwissTerrain->SetMaximumScreenSpaceError(14.0); // Avoid z=20 micro-tile explosions at 4K while keeping sharp Swiss Alpine cliffs
+        SwissTerrain->SetMaximumScreenSpaceError(10.0); // Keep distant Alpine ridges true to DTM2 height without coarse sag under trees
         SwissTerrain->PreloadAncestors = true;
         SwissTerrain->PreloadSiblings = false;
         SwissTerrain->EnableFrustumCulling = true; // Pair with budgeted QueryOnly collision gating in Cesium3DTileset
         SwissTerrain->EnableFogCulling = false; // Never cull low-elevation Swiss valleys under ExponentialHeightFog!
         SwissTerrain->EnforceCulledScreenSpaceError = true;
-        SwissTerrain->CulledScreenSpaceError = 48.0;
+        SwissTerrain->CulledScreenSpaceError = 28.0;
         SwissTerrain->LoadingDescendantLimit = 6;
         SwissTerrain->MaximumSimultaneousTileLoads = 6;
         SwissTerrain->MaximumCachedBytes = 3LL * 1024LL * 1024LL * 1024LL;

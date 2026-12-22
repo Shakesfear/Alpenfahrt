@@ -75,13 +75,20 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     BirdBodyISM = MakeWildlifeISM(TEXT("AlpineBirdBody"), false, 60000);
     BirdWingLISM = MakeWildlifeISM(TEXT("AlpineBirdWingL"), false, 60000);
     BirdWingRISM = MakeWildlifeISM(TEXT("AlpineBirdWingR"), false, 60000);
-    CowBodyBrownISM = MakeWildlifeISM(TEXT("SwissCowBodyBrown"), true, 38000);
-    CowBodyCreamISM = MakeWildlifeISM(TEXT("SwissCowBodyCream"), true, 38000);
-    AnimalHeadBrownISM = MakeWildlifeISM(TEXT("SwissAnimalHeadBrown"), true, 38000);
-    AnimalHeadCreamISM = MakeWildlifeISM(TEXT("SwissAnimalHeadCream"), true, 38000);
-    AnimalLegDarkISM = MakeWildlifeISM(TEXT("SwissAnimalLegDark"), false, 28000);
-    CowBellBrassISM = MakeWildlifeISM(TEXT("SwissCowBellBrass"), false, 18000);
-    SheepBodyWhiteISM = MakeWildlifeISM(TEXT("AlpineSheepBodyWhite"), true, 32000);
+
+    CowBraunStandISM   = MakeWildlifeISM(TEXT("SwissCowBraunStand"), true, 42000);
+    CowBraunGrazeISM   = MakeWildlifeISM(TEXT("SwissCowBraunGraze"), true, 42000);
+    CowBraunRestISM    = MakeWildlifeISM(TEXT("SwissCowBraunRest"),  true, 42000);
+    CowFleckStandISM   = MakeWildlifeISM(TEXT("SwissCowFleckStand"), true, 42000);
+    CowFleckGrazeISM   = MakeWildlifeISM(TEXT("SwissCowFleckGraze"), true, 42000);
+    CowFleckRestISM    = MakeWildlifeISM(TEXT("SwissCowFleckRest"),  true, 42000);
+    CowHolstStandISM   = MakeWildlifeISM(TEXT("SwissCowHolstStand"), true, 42000);
+    CowHolstGrazeISM   = MakeWildlifeISM(TEXT("SwissCowHolstGraze"), true, 42000);
+    CowHolstRestISM    = MakeWildlifeISM(TEXT("SwissCowHolstRest"),  true, 42000);
+    SheepWhiteStandISM = MakeWildlifeISM(TEXT("AlpineSheepWhiteStand"), true, 36000);
+    SheepWhiteGrazeISM = MakeWildlifeISM(TEXT("AlpineSheepWhiteGraze"), true, 36000);
+    SheepBlackStandISM = MakeWildlifeISM(TEXT("AlpineSheepBlackStand"), true, 36000);
+    SheepBlackGrazeISM = MakeWildlifeISM(TEXT("AlpineSheepBlackGraze"), true, 36000);
 
     // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -293,35 +300,62 @@ void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
 {
     UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
     UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-    UStaticMesh* Cyl = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
 
-    auto SetupMat = [](UInstancedStaticMeshComponent* Comp, UStaticMesh* Mesh, UMaterialInterface* Mat)
+    UMaterialInterface* FeatherMat = MakeColorMat(FLinearColor(0.055f, 0.050f, 0.048f));
+    if (BirdBodyISM && Sphere) { BirdBodyISM->SetStaticMesh(Sphere); if (FeatherMat) BirdBodyISM->SetMaterial(0, FeatherMat); }
+    if (BirdWingLISM && Cube)  { BirdWingLISM->SetStaticMesh(Cube);  if (FeatherMat) BirdWingLISM->SetMaterial(0, FeatherMat); }
+    if (BirdWingRISM && Cube)  { BirdWingRISM->SetStaticMesh(Cube);  if (FeatherMat) BirdWingRISM->SetMaterial(0, FeatherMat); }
+
+    UStaticMesh* CowStand = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissCow_Standing.SM_SwissCow_Standing"));
+    UStaticMesh* CowGraze = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissCow_Grazing.SM_SwissCow_Grazing"));
+    UStaticMesh* CowRest  = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissCow_Resting.SM_SwissCow_Resting"));
+    UStaticMesh* ShpStand = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AlpineSheep_Standing.SM_AlpineSheep_Standing"));
+    UStaticMesh* ShpGraze = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AlpineSheep_Grazing.SM_AlpineSheep_Grazing"));
+
+    UMaterialInterface* FleckMat      = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/Wildlife/M_CowCoat_Fleckvieh.M_CowCoat_Fleckvieh"));
+    UMaterialInterface* HolstMat      = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/Wildlife/M_CowCoat_Holstein.M_CowCoat_Holstein"));
+    UMaterialInterface* BlackFaceMat  = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/Wildlife/M_SheepFace_Blacknose.M_SheepFace_Blacknose"));
+    UMaterialInterface* BlackLegMat   = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/Wildlife/M_SheepLeg_Blacknose.M_SheepLeg_Blacknose"));
+
+    auto OverrideSlots = [](UInstancedStaticMeshComponent* Comp, UStaticMesh* Mesh, const TMap<FName, UMaterialInterface*>& Overrides)
     {
-        if (Comp && Mesh)
+        if (!Comp || !Mesh) return;
+        Comp->SetStaticMesh(Mesh);
+        const TArray<FStaticMaterial>& Mats = Mesh->GetStaticMaterials();
+        for (int32 idx = 0; idx < Mats.Num(); ++idx)
         {
-            Comp->SetStaticMesh(Mesh);
-            if (Mat) Comp->SetMaterial(0, Mat);
+            if (UMaterialInterface* const* Found = Overrides.Find(Mats[idx].MaterialSlotName))
+            {
+                if (*Found) Comp->SetMaterial(idx, *Found);
+            }
         }
     };
 
-    // Matte natural Alpine feather & coat palettes (zero neon shine)
-    UMaterialInterface* FeatherMat = MakeColorMat(FLinearColor(0.055f, 0.050f, 0.048f));
-    UMaterialInterface* BraunviehMat = MakeColorMat(FLinearColor(0.24f, 0.14f, 0.085f));
-    UMaterialInterface* FleckviehMat = MakeColorMat(FLinearColor(0.76f, 0.72f, 0.64f));
-    UMaterialInterface* DarkHoofMat = MakeColorMat(FLinearColor(0.06f, 0.055f, 0.052f));
-    UMaterialInterface* BrassBellMat = MakeColorMat(FLinearColor(0.84f, 0.64f, 0.16f));
-    UMaterialInterface* WoolMat = MakeColorMat(FLinearColor(0.82f, 0.80f, 0.75f));
+    TMap<FName, UMaterialInterface*> NoOv;
+    TMap<FName, UMaterialInterface*> FleckOv;
+    if (FleckMat) { FleckOv.Add(TEXT("CoatPrimary"), FleckMat); FleckOv.Add(TEXT("HeadCoat"), FleckMat); }
+    TMap<FName, UMaterialInterface*> HolstOv;
+    if (HolstMat) { HolstOv.Add(TEXT("CoatPrimary"), HolstMat); HolstOv.Add(TEXT("HeadCoat"), HolstMat); }
+    TMap<FName, UMaterialInterface*> BlackSheepOv;
+    if (BlackFaceMat) BlackSheepOv.Add(TEXT("SheepFace"), BlackFaceMat);
+    if (BlackLegMat)  BlackSheepOv.Add(TEXT("SheepLeg"),  BlackLegMat);
 
-    SetupMat(BirdBodyISM, Sphere, FeatherMat);
-    SetupMat(BirdWingLISM, Cube, FeatherMat);
-    SetupMat(BirdWingRISM, Cube, FeatherMat);
-    SetupMat(CowBodyBrownISM, Sphere, BraunviehMat);
-    SetupMat(CowBodyCreamISM, Sphere, FleckviehMat);
-    SetupMat(AnimalHeadBrownISM, Sphere, BraunviehMat);
-    SetupMat(AnimalHeadCreamISM, Sphere, FleckviehMat);
-    SetupMat(AnimalLegDarkISM, Cyl, DarkHoofMat);
-    SetupMat(CowBellBrassISM, Cyl, BrassBellMat);
-    SetupMat(SheepBodyWhiteISM, Sphere, WoolMat);
+    OverrideSlots(CowBraunStandISM, CowStand, NoOv);
+    OverrideSlots(CowBraunGrazeISM, CowGraze, NoOv);
+    OverrideSlots(CowBraunRestISM,  CowRest,  NoOv);
+    OverrideSlots(CowFleckStandISM, CowStand, FleckOv);
+    OverrideSlots(CowFleckGrazeISM, CowGraze, FleckOv);
+    OverrideSlots(CowFleckRestISM,  CowRest,  FleckOv);
+    OverrideSlots(CowHolstStandISM, CowStand, HolstOv);
+    OverrideSlots(CowHolstGrazeISM, CowGraze, HolstOv);
+    OverrideSlots(CowHolstRestISM,  CowRest,  HolstOv);
+    OverrideSlots(SheepWhiteStandISM, ShpStand, NoOv);
+    OverrideSlots(SheepWhiteGrazeISM, ShpGraze, NoOv);
+    OverrideSlots(SheepBlackStandISM, ShpStand, BlackSheepOv);
+    OverrideSlots(SheepBlackGrazeISM, ShpGraze, BlackSheepOv);
+
+    UE_LOG(LogTemp, Log, TEXT("[AlpenWildlife] Loaded sculpted cows (stand=%d graze=%d rest=%d) & sheep (stand=%d graze=%d) with Fleckvieh/Holstein/Blacknose breeds!"),
+        CowStand ? 1 : 0, CowGraze ? 1 : 0, CowRest ? 1 : 0, ShpStand ? 1 : 0, ShpGraze ? 1 : 0);
 }
 
 void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
@@ -333,13 +367,19 @@ void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
     ClearOne(BirdBodyISM);
     ClearOne(BirdWingLISM);
     ClearOne(BirdWingRISM);
-    ClearOne(CowBodyBrownISM);
-    ClearOne(CowBodyCreamISM);
-    ClearOne(AnimalHeadBrownISM);
-    ClearOne(AnimalHeadCreamISM);
-    ClearOne(AnimalLegDarkISM);
-    ClearOne(CowBellBrassISM);
-    ClearOne(SheepBodyWhiteISM);
+    ClearOne(CowBraunStandISM);
+    ClearOne(CowBraunGrazeISM);
+    ClearOne(CowBraunRestISM);
+    ClearOne(CowFleckStandISM);
+    ClearOne(CowFleckGrazeISM);
+    ClearOne(CowFleckRestISM);
+    ClearOne(CowHolstStandISM);
+    ClearOne(CowHolstGrazeISM);
+    ClearOne(CowHolstRestISM);
+    ClearOne(SheepWhiteStandISM);
+    ClearOne(SheepWhiteGrazeISM);
+    ClearOne(SheepBlackStandISM);
+    ClearOne(SheepBlackGrazeISM);
 }
 
 void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
@@ -504,17 +544,21 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
 {
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
     UWorld* World = GetWorld();
-    if (!RB || !World || !CowBodyBrownISM || !CowBodyCreamISM || !SheepBodyWhiteISM) return;
+    if (!RB || !World || !CowBraunStandISM || !SheepWhiteStandISM) return;
+
+    UInstancedStaticMeshComponent* AllLivestockISMs[13] = {
+        CowBraunStandISM, CowBraunGrazeISM, CowBraunRestISM,
+        CowFleckStandISM, CowFleckGrazeISM, CowFleckRestISM,
+        CowHolstStandISM, CowHolstGrazeISM, CowHolstRestISM,
+        SheepWhiteStandISM, SheepWhiteGrazeISM, SheepBlackStandISM, SheepBlackGrazeISM,
+    };
 
     if (!bShowCows)
     {
-        if (CowBodyBrownISM->GetInstanceCount() > 0) CowBodyBrownISM->ClearInstances();
-        if (CowBodyCreamISM->GetInstanceCount() > 0) CowBodyCreamISM->ClearInstances();
-        if (AnimalHeadBrownISM && AnimalHeadBrownISM->GetInstanceCount() > 0) AnimalHeadBrownISM->ClearInstances();
-        if (AnimalHeadCreamISM && AnimalHeadCreamISM->GetInstanceCount() > 0) AnimalHeadCreamISM->ClearInstances();
-        if (AnimalLegDarkISM && AnimalLegDarkISM->GetInstanceCount() > 0) AnimalLegDarkISM->ClearInstances();
-        if (CowBellBrassISM && CowBellBrassISM->GetInstanceCount() > 0) CowBellBrassISM->ClearInstances();
-        if (SheepBodyWhiteISM->GetInstanceCount() > 0) SheepBodyWhiteISM->ClearInstances();
+        for (UInstancedStaticMeshComponent* C : AllLivestockISMs)
+        {
+            if (C && C->GetInstanceCount() > 0) C->ClearInstances();
+        }
         return;
     }
 
@@ -566,7 +610,7 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
     const int32 MaxSlot = FMath::FloorToInt(RouteTotalDistanceM / 95.0);
     for (int32 Slot = FMath::Max(1, RiderSlot - 1); bCanProbeNewHerds && Slot <= FMath::Min(MaxSlot - 1, RiderSlot + 4) && TracesThisTick < 4; ++Slot)
     {
-        if (Animals.Num() >= 28) break;
+        if (Animals.Num() >= 36) break;
         if (const double* RetryAt = HerdSlotRetryAfterSec.Find(Slot))
         {
             if (NowSec < *RetryAt) continue;
@@ -584,21 +628,26 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
             continue;
         }
 
-        const bool bSheepHerd = (EleM >= 1150.0) && ((Slot % 2) == 0);
-        const int32 HerdCount = bSheepHerd ? 4 : 3;
+        // Mixed Swiss dairy cow herds AND Valais Blacknose / Alpine White sheep flocks (even in valleys!)
+        const bool bSheepHerd = (EleM >= 1050.0) ? ((Slot % 2) == 0) : ((Slot % 3) == 1);
+        const int32 HerdCount = bSheepHerd ? 5 : 4;
         int32 NextM = HerdSlotNextMember.FindRef(Slot);
         if (NextM >= HerdCount) continue;
 
         const float Side = ((Slot & 1) == 0) ? 1.0f : -1.0f;
-        const float BaseOffM = 14.0f + ((Slot * 17) % 22);
+        const float BaseOffM = 11.0f + ((Slot * 13) % 14);
         const int32 CenterIdx = RB->FindStationIndexNearDist(SlotDistM);
         int32& HitCount = HerdSlotHitCount.FindOrAdd(Slot);
+
+        // Herd-coherent breed mix so a single farm pasture feels authentic (mostly 1-2 breeds per herd!)
+        const uint8 PrimaryCowBreed = static_cast<uint8>(Slot % 3);
+        const bool bBlacknoseFlock = ((Slot / 3) % 2 == 0) || EleM >= 950.0;
 
         for (; NextM < HerdCount && TracesThisTick < 4; ++NextM)
         {
             const uint32 H = static_cast<uint32>(Slot * 73856093 ^ NextM * 19349663);
-            const float AlongM = ((H & 0xFFu) / 255.0f - 0.5f) * 18.0f;
-            const float LatM = BaseOffM + (((H >> 8) & 0xFFu) / 255.0f) * 12.0f;
+            const float AlongM = ((H & 0xFFu) / 255.0f - 0.5f) * 16.0f;
+            const float LatM = BaseOffM + (((H >> 8) & 0xFFu) / 255.0f) * 11.0f;
             const FVector Probe = Pos + Fwd * (AlongM * 100.0f) + Right * (Side * LatM * 100.0f);
 
             ++TracesThisTick;
@@ -617,13 +666,27 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
 
             FAlpineAnimal A;
             A.GroundPos = Hit.Location;
+            A.GroundNormal = Hit.ImpactNormal.GetSafeNormal();
             A.YawDeg = ((H >> 16) & 0xFFu) / 255.0f * 360.0f;
             A.Scale = bSheepHerd
-                ? (0.90f + ((H >> 24) & 0x1Fu) / 31.0f * 0.24f)
-                : (0.92f + ((H >> 24) & 0x1Fu) / 31.0f * 0.22f);
+                ? (0.86f + ((H >> 24) & 0x1Fu) / 31.0f * 0.20f)
+                : (0.84f + ((H >> 24) & 0x1Fu) / 31.0f * 0.18f);
             A.GrazePhase = ((H >> 12) & 0xFFu) / 255.0f * 6.283f;
-            A.GrazeSpeed = 0.25f + (NextM % 3) * 0.09f;
-            A.Kind = bSheepHerd ? 2 : static_cast<uint8>((H >> 4) & 1u);
+            A.GrazeSpeed = 0.22f + (NextM % 3) * 0.08f;
+            if (bSheepHerd)
+            {
+                A.Species = 1;
+                A.Breed = (bBlacknoseFlock && (((H >> 5) & 3u) != 0)) ? 1 : 0; // mostly iconic Blacknose in Alpine flocks!
+                A.Pose = (((H >> 2) & 3u) == 0) ? 0 : 1; // 75% grazing, 25% standing
+            }
+            else
+            {
+                A.Species = 0;
+                const uint32 Roll = (H >> 4) & 7u;
+                A.Breed = (Roll < 5) ? PrimaryCowBreed : static_cast<uint8>((PrimaryCowBreed + 1 + (Roll & 1u)) % 3);
+                const uint32 PoseRoll = (H >> 2) & 3u; // 0=stand (25%), 1..2=graze (50%), 3=rest (25%)
+                A.Pose = (PoseRoll == 0) ? 0 : ((PoseRoll == 3) ? 2 : 1);
+            }
             Animals.Add(A);
         }
 
@@ -648,83 +711,64 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
         }
     }
 
-    // Rebuild lightweight animal ISMs at ~15 Hz so grazing head nods stay smooth with near-zero GameThread cost
+    // Rebuild lightweight animal ISMs at ~15 Hz with subtle breathing & grazing motion
     AnimalUpdateAccumSec += DeltaTime;
-    if (AnimalUpdateAccumSec < 0.066f && CowBodyBrownISM->GetInstanceCount() + CowBodyCreamISM->GetInstanceCount() + SheepBodyWhiteISM->GetInstanceCount() > 0)
+    int32 ExistingTotal = 0;
+    for (UInstancedStaticMeshComponent* C : AllLivestockISMs) if (C) ExistingTotal += C->GetInstanceCount();
+    if (AnimalUpdateAccumSec < 0.066f && ExistingTotal > 0)
     {
         return;
     }
     AnimalUpdateAccumSec = 0.0f;
 
-    TArray<FTransform> CowBrX, CowCrX, HeadBrX, HeadCrX, LegX, BellX, SheepX;
+    TArray<FTransform> Buckets[13];
     for (const FAlpineAnimal& A : Animals)
     {
-        const FQuat BaseQ(FVector::UpVector, FMath::DegreesToRadians(A.YawDeg));
         const float S = A.Scale;
-        const float Graze = 0.5f + 0.5f * FMath::Sin(WildlifeTimeSec * A.GrazeSpeed * 2.0f * PI + A.GrazePhase);
+        const FVector BlendedUp = FMath::Lerp(FVector::UpVector, A.GroundNormal, 0.35f).GetSafeNormal();
+        const FQuat SlopeQ = FQuat::FindBetweenNormals(FVector::UpVector, BlendedUp);
+        const float Wave = FMath::Sin(WildlifeTimeSec * A.GrazeSpeed * 2.0f * PI + A.GrazePhase);
+        const float GentleYaw = A.YawDeg + (A.Pose == 1 ? Wave * 2.8f : Wave * 0.8f);
+        const FQuat YawQ(FVector::UpVector, FMath::DegreesToRadians(GentleYaw));
+        const float Breath = 1.0f + Wave * (A.Pose == 2 ? 0.018f : 0.010f);
+        const float PitchWobble = (A.Pose == 1) ? Wave * 1.4f : 0.0f;
+        const FQuat FinalQ = SlopeQ * YawQ * FRotator(PitchWobble, 0.0f, 0.0f).Quaternion();
+        // Nestle hooves ~4.5 cm into grass meadow so animals never float on slight terrain slopes
+        const FVector Pos = A.GroundPos - FVector(0.0, 0.0, 4.5 * S);
+        const FTransform Xf(FinalQ, Pos, FVector(S, S, S * Breath));
 
-        if (A.Kind == 2) // Alpine woolly sheep
+        int32 BucketIdx = 0;
+        if (A.Species == 0)
         {
-            const FVector BodyPos = A.GroundPos + FVector(0.0, 0.0, 62.0 * S);
-            SheepX.Add(FTransform(BaseQ, BodyPos, FVector(1.05f * S, 0.56f * S, 0.54f * S)));
-
-            const FVector HeadLoc = BodyPos + BaseQ.RotateVector(FVector(58.0 * S, 0.0, FMath::Lerp(14.0, -34.0, Graze) * S));
-            HeadCrX.Add(FTransform(BaseQ * FRotator(FMath::Lerp(5.0f, 45.0f, Graze), 0.0f, 0.0f).Quaternion(), HeadLoc, FVector(0.34f * S, 0.24f * S, 0.26f * S)));
-
-            for (int32 lx = -1; lx <= 1; lx += 2)
-            {
-                for (int32 ly = -1; ly <= 1; ly += 2)
-                {
-                    const FVector LegPos = A.GroundPos + BaseQ.RotateVector(FVector(lx * 30.0 * S, ly * 16.0 * S, 26.0 * S));
-                    LegX.Add(FTransform(BaseQ, LegPos, FVector(0.08f * S, 0.08f * S, 0.54f * S)));
-                }
-            }
+            BucketIdx = FMath::Clamp(static_cast<int32>(A.Breed), 0, 2) * 3 + FMath::Clamp(static_cast<int32>(A.Pose), 0, 2);
         }
-        else // Swiss Braunvieh (0) or Fleckvieh (1) cow with nodding head & brass cowbell!
+        else
         {
-            const FVector BodyPos = A.GroundPos + FVector(0.0, 0.0, 126.0 * S);
-            const FTransform BodyXf(BaseQ, BodyPos, FVector(2.15f * S, 0.90f * S, 0.92f * S));
-            const FVector HeadLoc = BodyPos + BaseQ.RotateVector(FVector(122.0 * S, 0.0, FMath::Lerp(22.0, -68.0, Graze) * S));
-            const FTransform HeadXf(BaseQ * FRotator(FMath::Lerp(-5.0f, 42.0f, Graze), 0.0f, 0.0f).Quaternion(), HeadLoc, FVector(0.62f * S, 0.42f * S, 0.44f * S));
-            if (A.Kind == 0)
-            {
-                CowBrX.Add(BodyXf);
-                HeadBrX.Add(HeadXf);
-            }
-            else
-            {
-                CowCrX.Add(BodyXf);
-                HeadCrX.Add(HeadXf);
-            }
-
-            // Iconic brass Swiss cowbell dangling beneath the cow's neck!
-            const FVector BellPos = BodyPos + BaseQ.RotateVector(FVector(94.0 * S, 0.0, FMath::Lerp(-36.0, -78.0, Graze) * S));
-            BellX.Add(FTransform(BaseQ * FRotator(FMath::Sin(WildlifeTimeSec * 2.2f + A.GrazePhase) * 8.0f, 0.0f, 0.0f).Quaternion(), BellPos, FVector(0.11f * S, 0.13f * S, 0.18f * S)));
-
-            for (int32 lx = -1; lx <= 1; lx += 2)
-            {
-                for (int32 ly = -1; ly <= 1; ly += 2)
-                {
-                    const FVector LegPos = A.GroundPos + BaseQ.RotateVector(FVector(lx * 64.0 * S, ly * 28.0 * S, 50.0 * S));
-                    LegX.Add(FTransform(BaseQ, LegPos, FVector(0.14f * S, 0.14f * S, 1.02f * S)));
-                }
-            }
+            BucketIdx = 9 + FMath::Clamp(static_cast<int32>(A.Breed), 0, 1) * 2 + FMath::Clamp(static_cast<int32>(A.Pose), 0, 1);
         }
+        Buckets[BucketIdx].Add(Xf);
     }
 
-    auto ApplyBatch = [](UInstancedStaticMeshComponent* Comp, const TArray<FTransform>& Xforms)
+    for (int32 i = 0; i < 13; ++i)
     {
-        if (!Comp) return;
-        Comp->ClearInstances();
-        if (Xforms.Num() > 0) Comp->AddInstances(Xforms, false);
-    };
-    ApplyBatch(CowBodyBrownISM, CowBrX);
-    ApplyBatch(CowBodyCreamISM, CowCrX);
-    ApplyBatch(AnimalHeadBrownISM, HeadBrX);
-    ApplyBatch(AnimalHeadCreamISM, HeadCrX);
-    ApplyBatch(AnimalLegDarkISM, LegX);
-    ApplyBatch(CowBellBrassISM, BellX);
-    ApplyBatch(SheepBodyWhiteISM, SheepX);
+        UInstancedStaticMeshComponent* Comp = AllLivestockISMs[i];
+        if (!Comp) continue;
+        const int32 Existing = Comp->GetInstanceCount();
+        const int32 Needed = Buckets[i].Num();
+        if (Needed == 0)
+        {
+            if (Existing > 0) Comp->ClearInstances();
+        }
+        else if (Existing == Needed)
+        {
+            Comp->BatchUpdateInstancesTransforms(0, Buckets[i], false, true, true);
+        }
+        else
+        {
+            Comp->ClearInstances();
+            Comp->AddInstances(Buckets[i], false);
+        }
+    }
 }
 
 void AAlpenRideLivingWorldActor::BeginPlay()

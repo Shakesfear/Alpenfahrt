@@ -38,11 +38,14 @@ struct FAlpineBird
 struct FAlpineAnimal
 {
     FVector GroundPos = FVector::ZeroVector;
+    FVector GroundNormal = FVector::UpVector;
     float YawDeg = 0.0f;
     float Scale = 1.0f;
     float GrazePhase = 0.0f;
     float GrazeSpeed = 0.32f;
-    uint8 Kind = 0; // 0=Braunvieh brown cow, 1=Fleckvieh cream cow, 2=Alpine sheep
+    uint8 Species = 0; // 0=Swiss cow, 1=Alpine sheep
+    uint8 Breed = 0;   // Cow: 0=Braunvieh, 1=Fleckvieh, 2=Holstein | Sheep: 0=White, 1=Valais Blacknose
+    uint8 Pose = 0;    // Cow: 0=Standing, 1=Grazing, 2=Resting | Sheep: 0=Standing, 1=Grazing
 };
 
 /**
@@ -108,26 +111,36 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
     TObjectPtr<UInstancedStaticMeshComponent> BirdWingRISM;
 
+    // Sculpted Multi-Material Alpine Livestock ISMs (3 cow breeds x 3 poses + 2 sheep breeds x 2 poses)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> CowBodyBrownISM;
+    TObjectPtr<UInstancedStaticMeshComponent> CowBraunStandISM;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowBraunGrazeISM;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowBraunRestISM;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> CowBodyCreamISM;
+    TObjectPtr<UInstancedStaticMeshComponent> CowFleckStandISM;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowFleckGrazeISM;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowFleckRestISM;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> AnimalHeadBrownISM;
+    TObjectPtr<UInstancedStaticMeshComponent> CowHolstStandISM;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowHolstGrazeISM;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
+    TObjectPtr<UInstancedStaticMeshComponent> CowHolstRestISM;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> AnimalHeadCreamISM;
-
+    TObjectPtr<UInstancedStaticMeshComponent> SheepWhiteStandISM;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> AnimalLegDarkISM;
-
+    TObjectPtr<UInstancedStaticMeshComponent> SheepWhiteGrazeISM;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> CowBellBrassISM;
-
+    TObjectPtr<UInstancedStaticMeshComponent> SheepBlackStandISM;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
-    TObjectPtr<UInstancedStaticMeshComponent> SheepBodyWhiteISM;
+    TObjectPtr<UInstancedStaticMeshComponent> SheepBlackGrazeISM;
 
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")

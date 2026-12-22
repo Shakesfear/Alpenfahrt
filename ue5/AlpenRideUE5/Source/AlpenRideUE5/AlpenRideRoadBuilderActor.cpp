@@ -963,9 +963,9 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
                 const bool bAlpineSide = bAlpineHere || ((SideLc & 0x08) != 0);
 
                 FShoulderBuf& Dst = bUrbanSide ? UrbanBuf : (bAlpineSide ? AlpineBuf : RuralBuf);
-                const float VergeW0 = bUrbanSide ? 145.0f : ((HalfW0 < 200.0f) ? 125.0f : 165.0f);
-                const float VergeW1 = bUrbanSide ? 145.0f : ((HalfW1 < 200.0f) ? 125.0f : 165.0f);
-                const float VergeDrop = bUrbanSide ? 32.0f : ((HalfW0 < 200.0f) ? 46.0f : 62.0f);
+                const float VergeW0 = bUrbanSide ? 145.0f : ((HalfW0 < 200.0f) ? 110.0f : 140.0f);
+                const float VergeW1 = bUrbanSide ? 145.0f : ((HalfW1 < 200.0f) ? 110.0f : 140.0f);
+                const float VergeDrop = bUrbanSide ? 32.0f : ((HalfW0 < 200.0f) ? 34.0f : 44.0f);
                 const float CurbLift = bUrbanSide ? 9.0f : 0.0f;
 
                 const int32 SB = Dst.Verts.Num();
@@ -988,7 +988,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
             AlpenRideMath::ComputeSmoothNormals(Buf.Verts, Buf.Tris, Buf.Normals);
             for (FVector& Nrm : Buf.Normals)
             {
-                Nrm = FMath::Lerp(Nrm, FVector::UpVector, 0.78f).GetSafeNormal();
+                Nrm = FMath::Lerp(Nrm, FVector::UpVector, 0.92f).GetSafeNormal();
             }
             Slot.RoadMesh->CreateMeshSection_LinearColor(
                 SecIdx, Buf.Verts, Buf.Tris, Buf.Normals, Buf.UVs, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
