@@ -111,6 +111,7 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     SnowPoles = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissSnowPoles"), true, 48000);
     GritBoxes = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissGritBoxes"), true, 32000);
     AvalancheFences = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissAvalancheFences"), true, 65000);
+    IcicleClusters = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissIcicleClusters"), false, 32000);
 }
 
 FVector AAlpenRideRoadBuilderActor::Wgs84ToUnrealCm(
@@ -229,6 +230,7 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     BindSculpted(SnowPoles,        TEXT("/Game/AlpenRide/Meshes/SM_SwissSnowPole.SM_SwissSnowPole"));
     BindSculpted(GritBoxes,        TEXT("/Game/AlpenRide/Meshes/SM_SwissGritBox.SM_SwissGritBox"));
     BindSculpted(AvalancheFences,  TEXT("/Game/AlpenRide/Meshes/SM_SwissAvalancheFence.SM_SwissAvalancheFence"));
+    BindSculpted(IcicleClusters,   TEXT("/Game/AlpenRide/Meshes/SM_SwissIcicles.SM_SwissIcicles"));
 
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
     {
@@ -748,6 +750,7 @@ void AAlpenRideRoadBuilderActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     if (SnowPoles) SnowPoles->ClearInstances();
     if (GritBoxes) GritBoxes->ClearInstances();
     if (AvalancheFences) AvalancheFences->ClearInstances();
+    if (IcicleClusters) IcicleClusters->ClearInstances();
 
     const int32 N = Route.Stations.Num();
     if (SideRoadComp) SideRoadComp->ResetForRoute(Route.RouteId);
@@ -821,6 +824,7 @@ void AAlpenRideRoadBuilderActor::RebaseGeoreferenceOrigin(double NewLon, double 
     if (SnowPoles) SnowPoles->ClearInstances();
     if (GritBoxes) GritBoxes->ClearInstances();
     if (AvalancheFences) AvalancheFences->ClearInstances();
+    if (IcicleClusters) IcicleClusters->ClearInstances();
 
     RebuildStationWorldCoords(Georef);
 
@@ -1670,6 +1674,7 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     TArray<FTransform> SnowPoleXforms;
     TArray<FTransform> GritBoxXforms;
     TArray<FTransform> AvFenceXforms;
+    TArray<FTransform> IcicleXforms;
 
     double LastBollardDistM = -1000.0;
     double LastStreetlightDistM = -1000.0;
@@ -1781,6 +1786,35 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
                 {
                     const FVector DownhillXY(-R.X * Side, -R.Y * Side, 0.0);
                     AvFenceXforms.Add(FTransform(DownhillXY.GetSafeNormal().Rotation(), Hit.Location - FVector(0, 0, 15.0f), FVector(1.0f)));
+                }
+            }
+        }
+
+        // 1f. Phase 2 hanging Alpine icicle clusters on tunnel portals & bridge parapets in freezing snow!
+        if (CurrentSnowDepthM > 0.10f && i > 0 && i + 1 < N)
+        {
+            const bool bIsTunnel = (St.Structure == TEXT("tunnel"));
+            const bool bPrevTunnel = (CurrentRoute.Stations[i - 1].Structure == TEXT("tunnel"));
+            const bool bNextTunnel = (CurrentRoute.Stations[i + 1].Structure == TEXT("tunnel"));
+            const bool bTunnelPortal = bIsTunnel && (!bPrevTunnel || !bNextTunnel);
+            if (bTunnelPortal)
+            {
+                const FVector Fwd2D = (CachedRoadCenters[i + 1] - C).GetSafeNormal2D();
+                const FRotator PortRot = Fwd2D.Rotation();
+                for (float LatFrac = -0.65f; LatFrac <= 0.65f; LatFrac += 0.43f)
+                {
+                    const FVector CrownPt = C + R * (LatFrac * HalfW) + FVector(0, 0, 465.0f - FMath::Abs(LatFrac) * 95.0f);
+                    IcicleXforms.Add(FTransform(PortRot, CrownPt, FVector(1.0f, 1.0f, 1.15f)));
+                }
+            }
+            else if (St.Structure == TEXT("bridge") && FMath::Fmod(StDistM, 8.0) < 4.5)
+            {
+                const FVector Fwd2D = (CachedRoadCenters[i + 1] - C).GetSafeNormal2D();
+                const FRotator BridgeRot = Fwd2D.Rotation();
+                for (const float Side : { -1.0f, 1.0f })
+                {
+                    const FVector LipPt = C + R * (Side * (HalfW + 30.0f)) - FVector(0, 0, 48.0f);
+                    IcicleXforms.Add(FTransform(BridgeRot, LipPt, FVector(0.85f, 0.85f, 0.65f)));
                 }
             }
         }
@@ -1952,6 +1986,7 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     ApplyISM(SnowPoles, SnowPoleXforms);
     ApplyISM(GritBoxes, GritBoxXforms);
     ApplyISM(AvalancheFences, AvFenceXforms);
+    ApplyISM(IcicleClusters, IcicleXforms);
     if (CurrentSnowDepthM > 0.10f)
     {
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter furniture @ %.2fkm (snow=%.2fm): poles=%d gritBoxes=%d avFences=%d"),

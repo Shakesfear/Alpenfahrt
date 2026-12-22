@@ -111,6 +111,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
     TObjectPtr<UInstancedStaticMeshComponent> AvalancheFences;
 
+    // Phase 2 hanging Alpine icicles on tunnel portals & bridges
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> IcicleClusters;
+
     // Materials
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> AsphaltMaterial;
