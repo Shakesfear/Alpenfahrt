@@ -386,6 +386,17 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             LatestWeather.RoadClearState = (*WObj)->TryGetStringField(TEXT("roadClearState"), ClearState) && !ClearState.IsEmpty()
                 ? ClearState
                 : TEXT("dry");
+            LatestWeather.WindGustsMs = (*WObj)->TryGetNumberField(TEXT("windGustsMs"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 50.0f) : LatestWeather.WindSpeedMs * 1.4f;
+            LatestWeather.CapeJkg = (*WObj)->TryGetNumberField(TEXT("capeJkg"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 5000.0f) : 0.0f;
+            LatestWeather.VisibilityM = (*WObj)->TryGetNumberField(TEXT("visibilityM"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 50.0f, 80000.0f) : 24000.0f;
+            LatestWeather.ShortwaveWm2 = (*WObj)->TryGetNumberField(TEXT("shortwaveWm2"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 1400.0f) : 450.0f;
+            LatestWeather.SoilMoisture = (*WObj)->TryGetNumberField(TEXT("soilMoisture"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 1.0f) : 0.25f;
+            FString SeasonStr;
+            LatestWeather.SeasonPhase = (*WObj)->TryGetStringField(TEXT("seasonPhase"), SeasonStr) && !SeasonStr.IsEmpty()
+                ? SeasonStr
+                : (AlpenRideIsWinterPreset(LatestWeather.Preset) ? TEXT("winter") : TEXT("summer"));
+            LatestWeather.RainbowIntensity = (*WObj)->TryGetNumberField(TEXT("rainbowIntensity"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 1.0f) : 0.0f;
+            LatestWeather.LightningRate = (*WObj)->TryGetNumberField(TEXT("lightningRate"), NumVal) ? FMath::Clamp(static_cast<float>(NumVal), 0.0f, 1.0f) : 0.0f;
             if (AlpenRideIsWinterPreset(LatestWeather.Preset) && LatestWeather.SnowDepthM < 0.05f)
             {
                 LatestWeather.SnowDepthM = AlpenRideDefaultWinterSnowDepthM(LatestWeather.Preset);

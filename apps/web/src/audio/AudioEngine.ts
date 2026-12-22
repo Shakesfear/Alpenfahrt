@@ -15,6 +15,7 @@ export interface AudioFrameInput {
   snowfallCmH?: number;
   windSpeedMs?: number;
   roadClearState?: RoadClearState;
+  lightningRate?: number;
 }
 
 /**
@@ -43,6 +44,7 @@ export class AudioEngine {
 
   private enabled = false;
   private nextCowbellTime = 0;
+  private nextThunderTime = 0;
   private cueCtx: AudioContext | null = null;
 
   private ensureCueContext(): AudioContext | null {
@@ -254,6 +256,7 @@ export class AudioEngine {
     this.windHowlGain.gain.value = 0;
     howlSrc.connect(this.windHowlFilter).connect(this.windHowlGain).connect(this.masterGain);
     this.nextCowbellTime = ctx.currentTime + 4.5;
+    this.nextThunderTime = ctx.currentTime + 3.0;
   }
 
   /** Plays a crisp metallic derailleur / cassette mechanical shift click. */
@@ -274,6 +277,38 @@ export class AudioEngine {
     osc.connect(gain).connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.055);
+  }
+
+  /** Synthesizes a rolling Alpine valley thunder crack + low-pass echo rumble. */
+  public triggerThunder(distanceKm = 2.2): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const distClamped = Math.max(0.4, Math.min(8.0, distanceKm));
+    const amp = Math.max(0.08, Math.min(0.42, 0.52 / (0.8 + distClamped * 0.45)));
+    const dur = 2.6 + Math.min(2.8, distClamped * 0.45);
+
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / ctx.sampleRate;
+      const white = Math.random() * 2 - 1;
+      last = last * 0.88 + white * 0.12;
+      const crack = t < 0.22 ? Math.exp(-t * 14) * white * 0.85 : 0;
+      const rumble = Math.exp(-t * (1.25 / Math.max(0.8, dur * 0.35))) * (0.72 + 0.28 * Math.sin(t * 7.5 + distClamped));
+      data[i] = (crack + last * rumble * 2.2) * amp;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(Math.max(140, 720 - distClamped * 68), now);
+    lp.frequency.exponentialRampToValueAtTime(85, now + dur * 0.9);
+    src.connect(lp).connect(this.masterGain);
+    src.start(now);
   }
 
   /** Synthesizes a gentle distant Swiss alpine cowbell (Kuhglocke) chime across rural pastures. */
@@ -402,6 +437,13 @@ export class AudioEngine {
       const howlFreq = 440 + windIntensity * 340 + Math.sin(now * 0.42) * 115;
       this.windHowlFilter.frequency.setTargetAtTime(howlFreq, now, 0.25);
       this.windHowlGain.gain.setTargetAtTime(howlTarget, now, 0.22);
+    }
+
+    // Rolling Alpine thunderstorm distant thunder booms (silenced inside tunnels)
+    const lightningRate = Math.max(0, Math.min(1, input.lightningRate ?? 0));
+    if (!inTunnel && lightningRate > 0.08 && now >= this.nextThunderTime) {
+      this.triggerThunder(1.1 + Math.random() * 3.8);
+      this.nextThunderTime = now + (6.5 + Math.random() * 9.5) / Math.max(0.35, lightningRate);
     }
 
     // Gentle distant Swiss cowbells across daytime alpine pastures (silenced when livestock are sheltered in snow > 0.15m)

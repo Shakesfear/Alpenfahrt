@@ -102,10 +102,13 @@ export type RoutePackage = z.infer<typeof RoutePackageSchema>;
 
 export const WeatherPresetSchema = z.enum([
   'live',
+  'spring_blossom',
   'alpine_morning',
   'foehn',
   'valley_fog',
   'thunderstorm',
+  'after_storm_rainbow',
+  'golden_autumn',
   'winter_bluebird',
   'high_pass_snow',
   'winter_blizzard',
@@ -115,6 +118,9 @@ export const WeatherPresetSchema = z.enum([
   'alpine_night',
 ]);
 export type WeatherPreset = z.infer<typeof WeatherPresetSchema>;
+
+export const SeasonPhaseSchema = z.enum(['spring', 'summer', 'autumn', 'winter']);
+export type SeasonPhase = z.infer<typeof SeasonPhaseSchema>;
 
 export const RoadClearStateSchema = z.enum([
   'dry',
@@ -167,6 +173,22 @@ export const WeatherStateSchema = z.object({
   soilTemp0Cm: z.number().min(-40).max(50).optional(),
   /** Source of snowpack observation ('preset' | 'open-meteo' | 'slf-imis') */
   snowSource: z.string().optional(),
+  /** Wind gusts at 10m (m/s) */
+  windGustsMs: z.number().nonnegative().optional(),
+  /** Convective Available Potential Energy (J/kg) for real thunderstorm intensity */
+  capeJkg: z.number().nonnegative().optional(),
+  /** Horizontal meteorological visibility (meters) */
+  visibilityM: z.number().nonnegative().optional(),
+  /** Incoming solar shortwave radiation (W/m^2) */
+  shortwaveWm2: z.number().nonnegative().optional(),
+  /** Surface volumetric soil moisture [0..1] */
+  soilMoisture: z.number().min(0).max(1).optional(),
+  /** Phenological season phase driving flora, meadows, and solar arc */
+  seasonPhase: SeasonPhaseSchema.optional(),
+  /** Post-shower rainbow visibility intensity [0..1] */
+  rainbowIntensity: z.number().min(0).max(1).optional(),
+  /** Thunderstorm lightning activity rate [0..1] */
+  lightningRate: z.number().min(0).max(1).optional(),
 });
 export type WeatherState = z.infer<typeof WeatherStateSchema>;
 

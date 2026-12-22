@@ -213,6 +213,8 @@ interface TerrainTslUniforms {
   uCloudCover: ReturnType<typeof uniform<number>>;
   uCloudSunDir: ReturnType<typeof uniform<THREE.Vector3>>;
   uCloudDaylight: ReturnType<typeof uniform<number>>;
+  uSpringBlend: ReturnType<typeof uniform<number>>;
+  uAutumnBlend: ReturnType<typeof uniform<number>>;
 }
 
 const CORE_ZOOM = 14; // ~850 m x 1.2 km ultra-sharp swissALTI3D corridor tiles (~5-8m vertices!)
@@ -405,6 +407,9 @@ function createAlpineTerrainMaterial(
   const granite = mix(rkColCombined.mul(macroRock).mul(rockCreviceAo), vec3(0.20, 0.30, 0.15), mossBand.mul(0.42));
   const hSlope = clamp(slopeMask.mul(1.15).add(rockStrataVal.sub(pbrHeight).mul(0.22).mul(slopeMask)), 0.0, 1.0);
   const rockBlended = mix(groundColor, granite, hSlope.mul(0.92));
+  const seasonMask = float(1.0).sub(hSlope.mul(0.85));
+  const springTinted = mix(rockBlended, rockBlended.mul(vec3(0.95, 1.12, 0.84)), uniforms.uSpringBlend.mul(seasonMask).mul(0.55));
+  const seasonalGround = mix(springTinted, springTinted.mul(vec3(1.24, 0.92, 0.62)), uniforms.uAutumnBlend.mul(seasonMask).mul(0.62));
 
   // 3. Dynamic alpine snowline + lightweight aspect-driven melt + crisp hash micro-glints
   const snowNoise = terrFbmTsl(pXZ.mul(0.015)).sub(0.5).mul(180.0);
@@ -421,7 +426,7 @@ function createAlpineTerrainMaterial(
   const alpineSnow = vec3(0.92, 0.95, 0.99)
     .mul(float(0.93).add(fineBlade.mul(0.07)))
     .add(vec3(0.35, 0.38, 0.42).mul(snowSparkle).mul(uniforms.uCloudDaylight));
-  const snowBlended = mix(rockBlended, alpineSnow, snowMask.mul(0.92));
+  const snowBlended = mix(seasonalGround, alpineSnow, snowMask.mul(0.92));
 
   // 4. Wet darkening in rain
   const wetBlended = snowBlended.mul(mix(float(1.0), float(0.70), uniforms.uWetness.mul(float(1.0).sub(snowMask))));
@@ -519,6 +524,8 @@ export class TerrainSystem {
       uCloudCover: uniform(0.25),
       uCloudSunDir: uniform(new THREE.Vector3(0.5, 0.7, -0.4).normalize()),
       uCloudDaylight: uniform(1.0),
+      uSpringBlend: uniform(0.0),
+      uAutumnBlend: uniform(0.0),
     };
   }
 
@@ -584,6 +591,8 @@ export class TerrainSystem {
     sunDir?: THREE.Vector3,
     daylight = 1.0,
     snowDepthM = 0.0,
+    springBlend = 0.0,
+    autumnBlend = 0.0,
   ): void {
     this.uniforms.uOriginElevationM.value = originElevationM;
     this.uniforms.uSnowlineM.value = freezingLevelM + 120;
@@ -593,6 +602,8 @@ export class TerrainSystem {
     this.uniforms.uCloudCover.value = cloudCover;
     if (sunDir) this.uniforms.uCloudSunDir.value.copy(sunDir);
     this.uniforms.uCloudDaylight.value = daylight;
+    this.uniforms.uSpringBlend.value = Math.max(0, Math.min(1, springBlend));
+    this.uniforms.uAutumnBlend.value = Math.max(0, Math.min(1, autumnBlend));
   }
 
   public shiftOrigin(delta: { x: number; y: number; z: number }): void {

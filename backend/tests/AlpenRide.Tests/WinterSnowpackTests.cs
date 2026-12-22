@@ -69,4 +69,34 @@ public sealed class WinterSnowpackTests
         Assert.Equal("slush", WeatherService.Presets["march_thaw"].RoadClearState);
         Assert.InRange(WeatherService.Presets["winter_alpenglow"].TimeOfDayHours, 16.0, 17.5);
     }
+
+    [Fact]
+    public void ComputeNonWinterMetrics_DetectsSeasonsStormLightningAndRainbows()
+    {
+        var spring = WeatherService.ComputeNonWinterMetrics(4, 0.0, 0.0, 0.25, 0.0, 620.0, 1, 10.5);
+        Assert.Equal("spring", spring.SeasonPhase);
+        Assert.Equal(0.0, spring.LightningRate);
+        Assert.Equal(0.0, spring.RainbowIntensity);
+
+        var storm = WeatherService.ComputeNonWinterMetrics(7, 0.0, 12.0, 0.96, 1300.0, 80.0, 95, 16.5);
+        Assert.Equal("summer", storm.SeasonPhase);
+        Assert.InRange(storm.LightningRate, 0.6, 1.0);
+        Assert.Equal(0.0, storm.RainbowIntensity);
+
+        var rainbow = WeatherService.ComputeNonWinterMetrics(7, 0.0, 0.8, 0.50, 120.0, 420.0, 61, 17.7);
+        Assert.Equal("summer", rainbow.SeasonPhase);
+        Assert.True(rainbow.RainbowIntensity > 0.5);
+
+        var autumn = WeatherService.ComputeNonWinterMetrics(10, 0.0, 0.0, 0.30, 0.0, 400.0, 2, 15.0);
+        Assert.Equal("autumn", autumn.SeasonPhase);
+    }
+
+    [Fact]
+    public void NonWinterPhase0Presets_HaveDistinctPhysicalAttributes()
+    {
+        Assert.Equal("spring", WeatherService.Presets["spring_blossom"].SeasonPhase);
+        Assert.Equal("autumn", WeatherService.Presets["golden_autumn"].SeasonPhase);
+        Assert.True(WeatherService.Presets["after_storm_rainbow"].RainbowIntensity > 0.7);
+        Assert.True(WeatherService.Presets["thunderstorm"].LightningRate > 0.6);
+    }
 }

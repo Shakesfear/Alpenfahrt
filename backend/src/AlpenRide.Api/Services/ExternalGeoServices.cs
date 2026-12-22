@@ -327,20 +327,65 @@ public sealed class WeatherService
 
     public static readonly Dictionary<string, WeatherState> Presets = new()
     {
-        ["alpine_morning"] = new() { Preset = "alpine_morning", TemperatureC = 15, ReferenceElevationM = 1200, SeaLevelPressureHpa = 1018, HumidityPct = 52, WindSpeedMs = 1.8, WindFromDeg = 210, PrecipitationMmH = 0, FreezingLevelM = 3100, FogDensity = 0.08, FogTopElevationM = 800, CloudCover = 0.2, Wetness = 0, TimeOfDayHours = 8.75, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset" },
-        ["foehn"] = new() { Preset = "foehn", TemperatureC = 21, ReferenceElevationM = 1200, SeaLevelPressureHpa = 1006, HumidityPct = 32, WindSpeedMs = 10.5, WindFromDeg = 175, PrecipitationMmH = 0, FreezingLevelM = 3600, FogDensity = 0, FogTopElevationM = 0, CloudCover = 0.35, Wetness = 0, TimeOfDayHours = 14.0, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset" },
-        ["valley_fog"] = new() { Preset = "valley_fog", TemperatureC = 9, ReferenceElevationM = 1000, SeaLevelPressureHpa = 1024, HumidityPct = 92, WindSpeedMs = 1.0, WindFromDeg = 45, PrecipitationMmH = 0, FreezingLevelM = 2300, FogDensity = 0.72, FogTopElevationM = 1450, CloudCover = 0.45, Wetness = 0.25, TimeOfDayHours = 10.0, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset" },
-        ["thunderstorm"] = new() { Preset = "thunderstorm", TemperatureC = 11, ReferenceElevationM = 1400, SeaLevelPressureHpa = 1002, HumidityPct = 95, WindSpeedMs = 8.2, WindFromDeg = 280, PrecipitationMmH = 14.0, FreezingLevelM = 2700, FogDensity = 0.35, FogTopElevationM = 2600, CloudCover = 0.96, Wetness = 1.0, TimeOfDayHours = 16.5, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset" },
-        ["winter_bluebird"] = new() { Preset = "winter_bluebird", TemperatureC = -5.5, ReferenceElevationM = 1600, SeaLevelPressureHpa = 1028, HumidityPct = 58, WindSpeedMs = 2.8, WindFromDeg = 45, PrecipitationMmH = 0.0, FreezingLevelM = 550, FogDensity = 0.04, FogTopElevationM = 700, CloudCover = 0.10, Wetness = 0.12, TimeOfDayHours = 11.2, SnowDepthM = 1.10, SnowfallCmH = 0.0, SnowAgeHours = 4.0, LakeIceFraction = 0.72, RoadClearState = "packed_snow", SoilTemp0Cm = -4.2, SnowSource = "preset" },
-        ["high_pass_snow"] = new() { Preset = "high_pass_snow", TemperatureC = -1.5, ReferenceElevationM = 1800, SeaLevelPressureHpa = 1009, HumidityPct = 90, WindSpeedMs = 5.5, WindFromDeg = 320, PrecipitationMmH = 4.5, FreezingLevelM = 1650, FogDensity = 0.4, FogTopElevationM = 2800, CloudCover = 0.9, Wetness = 0.78, TimeOfDayHours = 13.0, SnowDepthM = 0.85, SnowfallCmH = 4.5, SnowAgeHours = 6.0, LakeIceFraction = 0.45, RoadClearState = "slush", SoilTemp0Cm = -0.8, SnowSource = "preset" },
-        ["winter_blizzard"] = new() { Preset = "winter_blizzard", TemperatureC = -6.5, ReferenceElevationM = 1800, SeaLevelPressureHpa = 994, HumidityPct = 96, WindSpeedMs = 14.5, WindFromDeg = 305, PrecipitationMmH = 9.5, FreezingLevelM = 450, FogDensity = 0.76, FogTopElevationM = 3200, CloudCover = 0.99, Wetness = 0.55, TimeOfDayHours = 14.0, SnowDepthM = 1.35, SnowfallCmH = 12.0, SnowAgeHours = 1.5, LakeIceFraction = 0.80, RoadClearState = "packed_snow", SoilTemp0Cm = -5.0, SnowSource = "preset" },
-        ["march_thaw"] = new() { Preset = "march_thaw", TemperatureC = 3.5, ReferenceElevationM = 1100, SeaLevelPressureHpa = 1012, HumidityPct = 66, WindSpeedMs = 6.8, WindFromDeg = 185, PrecipitationMmH = 0.0, FreezingLevelM = 1850, FogDensity = 0.12, FogTopElevationM = 900, CloudCover = 0.36, Wetness = 0.74, TimeOfDayHours = 13.5, SnowDepthM = 0.38, SnowfallCmH = 0.0, SnowAgeHours = 72.0, LakeIceFraction = 0.18, RoadClearState = "slush", SoilTemp0Cm = 1.4, SnowSource = "preset" },
-        ["winter_alpenglow"] = new() { Preset = "winter_alpenglow", TemperatureC = -3.8, ReferenceElevationM = 1700, SeaLevelPressureHpa = 1021, HumidityPct = 78, WindSpeedMs = 3.4, WindFromDeg = 290, PrecipitationMmH = 1.2, FreezingLevelM = 600, FogDensity = 0.16, FogTopElevationM = 900, CloudCover = 0.32, Wetness = 0.25, TimeOfDayHours = 16.55, SnowDepthM = 0.95, SnowfallCmH = 1.2, SnowAgeHours = 10.0, LakeIceFraction = 0.58, RoadClearState = "damp_salt", SoilTemp0Cm = -2.6, SnowSource = "preset" },
-        ["golden_hour"] = new() { Preset = "golden_hour", TemperatureC = 14, ReferenceElevationM = 1500, SeaLevelPressureHpa = 1017, HumidityPct = 58, WindSpeedMs = 2.2, WindFromDeg = 240, PrecipitationMmH = 0, FreezingLevelM = 3000, FogDensity = 0.12, FogTopElevationM = 900, CloudCover = 0.3, Wetness = 0, TimeOfDayHours = 19.25, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset" },
-        ["alpine_night"] = new() { Preset = "alpine_night", TemperatureC = 6, ReferenceElevationM = 1500, SeaLevelPressureHpa = 1019, HumidityPct = 70, WindSpeedMs = 1.5, WindFromDeg = 200, PrecipitationMmH = 0, FreezingLevelM = 2600, FogDensity = 0.14, FogTopElevationM = 950, CloudCover = 0.18, Wetness = 0, TimeOfDayHours = 21.75, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset" },
+        ["spring_blossom"] = new() { Preset = "spring_blossom", TemperatureC = 13.5, ReferenceElevationM = 900, SeaLevelPressureHpa = 1020, HumidityPct = 60, WindSpeedMs = 2.6, WindFromDeg = 225, WindGustsMs = 5.2, PrecipitationMmH = 0, FreezingLevelM = 1950, FogDensity = 0.05, FogTopElevationM = 650, CloudCover = 0.24, Wetness = 0.08, TimeOfDayHours = 10.25, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 36, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 32000, ShortwaveWm2 = 640, SoilMoisture = 0.34, SeasonPhase = "spring", RainbowIntensity = 0, LightningRate = 0 },
+        ["alpine_morning"] = new() { Preset = "alpine_morning", TemperatureC = 15, ReferenceElevationM = 1200, SeaLevelPressureHpa = 1018, HumidityPct = 58, WindSpeedMs = 1.8, WindFromDeg = 210, WindGustsMs = 3.4, PrecipitationMmH = 0, FreezingLevelM = 3100, FogDensity = 0.08, FogTopElevationM = 800, CloudCover = 0.2, Wetness = 0.06, TimeOfDayHours = 8.75, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 28000, ShortwaveWm2 = 520, SoilMoisture = 0.28, SeasonPhase = "summer", RainbowIntensity = 0, LightningRate = 0 },
+        ["foehn"] = new() { Preset = "foehn", TemperatureC = 21, ReferenceElevationM = 1200, SeaLevelPressureHpa = 1006, HumidityPct = 32, WindSpeedMs = 10.5, WindFromDeg = 175, WindGustsMs = 18.5, PrecipitationMmH = 0, FreezingLevelM = 3600, FogDensity = 0, FogTopElevationM = 0, CloudCover = 0.35, Wetness = 0, TimeOfDayHours = 14.0, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 60000, ShortwaveWm2 = 860, SoilMoisture = 0.16, SeasonPhase = "summer", RainbowIntensity = 0, LightningRate = 0 },
+        ["valley_fog"] = new() { Preset = "valley_fog", TemperatureC = 9, ReferenceElevationM = 1000, SeaLevelPressureHpa = 1024, HumidityPct = 92, WindSpeedMs = 1.0, WindFromDeg = 45, WindGustsMs = 2.0, PrecipitationMmH = 0, FreezingLevelM = 2300, FogDensity = 0.72, FogTopElevationM = 1450, CloudCover = 0.45, Wetness = 0.25, TimeOfDayHours = 10.0, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 450, ShortwaveWm2 = 180, SoilMoisture = 0.38, SeasonPhase = "autumn", RainbowIntensity = 0, LightningRate = 0 },
+        ["thunderstorm"] = new() { Preset = "thunderstorm", TemperatureC = 11, ReferenceElevationM = 1400, SeaLevelPressureHpa = 1002, HumidityPct = 95, WindSpeedMs = 8.2, WindFromDeg = 280, WindGustsMs = 17.0, PrecipitationMmH = 14.0, FreezingLevelM = 2700, FogDensity = 0.35, FogTopElevationM = 2600, CloudCover = 0.96, Wetness = 1.0, TimeOfDayHours = 16.5, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", CapeJkg = 1450, VisibilityM = 2800, ShortwaveWm2 = 95, SoilMoisture = 0.48, SeasonPhase = "summer", RainbowIntensity = 0, LightningRate = 0.85 },
+        ["after_storm_rainbow"] = new() { Preset = "after_storm_rainbow", TemperatureC = 16.5, ReferenceElevationM = 1100, SeaLevelPressureHpa = 1013, HumidityPct = 82, WindSpeedMs = 3.2, WindFromDeg = 255, WindGustsMs = 6.4, PrecipitationMmH = 0.6, FreezingLevelM = 2900, FogDensity = 0.14, FogTopElevationM = 1100, CloudCover = 0.48, Wetness = 0.86, TimeOfDayHours = 18.55, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", CapeJkg = 180, VisibilityM = 22000, ShortwaveWm2 = 410, SoilMoisture = 0.44, SeasonPhase = "summer", RainbowIntensity = 0.92, LightningRate = 0 },
+        ["golden_autumn"] = new() { Preset = "golden_autumn", TemperatureC = 11.0, ReferenceElevationM = 1100, SeaLevelPressureHpa = 1023, HumidityPct = 66, WindSpeedMs = 3.8, WindFromDeg = 235, WindGustsMs = 7.2, PrecipitationMmH = 0, FreezingLevelM = 2250, FogDensity = 0.12, FogTopElevationM = 850, CloudCover = 0.26, Wetness = 0.10, TimeOfDayHours = 15.6, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 24, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 26000, ShortwaveWm2 = 430, SoilMoisture = 0.30, SeasonPhase = "autumn", RainbowIntensity = 0, LightningRate = 0 },
+        ["winter_bluebird"] = new() { Preset = "winter_bluebird", TemperatureC = -5.5, ReferenceElevationM = 1600, SeaLevelPressureHpa = 1028, HumidityPct = 58, WindSpeedMs = 2.8, WindFromDeg = 45, PrecipitationMmH = 0.0, FreezingLevelM = 550, FogDensity = 0.04, FogTopElevationM = 700, CloudCover = 0.10, Wetness = 0.12, TimeOfDayHours = 11.2, SnowDepthM = 1.10, SnowfallCmH = 0.0, SnowAgeHours = 4.0, LakeIceFraction = 0.72, RoadClearState = "packed_snow", SoilTemp0Cm = -4.2, SnowSource = "preset", SeasonPhase = "winter" },
+        ["high_pass_snow"] = new() { Preset = "high_pass_snow", TemperatureC = -1.5, ReferenceElevationM = 1800, SeaLevelPressureHpa = 1009, HumidityPct = 90, WindSpeedMs = 5.5, WindFromDeg = 320, PrecipitationMmH = 4.5, FreezingLevelM = 1650, FogDensity = 0.4, FogTopElevationM = 2800, CloudCover = 0.9, Wetness = 0.78, TimeOfDayHours = 13.0, SnowDepthM = 0.85, SnowfallCmH = 4.5, SnowAgeHours = 6.0, LakeIceFraction = 0.45, RoadClearState = "slush", SoilTemp0Cm = -0.8, SnowSource = "preset", SeasonPhase = "winter" },
+        ["winter_blizzard"] = new() { Preset = "winter_blizzard", TemperatureC = -6.5, ReferenceElevationM = 1800, SeaLevelPressureHpa = 994, HumidityPct = 96, WindSpeedMs = 14.5, WindFromDeg = 305, WindGustsMs = 22.0, PrecipitationMmH = 9.5, FreezingLevelM = 450, FogDensity = 0.76, FogTopElevationM = 3200, CloudCover = 0.99, Wetness = 0.55, TimeOfDayHours = 14.0, SnowDepthM = 1.35, SnowfallCmH = 12.0, SnowAgeHours = 1.5, LakeIceFraction = 0.80, RoadClearState = "packed_snow", SoilTemp0Cm = -5.0, SnowSource = "preset", SeasonPhase = "winter" },
+        ["march_thaw"] = new() { Preset = "march_thaw", TemperatureC = 3.5, ReferenceElevationM = 1100, SeaLevelPressureHpa = 1012, HumidityPct = 66, WindSpeedMs = 6.8, WindFromDeg = 185, PrecipitationMmH = 0.0, FreezingLevelM = 1850, FogDensity = 0.12, FogTopElevationM = 900, CloudCover = 0.36, Wetness = 0.74, TimeOfDayHours = 13.5, SnowDepthM = 0.38, SnowfallCmH = 0.0, SnowAgeHours = 72.0, LakeIceFraction = 0.18, RoadClearState = "slush", SoilTemp0Cm = 1.4, SnowSource = "preset", SeasonPhase = "winter" },
+        ["winter_alpenglow"] = new() { Preset = "winter_alpenglow", TemperatureC = -3.8, ReferenceElevationM = 1700, SeaLevelPressureHpa = 1021, HumidityPct = 78, WindSpeedMs = 3.4, WindFromDeg = 290, PrecipitationMmH = 1.2, FreezingLevelM = 600, FogDensity = 0.16, FogTopElevationM = 900, CloudCover = 0.32, Wetness = 0.25, TimeOfDayHours = 16.55, SnowDepthM = 0.95, SnowfallCmH = 1.2, SnowAgeHours = 10.0, LakeIceFraction = 0.58, RoadClearState = "damp_salt", SoilTemp0Cm = -2.6, SnowSource = "preset", SeasonPhase = "winter" },
+        ["golden_hour"] = new() { Preset = "golden_hour", TemperatureC = 14, ReferenceElevationM = 1500, SeaLevelPressureHpa = 1017, HumidityPct = 58, WindSpeedMs = 2.2, WindFromDeg = 240, WindGustsMs = 4.0, PrecipitationMmH = 0, FreezingLevelM = 3000, FogDensity = 0.12, FogTopElevationM = 900, CloudCover = 0.3, Wetness = 0, TimeOfDayHours = 19.25, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 30000, ShortwaveWm2 = 240, SoilMoisture = 0.24, SeasonPhase = "summer", RainbowIntensity = 0, LightningRate = 0 },
+        ["alpine_night"] = new() { Preset = "alpine_night", TemperatureC = 13.5, ReferenceElevationM = 1500, SeaLevelPressureHpa = 1019, HumidityPct = 70, WindSpeedMs = 1.5, WindFromDeg = 200, WindGustsMs = 2.6, PrecipitationMmH = 0, FreezingLevelM = 2600, FogDensity = 0.14, FogTopElevationM = 950, CloudCover = 0.18, Wetness = 0, TimeOfDayHours = 21.75, SnowDepthM = 0, SnowfallCmH = 0, SnowAgeHours = 12, LakeIceFraction = 0, RoadClearState = "dry", SnowSource = "preset", VisibilityM = 25000, ShortwaveWm2 = 0, SoilMoisture = 0.25, SeasonPhase = "summer", RainbowIntensity = 0, LightningRate = 0 },
     };
 
     public WeatherService(AppDatabase db, HttpClient http) { _db = db; _http = http; }
+
+    public static (string SeasonPhase, double LightningRate, double RainbowIntensity) ComputeNonWinterMetrics(
+        int month,
+        double snowDepthM,
+        double precipMmH,
+        double cloudCover,
+        double capeJkg,
+        double shortwaveWm2,
+        int wmoCode,
+        double localHour)
+    {
+        string seasonPhase = (snowDepthM >= 0.15 || month is 12 or 1 or 2)
+            ? "winter"
+            : (month is 3 or 4 or 5)
+                ? "spring"
+                : (month is 9 or 10 or 11)
+                    ? "autumn"
+                    : "summer";
+
+        bool isStormWmo = wmoCode is 95 or 96 or 99;
+        double lightningRate = 0.0;
+        if (isStormWmo)
+        {
+            lightningRate = Math.Clamp(0.55 + Math.Min(0.45, capeJkg / 2400.0 + precipMmH * 0.02), 0.55, 1.0);
+        }
+        else if (capeJkg >= 450.0 && precipMmH >= 1.5)
+        {
+            lightningRate = Math.Clamp((capeJkg - 350.0) / 1800.0 * Math.Min(1.0, precipMmH / 6.0), 0.0, 0.95);
+        }
+
+        // Physical rainbow condition: low-to-mid sun (early morning or late afternoon), light shower/mist, breaks in cloud deck
+        bool goodSunWindow = (localHour >= 6.5 && localHour <= 10.2) || (localHour >= 15.2 && localHour <= 19.8);
+        double rainbowIntensity = 0.0;
+        if (goodSunWindow && snowDepthM < 0.05 && precipMmH >= 0.15 && precipMmH <= 4.5 && cloudCover >= 0.22 && cloudCover <= 0.85 && shortwaveWm2 >= 140.0)
+        {
+            double sunFactor = Math.Clamp((shortwaveWm2 - 120.0) / 380.0, 0.0, 1.0);
+            double rainFactor = Math.Clamp(1.0 - Math.Abs(precipMmH - 1.2) / 3.5, 0.25, 1.0);
+            rainbowIntensity = Math.Clamp(sunFactor * rainFactor * 0.95, 0.0, 0.95);
+        }
+
+        return (seasonPhase, lightningRate, rainbowIntensity);
+    }
 
     public static (double SnowAgeHours, double LakeIceFraction, string RoadClearState) ComputeSnowpackMetrics(
         double tempC,
@@ -423,7 +468,7 @@ public sealed class WeatherService
     public async Task<(WeatherState Weather, bool CacheHit, string Source)> GetLiveWeatherAsync(
         double lat, double lon, double elevationM, CancellationToken ct = default)
     {
-        string key = $"v2:{lat.ToString("F2", CultureInfo.InvariantCulture)}:{lon.ToString("F2", CultureInfo.InvariantCulture)}";
+        string key = $"v3:{lat.ToString("F2", CultureInfo.InvariantCulture)}:{lon.ToString("F2", CultureInfo.InvariantCulture)}";
         var cachedJson = _db.GetExpiringJson("weather_cache", "grid_key", key);
         if (cachedJson != null)
         {
@@ -441,8 +486,8 @@ public sealed class WeatherService
             var url =
                 $"https://api.open-meteo.com/v1/forecast?latitude={lat.ToString("F4", CultureInfo.InvariantCulture)}" +
                 $"&longitude={lon.ToString("F4", CultureInfo.InvariantCulture)}" +
-                "&current=temperature_2m,relative_humidity_2m,precipitation,snowfall,snow_depth,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,weather_code" +
-                "&hourly=freezing_level_height,snow_depth,soil_temperature_0cm&forecast_days=1&wind_speed_unit=ms&timezone=Europe%2FZurich";
+                "&current=temperature_2m,relative_humidity_2m,precipitation,snowfall,snow_depth,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code" +
+                "&hourly=freezing_level_height,snow_depth,soil_temperature_0cm,cape,visibility,shortwave_radiation,soil_moisture_0_to_1cm&forecast_days=1&wind_speed_unit=ms&timezone=Europe%2FZurich";
             using var res = await _http.GetAsync(url, ct);
             res.EnsureSuccessStatusCode();
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
@@ -457,6 +502,10 @@ public sealed class WeatherService
             double seaLevelPressure = cur.TryGetProperty("pressure_msl", out var pmsl) && pmsl.ValueKind == JsonValueKind.Number
                 ? pmsl.GetDouble()
                 : 1013.25;
+            double windSpeed = cur.GetProperty("wind_speed_10m").GetDouble();
+            double windGusts = cur.TryGetProperty("wind_gusts_10m", out var wgProp) && wgProp.ValueKind == JsonValueKind.Number
+                ? Math.Max(windSpeed, wgProp.GetDouble())
+                : windSpeed * 1.4;
             double snowfallCmH = cur.TryGetProperty("snowfall", out var sfProp) && sfProp.ValueKind == JsonValueKind.Number
                 ? Math.Max(0.0, sfProp.GetDouble())
                 : 0.0;
@@ -468,39 +517,28 @@ public sealed class WeatherService
             var localZurich = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tzZurich);
             double freezingLevelM = Math.Max(0, elevationM + tempC / 0.0065);
             double? soilTemp0Cm = null;
+            double capeJkg = 0.0;
+            double visibilityM = 24000.0;
+            double shortwaveWm2 = 0.0;
+            double soilMoisture = 0.25;
             if (doc.RootElement.TryGetProperty("hourly", out var hourly))
             {
-                if (hourly.TryGetProperty("freezing_level_height", out var flArr)
-                    && flArr.ValueKind == JsonValueKind.Array
-                    && flArr.GetArrayLength() > 0)
+                double? SampleHourly(string propName)
                 {
-                    int idx = Math.Clamp(localZurich.Hour, 0, flArr.GetArrayLength() - 1);
-                    if (flArr[idx].ValueKind == JsonValueKind.Number)
+                    if (hourly.TryGetProperty(propName, out var arr) && arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() > 0)
                     {
-                        freezingLevelM = Math.Max(0, flArr[idx].GetDouble());
+                        int idx = Math.Clamp(localZurich.Hour, 0, arr.GetArrayLength() - 1);
+                        if (arr[idx].ValueKind == JsonValueKind.Number) return arr[idx].GetDouble();
                     }
+                    return null;
                 }
-                if (snowDepthM <= 0.0
-                    && hourly.TryGetProperty("snow_depth", out var sdArr)
-                    && sdArr.ValueKind == JsonValueKind.Array
-                    && sdArr.GetArrayLength() > 0)
-                {
-                    int idx = Math.Clamp(localZurich.Hour, 0, sdArr.GetArrayLength() - 1);
-                    if (sdArr[idx].ValueKind == JsonValueKind.Number)
-                    {
-                        snowDepthM = Math.Max(0.0, sdArr[idx].GetDouble());
-                    }
-                }
-                if (hourly.TryGetProperty("soil_temperature_0cm", out var stArr)
-                    && stArr.ValueKind == JsonValueKind.Array
-                    && stArr.GetArrayLength() > 0)
-                {
-                    int idx = Math.Clamp(localZurich.Hour, 0, stArr.GetArrayLength() - 1);
-                    if (stArr[idx].ValueKind == JsonValueKind.Number)
-                    {
-                        soilTemp0Cm = stArr[idx].GetDouble();
-                    }
-                }
+                if (SampleHourly("freezing_level_height") is double fl) freezingLevelM = Math.Max(0, fl);
+                if (snowDepthM <= 0.0 && SampleHourly("snow_depth") is double sd) snowDepthM = Math.Max(0.0, sd);
+                soilTemp0Cm = SampleHourly("soil_temperature_0cm");
+                if (SampleHourly("cape") is double cp) capeJkg = Math.Max(0.0, cp);
+                if (SampleHourly("visibility") is double vis) visibilityM = Math.Max(100.0, vis);
+                if (SampleHourly("shortwave_radiation") is double sw) shortwaveWm2 = Math.Max(0.0, sw);
+                if (SampleHourly("soil_moisture_0_to_1cm") is double sm) soilMoisture = Math.Clamp(sm, 0.0, 1.0);
             }
 
             string snowSource = "open-meteo";
@@ -515,6 +553,9 @@ public sealed class WeatherService
             double wetness = precip > 0.1 ? Math.Min(1.0, 0.35 + precip * 0.12) : (snowDepthM > 0.05 && tempC > -1.0 ? 0.35 : 0.0);
             var (snowAgeHours, lakeIceFraction, roadClearState) = ComputeSnowpackMetrics(
                 tempC, elevationM, wetness, snowDepthM, snowfallCmH, wmoCode, soilTemp0Cm);
+            double localHour = localZurich.Hour + localZurich.Minute / 60.0;
+            var (seasonPhase, lightningRate, rainbowIntensity) = ComputeNonWinterMetrics(
+                localZurich.Month, snowDepthM, precip, cloud, capeJkg, shortwaveWm2, wmoCode, localHour);
 
             var ws = new WeatherState
             {
@@ -523,15 +564,16 @@ public sealed class WeatherService
                 ReferenceElevationM = elevationM,
                 SeaLevelPressureHpa = Math.Clamp(seaLevelPressure, 940, 1055),
                 HumidityPct = rh,
-                WindSpeedMs = cur.GetProperty("wind_speed_10m").GetDouble(),
+                WindSpeedMs = windSpeed,
                 WindFromDeg = cur.GetProperty("wind_direction_10m").GetDouble(),
+                WindGustsMs = windGusts,
                 PrecipitationMmH = precip,
                 FreezingLevelM = freezingLevelM,
-                FogDensity = isFogCode ? 0.55 : rh > 92 ? 0.35 : 0.06,
+                FogDensity = isFogCode ? 0.55 : visibilityM < 1500 ? 0.48 : rh > 92 ? 0.35 : 0.06,
                 FogTopElevationM = elevationM + (isFogCode ? 280 : 400),
                 CloudCover = cloud,
                 Wetness = wetness,
-                TimeOfDayHours = localZurich.Hour + localZurich.Minute / 60.0,
+                TimeOfDayHours = localHour,
                 SnowDepthM = snowDepthM,
                 SnowfallCmH = snowfallCmH,
                 SnowAgeHours = snowAgeHours,
@@ -539,6 +581,13 @@ public sealed class WeatherService
                 RoadClearState = roadClearState,
                 SoilTemp0Cm = soilTemp0Cm,
                 SnowSource = snowSource,
+                CapeJkg = capeJkg,
+                VisibilityM = visibilityM,
+                ShortwaveWm2 = shortwaveWm2,
+                SoilMoisture = soilMoisture,
+                SeasonPhase = seasonPhase,
+                RainbowIntensity = rainbowIntensity,
+                LightningRate = lightningRate,
             };
             _db.PutExpiringJson("weather_cache", "grid_key", key, JsonSerializer.Serialize(ws, AlpenJson.Options), CacheTtlMs);
             return (ws, false, snowSource == "slf-imis" ? "open-meteo+slf-imis" : "open-meteo-live");

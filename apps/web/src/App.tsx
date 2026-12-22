@@ -54,17 +54,20 @@ import {
 import type { ParsedWorkout } from './workout/zwoCodec.js';
 
 const PRESET_LABELS: Array<{ key: Exclude<WeatherPreset, 'live'>; label: string }> = [
+  { key: 'spring_blossom', label: 'Spring Blossom' },
   { key: 'alpine_morning', label: 'Alpine Morning' },
   { key: 'foehn', label: 'Foehn Wind' },
   { key: 'valley_fog', label: 'Valley Fog' },
   { key: 'thunderstorm', label: 'Thunderstorm' },
+  { key: 'after_storm_rainbow', label: 'Post-Storm Rainbow' },
+  { key: 'golden_autumn', label: 'Golden Autumn' },
+  { key: 'golden_hour', label: 'Golden Hour' },
+  { key: 'alpine_night', label: 'Alpine Night' },
   { key: 'winter_bluebird', label: 'Powder Bluebird' },
   { key: 'high_pass_snow', label: 'High Pass Snow' },
   { key: 'winter_blizzard', label: 'Winter Blizzard' },
   { key: 'march_thaw', label: 'March Thaw' },
   { key: 'winter_alpenglow', label: 'Winter Alpenglow' },
-  { key: 'golden_hour', label: 'Golden Hour' },
-  { key: 'alpine_night', label: 'Alpine Night' },
 ];
 
 interface RecordedRideSample {

@@ -893,6 +893,7 @@ export class SceneManager {
           snowfallCmH: isCovered ? 0 : this.weather.snowfallCmH,
           windSpeedMs: this.weather.windSpeedMs,
           roadClearState: isCovered ? 'dry' : this.weather.roadClearState,
+          lightningRate: this.weather.preset === 'thunderstorm' ? 0.85 : (this.weather.lightningRate ?? 0),
         });
         if (nowMs - this.lastHudEmitMs > 80) {
           this.lastHudEmitMs = nowMs;
@@ -1016,6 +1017,10 @@ export class SceneManager {
         );
       }
       const cu = this.sky.cloudShadowUniforms;
+      const springBlend =
+        this.weather.preset === 'spring_blossom' || this.weather.seasonPhase === 'spring' ? 1.0 : 0.0;
+      const autumnBlend =
+        this.weather.preset === 'golden_autumn' || this.weather.seasonPhase === 'autumn' ? 1.0 : 0.0;
       this.terrain.updateAtmosphere(
         this.origin.getOrigin().elevation,
         this.weather.freezingLevelM,
@@ -1025,6 +1030,8 @@ export class SceneManager {
         cu.uCloudSunDir.value,
         cu.uCloudDaylight.value,
         this.weather.snowDepthM ?? 0,
+        springBlend,
+        autumnBlend,
       );
       this.computeGrass.setSnowline(this.origin.getOrigin().elevation, this.weather.freezingLevelM);
 
@@ -1207,6 +1214,7 @@ export class SceneManager {
         snowfallCmH: isCovered ? 0 : this.weather.snowfallCmH,
         windSpeedMs: this.weather.windSpeedMs,
         roadClearState: isCovered ? 'dry' : this.weather.roadClearState,
+        lightningRate: this.weather.preset === 'thunderstorm' ? 0.85 : (this.weather.lightningRate ?? 0),
       });
 
       if (nowMs - this.lastHudEmitMs > 80) {

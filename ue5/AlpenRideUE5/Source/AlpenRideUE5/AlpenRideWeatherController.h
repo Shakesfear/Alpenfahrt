@@ -65,6 +65,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
     TObjectPtr<UInstancedStaticMeshComponent> BreathISM;
 
+    // Phase 0 Non-Winter: 3D jagged Alpine lightning bolt & physically oriented dual rainbow arc
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UStaticMeshComponent> LightningBoltMesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UStaticMeshComponent> RainbowArcMesh;
+
     void ApplyCurrentWeather();
     void InitGwrStreaming(ACesium3DTileset* BuildingsTileset);
 
@@ -139,4 +146,16 @@ private:
     float RiderPowerW = 0.0f;
     float CurrentSnowDepthM = 0.0f;
     bool bWinterFxActive = false;
+
+    // Non-winter lightning & rainbow runtime state
+    bool bLightningActive = false;
+    bool bRainbowVisible = false;
+    float LightningCooldownSec = 1.6f;
+    float LightningAgeSec = 99.0f;
+    float LightningFlashStrength = 0.0f;
+    float BaseSunLux = 12.0f;
+    float BaseSkyIntensity = 1.2f;
+    uint32 LightningSeed = 1337u;
+    bool bRainbowYawLocked = false;
+    float LockedRainbowYawDeg = 0.0f;
 };

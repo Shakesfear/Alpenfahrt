@@ -122,6 +122,14 @@ public sealed class WeatherState
     public string RoadClearState { get; set; } = "dry";
     public double? SoilTemp0Cm { get; set; }
     public string? SnowSource { get; set; }
+    public double? WindGustsMs { get; set; }
+    public double? CapeJkg { get; set; }
+    public double? VisibilityM { get; set; }
+    public double? ShortwaveWm2 { get; set; }
+    public double? SoilMoisture { get; set; }
+    public string? SeasonPhase { get; set; }
+    public double? RainbowIntensity { get; set; }
+    public double? LightningRate { get; set; }
 }
 
 public sealed class BuildingFootprint

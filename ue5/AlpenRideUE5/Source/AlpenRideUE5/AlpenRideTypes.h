@@ -103,6 +103,14 @@ struct FAlpenRideWeatherState
     UPROPERTY(BlueprintReadOnly) float SnowAgeHours = 12.0f;
     UPROPERTY(BlueprintReadOnly) float LakeIceFraction = 0.0f;
     UPROPERTY(BlueprintReadOnly) FString RoadClearState = TEXT("dry");
+    UPROPERTY(BlueprintReadOnly) float WindGustsMs = 3.0f;
+    UPROPERTY(BlueprintReadOnly) float CapeJkg = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float VisibilityM = 24000.0f;
+    UPROPERTY(BlueprintReadOnly) float ShortwaveWm2 = 450.0f;
+    UPROPERTY(BlueprintReadOnly) float SoilMoisture = 0.25f;
+    UPROPERTY(BlueprintReadOnly) FString SeasonPhase = TEXT("summer");
+    UPROPERTY(BlueprintReadOnly) float RainbowIntensity = 0.0f;
+    UPROPERTY(BlueprintReadOnly) float LightningRate = 0.0f;
 };
 
 USTRUCT(BlueprintType)

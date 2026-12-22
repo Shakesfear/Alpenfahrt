@@ -99,6 +99,24 @@ AAlpenRideWeatherController::AAlpenRideWeatherController()
     BreathISM->bNeverDistanceCull = true;
     BreathISM->SetBoundsScale(20.0f);
     BreathISM->SetVisibility(false);
+
+    LightningBoltMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("AlpineLightningBoltMesh"));
+    LightningBoltMesh->SetupAttachment(Root);
+    LightningBoltMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    LightningBoltMesh->SetCastShadow(false);
+    LightningBoltMesh->bAffectDistanceFieldLighting = false;
+    LightningBoltMesh->bNeverDistanceCull = true;
+    LightningBoltMesh->SetBoundsScale(10000.0f);
+    LightningBoltMesh->SetVisibility(false);
+
+    RainbowArcMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("AlpineRainbowArcMesh"));
+    RainbowArcMesh->SetupAttachment(Root);
+    RainbowArcMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    RainbowArcMesh->SetCastShadow(false);
+    RainbowArcMesh->bAffectDistanceFieldLighting = false;
+    RainbowArcMesh->bNeverDistanceCull = true;
+    RainbowArcMesh->SetBoundsScale(10000.0f);
+    RainbowArcMesh->SetVisibility(false);
 }
 
 void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
@@ -275,6 +293,32 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
             BX.Add(FTransform(FRotator::ZeroRotator, FVector(120.0f, 0.0f, 20.0f), FVector(0.01f)));
         }
         BreathISM->AddInstances(BX, false);
+    }
+
+    if (LightningBoltMesh)
+    {
+        if (UStaticMesh* BoltMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AlpineLightningBolt.SM_AlpineLightningBolt")))
+        {
+            LightningBoltMesh->SetStaticMesh(BoltMesh);
+        }
+        if (UMaterialInterface* BoltMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpineLightning.M_AlpineLightning")))
+        {
+            LightningBoltMesh->SetMaterial(0, BoltMat);
+        }
+        LightningBoltMesh->SetVisibility(false);
+    }
+
+    if (RainbowArcMesh)
+    {
+        if (UStaticMesh* ArcMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AlpineRainbowArc.SM_AlpineRainbowArc")))
+        {
+            RainbowArcMesh->SetStaticMesh(ArcMesh);
+        }
+        if (UMaterialInterface* ArcMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpineRainbow.M_AlpineRainbow")))
+        {
+            RainbowArcMesh->SetMaterial(0, ArcMat);
+        }
+        RainbowArcMesh->SetVisibility(false);
     }
 }
 
@@ -482,12 +526,18 @@ void AAlpenRideWeatherController::ComputeAlpineSolarAngles(
     float& OutAzimDeg) const
 {
     // Geographic NOAA solar position from active route lat/lon:
-    // July 15 for summer presets, March 15 for march_thaw, January 20 for deep winter presets, real calendar day when live.
+    // Apr 22 for spring, Jul 15 for summer, Oct 18 for autumn, Mar 15 for march_thaw, Jan 20 for deep winter, live calendar when live.
     const FDateTime Now = FDateTime::Now();
     const bool bIsThaw = (CachedWeather.Preset == TEXT("march_thaw"));
     const bool bIsDeepWinter = !bUseLiveDate && AlpenRideIsWinterPreset(CachedWeather.Preset) && !bIsThaw;
-    const int32 DayOfYear = bUseLiveDate ? FMath::Clamp(Now.GetDayOfYear(), 1, 365) : (bIsThaw ? 74 : (bIsDeepWinter ? 20 : 196));
-    const int32 Month = bUseLiveDate ? Now.GetMonth() : (bIsThaw ? 3 : (bIsDeepWinter ? 1 : 7));
+    const bool bIsSpring = !bUseLiveDate && (CachedWeather.Preset == TEXT("spring_blossom") || CachedWeather.SeasonPhase == TEXT("spring"));
+    const bool bIsAutumn = !bUseLiveDate && (CachedWeather.Preset == TEXT("golden_autumn") || CachedWeather.SeasonPhase == TEXT("autumn"));
+    const int32 DayOfYear = bUseLiveDate
+        ? FMath::Clamp(Now.GetDayOfYear(), 1, 365)
+        : (bIsThaw ? 74 : (bIsDeepWinter ? 20 : (bIsSpring ? 112 : (bIsAutumn ? 291 : 196))));
+    const int32 Month = bUseLiveDate
+        ? Now.GetMonth()
+        : (bIsThaw ? 3 : (bIsDeepWinter ? 1 : (bIsSpring ? 4 : (bIsAutumn ? 10 : 7))));
     const float UtcOffsetHours = (Month >= 4 && Month <= 10) ? 2.0f : 1.0f; // CEST / CET approximation for Switzerland
 
     const double B = (2.0 * PI * (static_cast<double>(DayOfYear) - 81.0)) / 365.0;
@@ -676,9 +726,26 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
         }
     }
     Inst->SetVectorParameterValue(TEXT("RegionParams"), FLinearColor(static_cast<float>(ActiveOriginEleM), static_cast<float>(RiderElevationM), static_cast<float>(RoadZCm), 0.0f));
-    // Seasonal hook (Swiss High Summer default; flip Y -> 1.0 for Golden Larch Autumn, Z -> snowline bias cm)
-    const float AutumnBlend = (CachedWeather.Preset == TEXT("autumn")) ? 1.0f : 0.0f;
+    // Seasonal & Non-Winter Phase 0 MPC parameters
+    const float SpringBlend = (!bIsWinterPreset && (CachedWeather.Preset == TEXT("spring_blossom") || CachedWeather.SeasonPhase == TEXT("spring"))) ? 1.0f : 0.0f;
+    const float AutumnBlend = (!bIsWinterPreset && (CachedWeather.Preset == TEXT("golden_autumn") || CachedWeather.Preset == TEXT("autumn") || CachedWeather.SeasonPhase == TEXT("autumn"))) ? 1.0f : 0.0f;
+    const float DewMorning = (!bIsWinterPreset && (CachedWeather.Preset == TEXT("alpine_morning") || CachedWeather.Preset == TEXT("spring_blossom") || (Hour >= 5.5f && Hour <= 9.5f && CachedWeather.HumidityPct >= 55.0f)))
+        ? 0.85f
+        : 0.0f;
+    const float RainbowStrength = (!bIsWinterPreset && (CachedWeather.Preset == TEXT("after_storm_rainbow") || CachedWeather.RainbowIntensity > 0.05f))
+        ? FMath::Max(CachedWeather.Preset == TEXT("after_storm_rainbow") ? 0.92f : 0.0f, FMath::Clamp(CachedWeather.RainbowIntensity, 0.0f, 1.0f))
+        : 0.0f;
+    const bool bRainingNow = !bIsWinterPreset && (bIsStorm || (CachedWeather.PrecipitationMmH > 0.25f && RiderElevationM < EffectiveFreezeM - 100.0));
+    const float RainRippleRate = bRainingNow
+        ? FMath::Clamp(bIsStorm ? 0.95f : (CachedWeather.PrecipitationMmH / 8.0f), 0.15f, 1.0f)
+        : 0.0f;
+    const float HeatShimmer = (!bIsWinterPreset && CachedWeather.TemperatureC >= 20.0f && Daylight > 0.5f)
+        ? FMath::Clamp((CachedWeather.TemperatureC - 19.0f) / 14.0f, 0.0f, 1.0f)
+        : 0.0f;
+
     Inst->SetVectorParameterValue(TEXT("SeasonParams"), FLinearColor(AutumnBlend, AutumnBlend, 0.0f, 1.0f - AutumnBlend * 0.65f));
+    Inst->SetVectorParameterValue(TEXT("NonWinterParams"), FLinearColor(SpringBlend, AutumnBlend, DewMorning, RainbowStrength));
+    Inst->SetVectorParameterValue(TEXT("StormFXParams"), FLinearColor(LightningFlashStrength, RainRippleRate, HeatShimmer, 0.72f));
     UpdateGwrMapMPC(true);
 }
 
@@ -766,10 +833,86 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
             SkyLight->GetLightComponent()->RecaptureSky();
         }
     }
-    // Keep starfield dome, moon & precipitation box centered cleanly around the cyclist!
-    if (bNightStarsVisible || bPrecipActive || bWinterFxActive)
+    // Keep starfield dome, moon, rainbow, lightning & precipitation box centered cleanly around the cyclist!
+    if (bNightStarsVisible || bPrecipActive || bWinterFxActive || bRainbowVisible || bLightningActive)
     {
         SetActorLocation(CamPos);
+    }
+
+    // Phase 0 Non-Winter: Real-time 3D Alpine thunderstorm lightning bolt + sheet sky flash
+    if (bLightningActive)
+    {
+        LightningAgeSec += DeltaTime;
+        LightningCooldownSec -= DeltaTime;
+        if (LightningCooldownSec <= 0.0f)
+        {
+            LightningAgeSec = 0.0f;
+            LightningSeed = LightningSeed * 1664525u + 1013904223u;
+            const float R1 = static_cast<float>((LightningSeed >> 8) & 0xFFFFu) / 65535.0f;
+            LightningSeed = LightningSeed * 1664525u + 1013904223u;
+            const float R2 = static_cast<float>((LightningSeed >> 8) & 0xFFFFu) / 65535.0f;
+            const float Rate = FMath::Max(0.35f, CachedWeather.Preset == TEXT("thunderstorm") ? 0.85f : CachedWeather.LightningRate);
+            LightningCooldownSec = (3.4f + R1 * 4.4f) / Rate;
+
+            if (LightningBoltMesh)
+            {
+                const float CamYaw = PC->GetControlRotation().Yaw;
+                const float OffsetYaw = (R2 - 0.5f) * 44.0f;
+                const float StrikeYawRad = FMath::DegreesToRadians(CamYaw + OffsetYaw);
+                const float DistCm = 68000.0f + R1 * 58000.0f; // 680 .. 1,260 m ahead so bolt pierces storm fog cleanly!
+                const FVector BoltRel(FMath::Cos(StrikeYawRad) * DistCm, FMath::Sin(StrikeYawRad) * DistCm, -14000.0f);
+                LightningBoltMesh->SetRelativeLocation(BoltRel);
+                LightningBoltMesh->SetRelativeRotation(FRotator(0.0f, CamYaw + OffsetYaw + 90.0f + R1 * 35.0f, (R2 - 0.5f) * 8.0f));
+                const float ScaleXZ = 0.60f + R1 * 0.35f;
+                LightningBoltMesh->SetRelativeScale3D(FVector(ScaleXZ, ScaleXZ, 0.78f + R2 * 0.25f));
+                LightningBoltMesh->SetVisibility(true);
+                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Lightning strike @ %.0fm (yawOff=%.1fdeg)"), DistCm * 0.01f, OffsetYaw);
+            }
+        }
+
+        // Authentic double-stroke Alpine lightning flicker envelope (stroke 1 -> brief dark -> bright restrike -> decay)
+        float Flash = 0.0f;
+        if (LightningAgeSec < 0.075f)
+        {
+            Flash = 0.92f;
+        }
+        else if (LightningAgeSec < 0.135f)
+        {
+            Flash = 0.14f;
+        }
+        else if (LightningAgeSec < 0.255f)
+        {
+            Flash = 1.0f;
+        }
+        else if (LightningAgeSec < 0.52f)
+        {
+            Flash = FMath::Exp(-(LightningAgeSec - 0.255f) * 11.5f);
+        }
+        else if (LightningBoltMesh && LightningBoltMesh->IsVisible())
+        {
+            LightningBoltMesh->SetVisibility(false);
+        }
+
+        if (FMath::Abs(Flash - LightningFlashStrength) > 0.005f || Flash > 0.0f)
+        {
+            LightningFlashStrength = Flash;
+            if (WeatherMPC)
+            {
+                if (UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(WeatherMPC))
+                {
+                    const float RainRate = FMath::Clamp(CachedWeather.Preset == TEXT("thunderstorm") ? 0.95f : (CachedWeather.PrecipitationMmH / 8.0f), 0.15f, 1.0f);
+                    Inst->SetVectorParameterValue(TEXT("StormFXParams"), FLinearColor(LightningFlashStrength, RainRate, 0.0f, 0.72f));
+                }
+            }
+            if (SunLight && SunLight->GetLightComponent())
+            {
+                SunLight->GetLightComponent()->SetIntensity(BaseSunLux + LightningFlashStrength * 9.5f);
+            }
+            if (SkyLight && SkyLight->GetLightComponent())
+            {
+                SkyLight->GetLightComponent()->SetIntensity(BaseSkyIntensity + LightningFlashStrength * 2.2f);
+            }
+        }
     }
 
     if (bWinterFxActive && SpindriftISM && SpindriftOffsets.Num() > 0)
@@ -897,6 +1040,9 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
 
     const bool bIsStorm = (Weather.Preset == TEXT("thunderstorm"));
     const bool bIsFog = (Weather.Preset == TEXT("valley_fog"));
+    const bool bIsSpring = (Weather.Preset == TEXT("spring_blossom"));
+    const bool bIsRainbowPreset = (Weather.Preset == TEXT("after_storm_rainbow"));
+    const bool bIsAutumn = (Weather.Preset == TEXT("golden_autumn"));
     const bool bIsWinterPreset = AlpenRideIsWinterPreset(Weather.Preset);
     const bool bIsBluebird = (Weather.Preset == TEXT("winter_bluebird"));
     const bool bIsBlizzard = (Weather.Preset == TEXT("winter_blizzard"));
@@ -911,6 +1057,61 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     if (BreathISM) BreathISM->SetVisibility(bWinterFxActive && !bIsThaw);
     const bool bIsFoehn = (Weather.Preset == TEXT("foehn"));
     const bool bIsNight = (Weather.Preset == TEXT("alpine_night")) || (Daylight < 0.08f);
+
+    const bool bNextLightning = !bIsWinterPreset && (bIsStorm || Weather.LightningRate > 0.08f);
+    if (bNextLightning && !bLightningActive)
+    {
+        LightningCooldownSec = 1.4f;
+        LightningAgeSec = 99.0f;
+        LightningFlashStrength = 0.0f;
+    }
+    bLightningActive = bNextLightning;
+    if (!bLightningActive)
+    {
+        LightningFlashStrength = 0.0f;
+        if (LightningBoltMesh) LightningBoltMesh->SetVisibility(false);
+    }
+
+    const float RainbowStrength = (!bIsWinterPreset && (bIsRainbowPreset || Weather.RainbowIntensity > 0.05f))
+        ? FMath::Max(bIsRainbowPreset ? 0.92f : 0.0f, FMath::Clamp(Weather.RainbowIntensity, 0.0f, 1.0f))
+        : 0.0f;
+    bRainbowVisible = (RainbowStrength > 0.05f) && !bIsNight;
+    if (RainbowArcMesh)
+    {
+        RainbowArcMesh->SetVisibility(bRainbowVisible);
+        if (bRainbowVisible)
+        {
+            float BowYaw = AzimDeg;
+            if (bIsRainbowPreset)
+            {
+                if (!bRainbowYawLocked)
+                {
+                    if (UWorld* World = GetWorld())
+                    {
+                        if (APlayerController* PC = World->GetFirstPlayerController())
+                        {
+                            const float CamYaw = PC->GetControlRotation().Yaw;
+                            const float DeltaYaw = FMath::FindDeltaAngleDegrees(CamYaw, AzimDeg);
+                            LockedRainbowYawDeg = (FMath::Abs(DeltaYaw) <= 52.0f) ? AzimDeg : (CamYaw + 6.0f);
+                            bRainbowYawLocked = true;
+                        }
+                    }
+                }
+                if (bRainbowYawLocked) BowYaw = LockedRainbowYawDeg;
+            }
+            else
+            {
+                bRainbowYawLocked = false;
+            }
+            const float BowPitch = -FMath::Clamp(ElevDeg, 10.0f, 20.0f);
+            RainbowArcMesh->SetRelativeLocation(FVector::ZeroVector);
+            RainbowArcMesh->SetRelativeRotation(FRotator(BowPitch, BowYaw, 0.0f));
+        }
+        else
+        {
+            bRainbowYawLocked = false;
+        }
+    }
 
     const float Cloud = FMath::Clamp(Weather.CloudCover, 0.0f, 1.0f);
     const float FogFrac = FMath::Clamp(Weather.FogDensity, 0.0f, 1.0f);
@@ -928,7 +1129,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     if (MoonMesh) MoonMesh->SetVisibility(bNightStarsVisible && !bHasSkyDome);
 
     bPrecipIsSnow = bIsSnow || bIsBlizzard || bIsAlpenglow || (!bIsWinterPreset && RiderElevationM >= Weather.FreezingLevelM - 150.0);
-    bPrecipActive = bIsSnow || bIsBlizzard || bIsAlpenglow || bIsStorm || (!bIsBluebird && !bIsThaw && Weather.PrecipitationMmH > 0.15f);
+    bPrecipActive = bIsSnow || bIsBlizzard || bIsAlpenglow || bIsStorm || (!bIsBluebird && !bIsThaw && !bIsRainbowPreset && Weather.PrecipitationMmH > 0.15f);
     if (PrecipISM)
     {
         PrecipISM->SetVisibility(bPrecipActive);
@@ -959,6 +1160,9 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         {
             FLinearColor DayCol = FMath::Lerp(FLinearColor(0.99f, 0.99f, 0.97f), FLinearColor(1.0f, 0.56f, 0.24f), Golden * 0.82f);
             if (bIsStorm) DayCol = FLinearColor(0.62f, 0.70f, 0.82f);
+            else if (bIsSpring) DayCol = FLinearColor(1.0f, 0.99f, 0.94f);
+            else if (bIsRainbowPreset) DayCol = FLinearColor(1.0f, 0.84f, 0.62f);
+            else if (bIsAutumn) DayCol = FLinearColor(1.0f, 0.82f, 0.56f);
             else if (bIsBlizzard) DayCol = FLinearColor(0.84f, 0.90f, 0.98f);
             else if (bIsBluebird) DayCol = FLinearColor(1.0f, 0.99f, 0.96f);
             else if (bIsAlpenglow) DayCol = FLinearColor(1.0f, 0.50f, 0.34f);
@@ -971,6 +1175,9 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
 
             float DayLux = 12.8f * (1.0f - Cloud * 0.54f);
             if (bIsFoehn) DayLux = 14.5f;
+            else if (bIsSpring) DayLux = 13.8f;
+            else if (bIsRainbowPreset) DayLux = 10.6f;
+            else if (bIsAutumn) DayLux = 11.4f;
             else if (bIsBluebird) DayLux = 15.2f;
             else if (bIsThaw) DayLux = 13.8f;
             else if (bIsAlpenglow) DayLux = 9.4f;
@@ -980,6 +1187,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             else if (bIsSnow) DayLux = 7.6f;
 
             const float FinalLux = bIsNight ? 0.24f : FMath::Lerp(bIsAlpenglow ? 2.4f : 0.35f, DayLux, Daylight);
+            BaseSunLux = FinalLux;
             DLC->SetIntensity(FinalLux);
             DLC->MarkRenderStateDirty();
         }
@@ -998,6 +1206,21 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         {
             SkyIntensity = 0.52f;
             LowerBounce = FLinearColor(0.08f, 0.10f, 0.14f, 1.0f);
+        }
+        else if (bIsSpring && !bIsNight)
+        {
+            SkyIntensity = 1.88f;
+            LowerBounce = FLinearColor(0.20f, 0.28f, 0.14f, 1.0f);
+        }
+        else if (bIsRainbowPreset && !bIsNight)
+        {
+            SkyIntensity = 1.38f;
+            LowerBounce = FLinearColor(0.24f, 0.23f, 0.22f, 1.0f);
+        }
+        else if (bIsAutumn && !bIsNight)
+        {
+            SkyIntensity = 1.56f;
+            LowerBounce = FLinearColor(0.30f, 0.22f, 0.12f, 1.0f);
         }
         else if (bIsFog && !bIsNight)
         {
@@ -1036,6 +1259,7 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             LowerBounce = FMath::Lerp(LowerBounce, FLinearColor(0.34f, 0.22f, 0.12f, 1.0f), Golden);
         }
 
+        BaseSkyIntensity = SkyIntensity;
         SLC->bRealTimeCapture = false; // Deterministic deferred RecaptureSky() prevents night->day black-cubemap stalls!
         SLC->bLowerHemisphereIsBlack = false;
         SLC->LowerHemisphereColor = LowerBounce;
@@ -1158,6 +1382,30 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             Falloff = 0.018f;
             MaxOpacity = 0.72f;
             StartDistCm = 2400.0f;
+        }
+        else if (bIsSpring)
+        {
+            FogCol = FLinearColor(0.66f, 0.80f, 0.96f);
+            Density = 0.00028f;
+            Falloff = 0.11f;
+            MaxOpacity = 0.42f;
+            StartDistCm = 18000.0f;
+        }
+        else if (bIsRainbowPreset)
+        {
+            FogCol = FLinearColor(0.64f, 0.66f, 0.72f);
+            Density = 0.0016f;
+            Falloff = 0.048f;
+            MaxOpacity = 0.56f;
+            StartDistCm = 7500.0f;
+        }
+        else if (bIsAutumn)
+        {
+            FogCol = FLinearColor(0.84f, 0.76f, 0.66f);
+            Density = 0.00095f;
+            Falloff = 0.062f;
+            MaxOpacity = 0.52f;
+            StartDistCm = 11000.0f;
         }
         else if (bIsFoehn)
         {
@@ -1286,6 +1534,30 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             Sat = 1.14;
             Con = 1.05;
             Gamma = FVector4(1.02, 1.00, 0.97, 1.0);
+        }
+        else if (bIsSpring)
+        {
+            EvBias = 0.06f;
+            Tint = FLinearColor(0.99f, 1.01f, 0.98f);
+            Sat = 1.12;
+            Con = 1.05;
+        }
+        else if (bIsRainbowPreset)
+        {
+            EvBias = 0.18f;
+            S.FilmToe = 0.40f;
+            Tint = FLinearColor(1.0f, 0.96f, 0.92f);
+            Sat = 1.16;
+            Con = 1.08;
+        }
+        else if (bIsAutumn)
+        {
+            EvBias = 0.14f;
+            S.FilmToe = 0.40f;
+            Tint = FLinearColor(1.02f, 0.96f, 0.88f);
+            Sat = 1.18;
+            Con = 1.08;
+            Gamma = FVector4(1.02, 1.00, 0.96, 1.0);
         }
         else if (bIsFoehn)
         {
