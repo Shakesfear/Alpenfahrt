@@ -193,8 +193,11 @@ void UAlpenRideFoliageComponent::SetWinterState(float SnowDepthM)
     if (bBareNow == bWinterBareActive) return;
     bWinterBareActive = bBareNow;
 
-    UMaterialInterface* BareLeafMat = LoadObject<UMaterialInterface>(
-        nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpenDeciduousBareLeaf.M_AlpenDeciduousBareLeaf"));
+    if (!IsValid(BareDeciduousLeafMat))
+    {
+        BareDeciduousLeafMat = LoadObject<UMaterialInterface>(
+            nullptr, TEXT("/Game/AlpenRide/Materials/M_AlpenDeciduousBareLeaf.M_AlpenDeciduousBareLeaf"));
+    }
 
     UInstancedStaticMeshComponent* DecidTrees[4] = {
         BroadleafTreesA, BroadleafTreesB, BeechCanopyTrees, OrchardTrees
@@ -204,17 +207,18 @@ void UAlpenRideFoliageComponent::SetWinterState(float SnowDepthM)
         if (!Comp || !Comp->GetStaticMesh()) continue;
         const FName Key = Comp->GetFName();
         const TArray<FStaticMaterial>& Slots = Comp->GetStaticMesh()->GetStaticMaterials();
-        if (bBareNow && BareLeafMat)
+        if (bBareNow && IsValid(BareDeciduousLeafMat))
         {
             if (!SavedSummerDecidMats.Contains(Key))
             {
-                TArray<TObjectPtr<UMaterialInterface>> Saved;
-                Saved.Reserve(Slots.Num());
+                FSavedDeciduousMaterialSet SavedSet;
+                SavedSet.Materials.Reserve(Slots.Num());
                 for (int32 idx = 0; idx < Slots.Num(); ++idx)
                 {
-                    Saved.Add(Comp->GetMaterial(idx));
+                    UMaterialInterface* Mat = Comp->GetMaterial(idx);
+                    SavedSet.Materials.Add(IsValid(Mat) ? Mat : Slots[idx].MaterialInterface.Get());
                 }
-                SavedSummerDecidMats.Add(Key, MoveTemp(Saved));
+                SavedSummerDecidMats.Add(Key, MoveTemp(SavedSet));
             }
             for (int32 idx = 0; idx < Slots.Num(); ++idx)
             {
@@ -224,15 +228,21 @@ void UAlpenRideFoliageComponent::SetWinterState(float SnowDepthM)
                     || SName.Contains(TEXT("foliage"), ESearchCase::IgnoreCase)
                     || SName.Contains(TEXT("twig"), ESearchCase::IgnoreCase))
                 {
-                    Comp->SetMaterial(idx, BareLeafMat);
+                    Comp->SetMaterial(idx, BareDeciduousLeafMat);
                 }
             }
         }
-        else if (const TArray<TObjectPtr<UMaterialInterface>>* Saved = SavedSummerDecidMats.Find(Key))
+        else if (const FSavedDeciduousMaterialSet* SavedSet = SavedSummerDecidMats.Find(Key))
         {
-            for (int32 idx = 0; idx < Saved->Num(); ++idx)
+            for (int32 idx = 0; idx < Slots.Num(); ++idx)
             {
-                if ((*Saved)[idx]) Comp->SetMaterial(idx, (*Saved)[idx]);
+                UMaterialInterface* RestoreMat = (idx < SavedSet->Materials.Num() && IsValid(SavedSet->Materials[idx]))
+                    ? SavedSet->Materials[idx].Get()
+                    : Slots[idx].MaterialInterface.Get();
+                if (IsValid(RestoreMat))
+                {
+                    Comp->SetMaterial(idx, RestoreMat);
+                }
             }
         }
     }

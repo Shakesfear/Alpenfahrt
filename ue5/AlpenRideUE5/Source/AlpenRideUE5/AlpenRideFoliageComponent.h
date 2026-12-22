@@ -7,8 +7,18 @@
 #include "AlpenRideFoliageComponent.generated.h"
 
 class UInstancedStaticMeshComponent;
+class UMaterialInterface;
 class ACesiumGeoreference;
 class AAlpenRideRoadBuilderActor;
+
+USTRUCT()
+struct FSavedDeciduousMaterialSet
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TArray<TObjectPtr<UMaterialInterface>> Materials;
+};
 
 /**
  * Modular component owning all UE 5.9 Nanite 3D botanical forests (Fir, Pine, Broadleaf,
@@ -160,7 +170,12 @@ private:
     double LastGrassMaxEleM = 2150.0;
     float GrassSettleTimerSec = 0.9f;
     bool bWinterBareActive = false;
-    TMap<FName, TArray<TObjectPtr<UMaterialInterface>>> SavedSummerDecidMats;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> BareDeciduousLeafMat;
+
+    UPROPERTY()
+    TMap<FName, FSavedDeciduousMaterialSet> SavedSummerDecidMats;
 
     int32 GrassPoolCursors[6] = { 0, 0, 0, 0, 0, 0 };
     int32 GrassVerifyCursor = 0;
