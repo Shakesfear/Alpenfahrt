@@ -115,3 +115,21 @@ struct FAlpenRideRiderProfile
     UPROPERTY(BlueprintReadOnly) float BikeWeightKg = 8.2f;
     UPROPERTY(BlueprintReadOnly) float FtpW = 260.0f;
 };
+
+inline bool AlpenRideIsWinterPreset(const FString& Preset)
+{
+    return Preset == TEXT("high_pass_snow")
+        || Preset == TEXT("winter_bluebird")
+        || Preset == TEXT("winter_blizzard")
+        || Preset == TEXT("march_thaw")
+        || Preset == TEXT("winter_alpenglow");
+}
+
+inline float AlpenRideDefaultWinterSnowDepthM(const FString& Preset)
+{
+    if (Preset == TEXT("winter_bluebird")) return 1.10f;
+    if (Preset == TEXT("winter_blizzard")) return 1.35f;
+    if (Preset == TEXT("march_thaw")) return 0.38f;
+    if (Preset == TEXT("winter_alpenglow")) return 0.95f;
+    return 0.85f;
+}

@@ -627,7 +627,7 @@ void UAlpenRideFoliageComponent::StreamRollingRoadsideGrass(
         {
             const FAlpenRideWeatherState& W = Bridge->GetLatestWeather();
             double SnowLineM = (W.FreezingLevelM > 100.0f) ? W.FreezingLevelM : 2600.0;
-            if (W.Preset == TEXT("high_pass_snow"))
+            if (AlpenRideIsWinterPreset(W.Preset))
             {
                 const double RiderEleM = Bridge->GetLatestPose().ElevationM > 0.0
                     ? Bridge->GetLatestPose().ElevationM

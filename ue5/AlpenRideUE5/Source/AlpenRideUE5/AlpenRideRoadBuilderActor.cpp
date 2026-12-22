@@ -673,8 +673,8 @@ void AAlpenRideRoadBuilderActor::UpdateSnowDeform(const FVector& RiderWorldPos, 
 
 void AAlpenRideRoadBuilderActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
-    const float NewDepthM = (Weather.Preset == TEXT("high_pass_snow"))
-        ? FMath::Max(0.85f, Weather.SnowDepthM)
+    const float NewDepthM = (AlpenRideIsWinterPreset(Weather.Preset) && Weather.SnowDepthM < 0.05f)
+        ? AlpenRideDefaultWinterSnowDepthM(Weather.Preset)
         : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
     const bool bCrossedBank = (CurrentSnowDepthM > 0.10f) != (NewDepthM > 0.10f);
     const bool bCrossedPoles = (CurrentSnowDepthM > 0.25f) != (NewDepthM > 0.25f);
@@ -1991,8 +1991,21 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     ApplyISM(IcicleClusters, IcicleXforms);
     if (CurrentSnowDepthM > 0.10f)
     {
-        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter furniture @ %.2fkm (snow=%.2fm): poles=%d gritBoxes=%d avFences=%d"),
-            RiderD * 0.001, CurrentSnowDepthM, SnowPoleXforms.Num(), GritBoxXforms.Num(), AvFenceXforms.Num());
+        static int32 sLastPoles = -1, sLastGrit = -1, sLastAv = -1;
+        static float sLastDepth = -1.0f;
+        static int32 sLastKmTenths = -1;
+        const int32 KmTenths = FMath::RoundToInt(RiderD * 0.01);
+        if (SnowPoleXforms.Num() != sLastPoles || GritBoxXforms.Num() != sLastGrit || AvFenceXforms.Num() != sLastAv
+            || FMath::Abs(CurrentSnowDepthM - sLastDepth) > 0.05f || FMath::Abs(KmTenths - sLastKmTenths) >= 2)
+        {
+            sLastPoles = SnowPoleXforms.Num();
+            sLastGrit = GritBoxXforms.Num();
+            sLastAv = AvFenceXforms.Num();
+            sLastDepth = CurrentSnowDepthM;
+            sLastKmTenths = KmTenths;
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter furniture @ %.2fkm (snow=%.2fm): poles=%d gritBoxes=%d avFences=%d"),
+                RiderD * 0.001, CurrentSnowDepthM, SnowPoleXforms.Num(), GritBoxXforms.Num(), AvFenceXforms.Num());
+        }
     }
 }
 

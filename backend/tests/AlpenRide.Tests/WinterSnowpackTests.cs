@@ -50,4 +50,23 @@ public sealed class WinterSnowpackTests
         Assert.InRange(snow.LakeIceFraction, 0.2, 0.8);
         Assert.Equal("slush", snow.RoadClearState);
     }
+
+    [Fact]
+    public void AllFiveWinterPresets_AreConfiguredWithDistinctPhysicalConditions()
+    {
+        var keys = new[] { "winter_bluebird", "high_pass_snow", "winter_blizzard", "march_thaw", "winter_alpenglow" };
+        foreach (var k in keys)
+        {
+            Assert.True(WeatherService.Presets.TryGetValue(k, out var ws), $"Missing preset {k}");
+            Assert.InRange(ws!.SnowDepthM, 0.25, 2.5);
+            Assert.InRange(ws.LakeIceFraction, 0.1, 0.95);
+            Assert.NotEqual("dry", ws.RoadClearState);
+        }
+
+        Assert.True(WeatherService.Presets["winter_blizzard"].WindSpeedMs > 12.0);
+        Assert.True(WeatherService.Presets["winter_bluebird"].CloudCover < 0.2);
+        Assert.True(WeatherService.Presets["march_thaw"].TemperatureC > 0.0);
+        Assert.Equal("slush", WeatherService.Presets["march_thaw"].RoadClearState);
+        Assert.InRange(WeatherService.Presets["winter_alpenglow"].TimeOfDayHours, 16.0, 17.5);
+    }
 }

@@ -106,7 +106,11 @@ export const WeatherPresetSchema = z.enum([
   'foehn',
   'valley_fog',
   'thunderstorm',
+  'winter_bluebird',
   'high_pass_snow',
+  'winter_blizzard',
+  'march_thaw',
+  'winter_alpenglow',
   'golden_hour',
   'alpine_night',
 ]);

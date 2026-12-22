@@ -1,4 +1,4 @@
-import type { StructureType, SurfaceType } from '@swiss-cycling/shared';
+import type { RoadClearState, StructureType, SurfaceType } from '@swiss-cycling/shared';
 
 export interface AudioFrameInput {
   speedMs: number;
@@ -11,6 +11,10 @@ export interface AudioFrameInput {
   structure: StructureType;
   wetness: number;
   rainMmH: number;
+  snowDepthM?: number;
+  snowfallCmH?: number;
+  windSpeedMs?: number;
+  roadClearState?: RoadClearState;
 }
 
 /**
@@ -30,6 +34,10 @@ export class AudioEngine {
   private wetSprayGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
   private streamGain: GainNode | null = null;
+  private snowCrunchFilter: BiquadFilterNode | null = null;
+  private snowCrunchGain: GainNode | null = null;
+  private windHowlFilter: BiquadFilterNode | null = null;
+  private windHowlGain: GainNode | null = null;
   private freehubOsc: OscillatorNode | null = null;
   private freehubGain: GainNode | null = null;
 
@@ -225,6 +233,26 @@ export class AudioEngine {
     hubOsc.connect(hubFilter).connect(this.freehubGain).connect(this.masterGain);
     hubOsc.start();
     this.freehubOsc = hubOsc;
+
+    // 7. Winter packed-snow / slush tire crunch texture
+    const crunchSrc = makeLoopSource();
+    this.snowCrunchFilter = ctx.createBiquadFilter();
+    this.snowCrunchFilter.type = 'bandpass';
+    this.snowCrunchFilter.frequency.value = 980;
+    this.snowCrunchFilter.Q.value = 1.9;
+    this.snowCrunchGain = ctx.createGain();
+    this.snowCrunchGain.gain.value = 0;
+    crunchSrc.connect(this.snowCrunchFilter).connect(this.snowCrunchGain).connect(this.masterGain);
+
+    // 8. Resonant Alpine pass wind howl (modulated bandpass sweeping in blizzard gusts)
+    const howlSrc = makeLoopSource();
+    this.windHowlFilter = ctx.createBiquadFilter();
+    this.windHowlFilter.type = 'bandpass';
+    this.windHowlFilter.frequency.value = 540;
+    this.windHowlFilter.Q.value = 4.6;
+    this.windHowlGain = ctx.createGain();
+    this.windHowlGain.gain.value = 0;
+    howlSrc.connect(this.windHowlFilter).connect(this.windHowlGain).connect(this.masterGain);
     this.nextCowbellTime = ctx.currentTime + 4.5;
   }
 
@@ -337,9 +365,49 @@ export class AudioEngine {
       this.freehubGain.gain.setTargetAtTime(coasting ? 0.048 * Math.min(1, input.speedMs / 10) : 0, now, 0.05);
     }
 
-    // Gentle distant Swiss cowbells across daytime alpine pastures (680..2050m, outside tunnels)
+    const snowDepthM = Math.max(0, input.snowDepthM ?? 0);
+    const snowfallCmH = Math.max(0, input.snowfallCmH ?? 0);
+    const ambientWindMs = Math.max(0, input.windSpeedMs ?? 0);
+    const clearState = input.roadClearState ?? 'dry';
+
+    // Winter packed-snow crunch / slush hiss / icy tire whisper (silenced inside tunnels)
+    if (this.snowCrunchGain && this.snowCrunchFilter) {
+      let crunchFreq = 980;
+      let crunchGain = 0;
+      if (!inTunnel && speedFactor > 0.01) {
+        if (clearState === 'packed_snow') {
+          crunchFreq = 760 + speedFactor * 420 + Math.sin(now * 9.5) * 90;
+          crunchGain = speedFactor * 0.24;
+        } else if (clearState === 'slush') {
+          crunchFreq = 1650 + speedFactor * 680;
+          crunchGain = speedFactor * 0.19;
+        } else if (clearState === 'black_ice') {
+          crunchFreq = 2100 + speedFactor * 350;
+          crunchGain = speedFactor * 0.09;
+        } else if (clearState === 'damp_salt' && snowDepthM > 0.05) {
+          crunchFreq = 1350 + speedFactor * 320;
+          crunchGain = speedFactor * 0.08;
+        }
+      }
+      this.snowCrunchFilter.frequency.setTargetAtTime(crunchFreq, now, 0.09);
+      this.snowCrunchGain.gain.setTargetAtTime(crunchGain, now, 0.09);
+    }
+
+    // Resonant Alpine winter pass wind howl driven by ambient windSpeedMs & gust modulation
+    if (this.windHowlGain && this.windHowlFilter) {
+      const windIntensity = Math.max(0, Math.min(1, (ambientWindMs - 3.0) / 11.5));
+      const gust = 0.72 + 0.28 * Math.sin(now * 0.55) * Math.cos(now * 0.23);
+      const winterBoost = snowDepthM > 0.1 || snowfallCmH > 0.2 ? 1.0 : 0.45;
+      const howlTarget = inTunnel ? 0 : Math.pow(windIntensity, 1.35) * gust * winterBoost * 0.24;
+      const howlFreq = 440 + windIntensity * 340 + Math.sin(now * 0.42) * 115;
+      this.windHowlFilter.frequency.setTargetAtTime(howlFreq, now, 0.25);
+      this.windHowlGain.gain.setTargetAtTime(howlTarget, now, 0.22);
+    }
+
+    // Gentle distant Swiss cowbells across daytime alpine pastures (silenced when livestock are sheltered in snow > 0.15m)
     if (
       !inTunnel &&
+      snowDepthM <= 0.15 &&
       input.daylight > 0.35 &&
       input.elevationM >= 680 &&
       input.elevationM <= 2050 &&

@@ -481,10 +481,13 @@ void AAlpenRideWeatherController::ComputeAlpineSolarAngles(
     float& OutElevDeg,
     float& OutAzimDeg) const
 {
-    // Geographic NOAA solar position from active route lat/lon (default: July 15 Swiss High Summer; real calendar day when live).
+    // Geographic NOAA solar position from active route lat/lon:
+    // July 15 for summer presets, March 15 for march_thaw, January 20 for deep winter presets, real calendar day when live.
     const FDateTime Now = FDateTime::Now();
-    const int32 DayOfYear = bUseLiveDate ? FMath::Clamp(Now.GetDayOfYear(), 1, 365) : 196;
-    const int32 Month = bUseLiveDate ? Now.GetMonth() : 7;
+    const bool bIsThaw = (CachedWeather.Preset == TEXT("march_thaw"));
+    const bool bIsDeepWinter = !bUseLiveDate && AlpenRideIsWinterPreset(CachedWeather.Preset) && !bIsThaw;
+    const int32 DayOfYear = bUseLiveDate ? FMath::Clamp(Now.GetDayOfYear(), 1, 365) : (bIsThaw ? 74 : (bIsDeepWinter ? 20 : 196));
+    const int32 Month = bUseLiveDate ? Now.GetMonth() : (bIsThaw ? 3 : (bIsDeepWinter ? 1 : 7));
     const float UtcOffsetHours = (Month >= 4 && Month <= 10) ? 2.0f : 1.0f; // CEST / CET approximation for Switzerland
 
     const double B = (2.0 * PI * (static_cast<double>(DayOfYear) - 81.0)) / 365.0;
@@ -526,8 +529,11 @@ void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& P
     // Re-evaluate snowline / rain-vs-snow transition when climbing or descending significantly
     if (FMath::Abs(RiderElevationM - PrevEleM) > 25.0)
     {
-        const bool bIsSnowPreset = (CachedWeather.Preset == TEXT("high_pass_snow"));
-        const bool bNextSnow = bIsSnowPreset || (RiderElevationM >= CachedWeather.FreezingLevelM - 150.0);
+        const bool bIsWinterPreset = AlpenRideIsWinterPreset(CachedWeather.Preset);
+        const bool bNextSnow = (CachedWeather.Preset == TEXT("high_pass_snow")
+            || CachedWeather.Preset == TEXT("winter_blizzard")
+            || CachedWeather.Preset == TEXT("winter_alpenglow"))
+            || (!bIsWinterPreset && RiderElevationM >= CachedWeather.FreezingLevelM - 150.0);
         if (bNextSnow != bPrecipIsSnow)
         {
             bPrecipIsSnow = bNextSnow;
@@ -573,6 +579,11 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     UMaterialParameterCollectionInstance* Inst = World->GetParameterCollectionInstance(WeatherMPC);
     if (!Inst) return;
 
+    const bool bIsWinterPreset = AlpenRideIsWinterPreset(CachedWeather.Preset);
+    const bool bIsBluebird = (CachedWeather.Preset == TEXT("winter_bluebird"));
+    const bool bIsBlizzard = (CachedWeather.Preset == TEXT("winter_blizzard"));
+    const bool bIsThaw = (CachedWeather.Preset == TEXT("march_thaw"));
+    const bool bIsAlpenglow = (CachedWeather.Preset == TEXT("winter_alpenglow"));
     const bool bIsSnowPreset = (CachedWeather.Preset == TEXT("high_pass_snow"));
     const bool bIsLive = (CachedWeather.Preset == TEXT("live"));
     const bool bIsStorm = (CachedWeather.Preset == TEXT("thunderstorm"));
@@ -580,9 +591,9 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
 
     // Compute world-space Z (cm relative to CesiumGeoreference origin) for the live Freezing Level (Nullgradgrenze)!
     double EffectiveFreezeM = (CachedWeather.FreezingLevelM > 100.0f) ? CachedWeather.FreezingLevelM : 2600.0;
-    if (bIsSnowPreset)
+    if (bIsWinterPreset)
     {
-        EffectiveFreezeM = FMath::Min(EffectiveFreezeM, RiderElevationM - 150.0);
+        EffectiveFreezeM = FMath::Min(EffectiveFreezeM, RiderElevationM - (bIsThaw ? 45.0 : 150.0));
     }
 
     const float Hour = FMath::Clamp(CachedWeather.TimeOfDayHours, 0.0f, 24.0f);
@@ -598,11 +609,11 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
         ActiveOriginEleM = Georef->GetOriginHeight();
     }
     const float SnowLineZCm = static_cast<float>((EffectiveFreezeM - ActiveOriginEleM) * 100.0);
-    const float SnowDepthM = bIsSnowPreset
-        ? FMath::Max(0.85f, CachedWeather.SnowDepthM)
+    const float SnowDepthM = (bIsWinterPreset && CachedWeather.SnowDepthM < 0.05f)
+        ? AlpenRideDefaultWinterSnowDepthM(CachedWeather.Preset)
         : FMath::Clamp(CachedWeather.SnowDepthM, 0.0f, 5.0f);
-    const float SnowAmount = (bIsSnowPreset || (bIsLive && (EffectiveFreezeM < 2200.0 || SnowDepthM > 0.05f))) ? 1.0f : 0.85f;
-    const float Wetness = bIsStorm ? 0.92f : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f);
+    const float SnowAmount = (bIsWinterPreset || (bIsLive && (EffectiveFreezeM < 2200.0 || SnowDepthM > 0.05f))) ? 1.0f : 0.85f;
+    const float Wetness = bIsStorm ? 0.92f : (bIsThaw ? FMath::Max(0.74f, FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f)) : FMath::Clamp(CachedWeather.Wetness, 0.0f, 1.0f));
 
     Inst->SetVectorParameterValue(TEXT("SnowParams"), FLinearColor(SnowLineZCm, SnowAmount, Wetness, NightGlow));
 
@@ -612,26 +623,30 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
     else if (CachedWeather.RoadClearState == TEXT("slush")) RoadPlowStateIdx = 2.0f;
     else if (CachedWeather.RoadClearState == TEXT("packed_snow")) RoadPlowStateIdx = 3.0f;
     else if (CachedWeather.RoadClearState == TEXT("black_ice")) RoadPlowStateIdx = 4.0f;
-    else if (bIsSnowPreset) RoadPlowStateIdx = 2.0f;
+    else if (bIsBlizzard || bIsBluebird) RoadPlowStateIdx = 3.0f;
+    else if (bIsSnowPreset || bIsThaw) RoadPlowStateIdx = 2.0f;
+    else if (bIsAlpenglow) RoadPlowStateIdx = 1.0f;
 
     const float SlushWetness = (RoadPlowStateIdx == 2.0f)
         ? FMath::Max(0.62f, Wetness)
         : ((RoadPlowStateIdx == 1.0f || RoadPlowStateIdx == 4.0f) ? FMath::Max(0.32f, Wetness * 0.85f) : (SnowDepthM > 0.05f ? Wetness * 0.45f : 0.0f));
-    const float SnowAgeFactor = FMath::Clamp((CachedWeather.SnowAgeHours - 2.0f) / 120.0f, 0.0f, 1.0f);
+    const float SnowAgeFactor = bIsThaw
+        ? FMath::Max(0.58f, FMath::Clamp((CachedWeather.SnowAgeHours - 2.0f) / 120.0f, 0.0f, 1.0f))
+        : FMath::Clamp((CachedWeather.SnowAgeHours - 2.0f) / 120.0f, 0.0f, 1.0f);
     Inst->SetVectorParameterValue(TEXT("WinterParams"), FLinearColor(SnowDepthM, SlushWetness, SnowAgeFactor, RoadPlowStateIdx));
 
     // Drive live wind waves on grass/trees/water + dynamic Volumetric Alpine Cloud coverage!
     const float WindSpd = FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 25.0f);
     const float WindDirRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
-    const float TempC = bIsSnowPreset ? FMath::Min(CachedWeather.TemperatureC, -1.5f) : CachedWeather.TemperatureC;
+    const float TempC = (bIsWinterPreset && !bIsThaw) ? FMath::Min(CachedWeather.TemperatureC, -1.5f) : CachedWeather.TemperatureC;
     const float SpindriftIntensity = (SnowDepthM > 0.08f)
-        ? FMath::Clamp((WindSpd - 2.5f) / 11.0f, 0.0f, 1.0f) * FMath::Lerp(1.0f, 0.35f, SnowAgeFactor)
+        ? FMath::Clamp((WindSpd - 2.2f) / 10.5f, 0.0f, 1.0f) * (bIsBlizzard ? 1.0f : FMath::Lerp(1.0f, 0.35f, SnowAgeFactor))
         : 0.0f;
-    const float LakeIceFrac = bIsSnowPreset
-        ? FMath::Max(0.45f, FMath::Clamp(CachedWeather.LakeIceFraction, 0.0f, 1.0f))
+    const float LakeIceFrac = (bIsWinterPreset && CachedWeather.LakeIceFraction < 0.01f)
+        ? (bIsBlizzard ? 0.80f : (bIsBluebird ? 0.72f : (bIsAlpenglow ? 0.58f : (bIsThaw ? 0.18f : 0.45f))))
         : FMath::Clamp(CachedWeather.LakeIceFraction, 0.0f, 1.0f);
     const float BreathIntensity = FMath::Clamp((6.0f - TempC) / 18.0f, 0.0f, 1.0f);
-    const float RimeFrostAmount = (TempC <= 0.0f && (CachedWeather.HumidityPct >= 78.0f || bIsSnowPreset || CachedWeather.SnowfallCmH > 0.1f))
+    const float RimeFrostAmount = (TempC <= 0.0f && (CachedWeather.HumidityPct >= 75.0f || bIsBlizzard || bIsSnowPreset || bIsAlpenglow || CachedWeather.SnowfallCmH > 0.1f))
         ? FMath::Clamp((-TempC / 8.0f) * 0.65f + (CachedWeather.SnowfallCmH > 0.1f ? 0.35f : 0.0f), 0.0f, 1.0f)
         : 0.0f;
     Inst->SetVectorParameterValue(TEXT("WinterFXParams"), FLinearColor(SpindriftIntensity, LakeIceFrac, BreathIntensity, RimeFrostAmount));
@@ -645,8 +660,10 @@ void AAlpenRideWeatherController::UpdateWeatherMPC()
 
     float CloudCover = FMath::Clamp(CachedWeather.CloudCover, 0.0f, 1.0f);
     if (bIsStorm) CloudCover = FMath::Max(CloudCover, 0.92f);
+    else if (bIsBlizzard) CloudCover = FMath::Max(CloudCover, 0.98f);
     else if (bIsFog) CloudCover = FMath::Max(CloudCover, 0.72f);
     else if (bIsSnowPreset) CloudCover = FMath::Max(CloudCover, 0.82f);
+    else if (bIsBluebird) CloudCover = FMath::Min(CloudCover, 0.12f);
 
     Inst->SetVectorParameterValue(TEXT("WindCloudParams"), FLinearColor(WindSpd, WindDirRad, CloudCover, ElevDeg));
     double RoadZCm = LastRoadZCm;
@@ -880,11 +897,18 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
 
     const bool bIsStorm = (Weather.Preset == TEXT("thunderstorm"));
     const bool bIsFog = (Weather.Preset == TEXT("valley_fog"));
+    const bool bIsWinterPreset = AlpenRideIsWinterPreset(Weather.Preset);
+    const bool bIsBluebird = (Weather.Preset == TEXT("winter_bluebird"));
+    const bool bIsBlizzard = (Weather.Preset == TEXT("winter_blizzard"));
+    const bool bIsThaw = (Weather.Preset == TEXT("march_thaw"));
+    const bool bIsAlpenglow = (Weather.Preset == TEXT("winter_alpenglow"));
     const bool bIsSnow = (Weather.Preset == TEXT("high_pass_snow"));
-    CurrentSnowDepthM = bIsSnow ? FMath::Max(0.85f, Weather.SnowDepthM) : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
-    bWinterFxActive = (CurrentSnowDepthM > 0.12f) || bIsSnow;
-    if (SpindriftISM) SpindriftISM->SetVisibility(bWinterFxActive);
-    if (BreathISM) BreathISM->SetVisibility(bWinterFxActive);
+    CurrentSnowDepthM = (bIsWinterPreset && Weather.SnowDepthM < 0.05f)
+        ? AlpenRideDefaultWinterSnowDepthM(Weather.Preset)
+        : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
+    bWinterFxActive = (CurrentSnowDepthM > 0.12f) || bIsWinterPreset;
+    if (SpindriftISM) SpindriftISM->SetVisibility(bWinterFxActive && !bIsThaw);
+    if (BreathISM) BreathISM->SetVisibility(bWinterFxActive && !bIsThaw);
     const bool bIsFoehn = (Weather.Preset == TEXT("foehn"));
     const bool bIsNight = (Weather.Preset == TEXT("alpine_night")) || (Daylight < 0.08f);
 
@@ -903,8 +927,8 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     if (StarfieldISM) StarfieldISM->SetVisibility(bNightStarsVisible && !bHasSkyDome);
     if (MoonMesh) MoonMesh->SetVisibility(bNightStarsVisible && !bHasSkyDome);
 
-    bPrecipIsSnow = bIsSnow || (RiderElevationM >= Weather.FreezingLevelM - 150.0);
-    bPrecipActive = bIsSnow || bIsStorm || (Weather.PrecipitationMmH > 0.15f);
+    bPrecipIsSnow = bIsSnow || bIsBlizzard || bIsAlpenglow || (!bIsWinterPreset && RiderElevationM >= Weather.FreezingLevelM - 150.0);
+    bPrecipActive = bIsSnow || bIsBlizzard || bIsAlpenglow || bIsStorm || (!bIsBluebird && !bIsThaw && Weather.PrecipitationMmH > 0.15f);
     if (PrecipISM)
     {
         PrecipISM->SetVisibility(bPrecipActive);
@@ -935,6 +959,10 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         {
             FLinearColor DayCol = FMath::Lerp(FLinearColor(0.99f, 0.99f, 0.97f), FLinearColor(1.0f, 0.56f, 0.24f), Golden * 0.82f);
             if (bIsStorm) DayCol = FLinearColor(0.62f, 0.70f, 0.82f);
+            else if (bIsBlizzard) DayCol = FLinearColor(0.84f, 0.90f, 0.98f);
+            else if (bIsBluebird) DayCol = FLinearColor(1.0f, 0.99f, 0.96f);
+            else if (bIsAlpenglow) DayCol = FLinearColor(1.0f, 0.50f, 0.34f);
+            else if (bIsThaw) DayCol = FLinearColor(1.0f, 0.96f, 0.89f);
             else if (bIsSnow) DayCol = FLinearColor(0.95f, 0.97f, 1.0f);
             else if (bIsFog) DayCol = FLinearColor(0.92f, 0.94f, 0.96f);
 
@@ -943,11 +971,15 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
 
             float DayLux = 12.8f * (1.0f - Cloud * 0.54f);
             if (bIsFoehn) DayLux = 14.5f;
+            else if (bIsBluebird) DayLux = 15.2f;
+            else if (bIsThaw) DayLux = 13.8f;
+            else if (bIsAlpenglow) DayLux = 9.4f;
             else if (bIsStorm) DayLux = 1.6f;
             else if (bIsFog) DayLux = 3.2f;
+            else if (bIsBlizzard) DayLux = 3.6f;
             else if (bIsSnow) DayLux = 7.6f;
 
-            const float FinalLux = bIsNight ? 0.24f : FMath::Lerp(0.35f, DayLux, Daylight);
+            const float FinalLux = bIsNight ? 0.24f : FMath::Lerp(bIsAlpenglow ? 2.4f : 0.35f, DayLux, Daylight);
             DLC->SetIntensity(FinalLux);
             DLC->MarkRenderStateDirty();
         }
@@ -971,6 +1003,26 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         {
             SkyIntensity = 1.15f;
             LowerBounce = FLinearColor(0.40f, 0.44f, 0.48f, 1.0f);
+        }
+        else if (bIsBluebird && !bIsNight)
+        {
+            SkyIntensity = 1.55f;
+            LowerBounce = FLinearColor(0.34f, 0.50f, 0.80f, 1.0f);
+        }
+        else if (bIsBlizzard && !bIsNight)
+        {
+            SkyIntensity = 1.02f;
+            LowerBounce = FLinearColor(0.40f, 0.48f, 0.62f, 1.0f);
+        }
+        else if (bIsAlpenglow)
+        {
+            SkyIntensity = 1.18f;
+            LowerBounce = FLinearColor(0.28f, 0.32f, 0.62f, 1.0f);
+        }
+        else if (bIsThaw && !bIsNight)
+        {
+            SkyIntensity = 1.52f;
+            LowerBounce = FLinearColor(0.26f, 0.34f, 0.48f, 1.0f);
         }
         else if (bIsSnow && !bIsNight)
         {
@@ -1066,6 +1118,38 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             MaxOpacity = 0.96f;
             StartDistCm = 180.0f;
         }
+        else if (bIsBluebird)
+        {
+            FogCol = FLinearColor(0.58f, 0.78f, 1.0f);
+            Density = 0.00055f;
+            Falloff = 0.095f;
+            MaxOpacity = 0.42f;
+            StartDistCm = 14000.0f;
+        }
+        else if (bIsBlizzard)
+        {
+            FogCol = FLinearColor(0.82f, 0.88f, 0.96f);
+            Density = 0.026f;
+            Falloff = 0.003f;
+            MaxOpacity = 0.92f;
+            StartDistCm = 350.0f;
+        }
+        else if (bIsAlpenglow)
+        {
+            FogCol = FLinearColor(0.95f, 0.60f, 0.52f);
+            Density = 0.0022f;
+            Falloff = 0.042f;
+            MaxOpacity = 0.58f;
+            StartDistCm = 5200.0f;
+        }
+        else if (bIsThaw)
+        {
+            FogCol = FLinearColor(0.76f, 0.84f, 0.93f);
+            Density = 0.0014f;
+            Falloff = 0.060f;
+            MaxOpacity = 0.48f;
+            StartDistCm = 9000.0f;
+        }
         else if (bIsSnow)
         {
             // Keep Alpine winter depth readable so snowy forests & peaks stand out behind light snowfall
@@ -1151,6 +1235,39 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
             Tint = FLinearColor(0.95f, 0.97f, 1.0f);
             Sat = 0.96;
             Con = 1.04;
+        }
+        else if (bIsBluebird)
+        {
+            EvBias = -0.35f;
+            S.FilmToe = 0.42f;
+            Tint = FLinearColor(0.96f, 0.99f, 1.03f);
+            Sat = 1.14;
+            Con = 1.12;
+        }
+        else if (bIsBlizzard)
+        {
+            EvBias = -0.18f;
+            S.FilmToe = 0.44f;
+            Tint = FLinearColor(0.92f, 0.96f, 1.02f);
+            Sat = 0.92;
+            Con = 1.08;
+        }
+        else if (bIsAlpenglow)
+        {
+            EvBias = 0.32f;
+            S.FilmToe = 0.36f;
+            Tint = FLinearColor(1.0f, 0.90f, 0.86f);
+            Sat = 1.22;
+            Con = 1.08;
+            Gamma = FVector4(1.02, 0.99, 0.98, 1.0);
+        }
+        else if (bIsThaw)
+        {
+            EvBias = -0.10f;
+            S.FilmToe = 0.42f;
+            Tint = FLinearColor(1.0f, 0.99f, 0.96f);
+            Sat = 1.08;
+            Con = 1.08;
         }
         else if (bIsSnow)
         {

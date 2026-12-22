@@ -889,6 +889,10 @@ export class SceneManager {
           structure: st.structure,
           wetness: isCovered ? 0 : this.weather.wetness,
           rainMmH: rainOutside,
+          snowDepthM: isCovered ? 0 : this.weather.snowDepthM,
+          snowfallCmH: isCovered ? 0 : this.weather.snowfallCmH,
+          windSpeedMs: this.weather.windSpeedMs,
+          roadClearState: isCovered ? 'dry' : this.weather.roadClearState,
         });
         if (nowMs - this.lastHudEmitMs > 80) {
           this.lastHudEmitMs = nowMs;
@@ -1199,6 +1203,10 @@ export class SceneManager {
         structure: st.structure,
         wetness: isCovered ? 0 : this.weather.wetness,
         rainMmH: rainOutside,
+        snowDepthM: isCovered ? 0 : this.weather.snowDepthM,
+        snowfallCmH: isCovered ? 0 : this.weather.snowfallCmH,
+        windSpeedMs: this.weather.windSpeedMs,
+        roadClearState: isCovered ? 'dry' : this.weather.roadClearState,
       });
 
       if (nowMs - this.lastHudEmitMs > 80) {

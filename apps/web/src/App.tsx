@@ -58,7 +58,11 @@ const PRESET_LABELS: Array<{ key: Exclude<WeatherPreset, 'live'>; label: string 
   { key: 'foehn', label: 'Foehn Wind' },
   { key: 'valley_fog', label: 'Valley Fog' },
   { key: 'thunderstorm', label: 'Thunderstorm' },
+  { key: 'winter_bluebird', label: 'Powder Bluebird' },
   { key: 'high_pass_snow', label: 'High Pass Snow' },
+  { key: 'winter_blizzard', label: 'Winter Blizzard' },
+  { key: 'march_thaw', label: 'March Thaw' },
+  { key: 'winter_alpenglow', label: 'Winter Alpenglow' },
   { key: 'golden_hour', label: 'Golden Hour' },
   { key: 'alpine_night', label: 'Alpine Night' },
 ];

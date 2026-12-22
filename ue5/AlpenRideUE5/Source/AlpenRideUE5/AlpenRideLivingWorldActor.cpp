@@ -181,13 +181,6 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         CarBodyWhiteISM->SetStaticMesh(VanMesh);
         PostBusYellowISM->SetStaticMesh(PostBusMesh);
     }
-    if (SnowplowISM)
-    {
-        if (UStaticMesh* PlowMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSnowplow.SM_SwissSnowplow")))
-        {
-            SnowplowISM->SetStaticMesh(PlowMesh);
-        }
-    }
     else
     {
         const TCHAR* CubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
@@ -225,6 +218,14 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         SetupISM(VehicleWheelISM, Cyl, MatTire);
         SetupISM(VehicleHeadlightISM, Cube, MatHeadlight);
         SetupISM(VehicleTaillightISM, Cube, MatTaillight);
+    }
+
+    if (SnowplowISM)
+    {
+        if (UStaticMesh* PlowMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSnowplow.SM_SwissSnowplow")))
+        {
+            SnowplowISM->SetStaticMesh(PlowMesh);
+        }
     }
 
     // Initialize sculpted 3D Alpine Pace-Partner Cyclist (lean 176cm / 68kg climber in cobalt-blue jersey!)
@@ -884,17 +885,19 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
 void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
-    CurrentSnowDepthM = Weather.SnowDepthM;
-    const bool bShelterNow = (Weather.Preset == TEXT("high_pass_snow")) || (Weather.SnowDepthM > 0.15f);
+    CurrentSnowDepthM = (AlpenRideIsWinterPreset(Weather.Preset) && Weather.SnowDepthM < 0.05f)
+        ? AlpenRideDefaultWinterSnowDepthM(Weather.Preset)
+        : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
+    const bool bShelterNow = AlpenRideIsWinterPreset(Weather.Preset) || (CurrentSnowDepthM > 0.15f);
     if (bShelterNow && !bSnowShelterActive)
     {
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter shelter active (snow=%.2fm, preset=%s) — sheltering cows & sheep"),
-            Weather.SnowDepthM, *Weather.Preset);
+            CurrentSnowDepthM, *Weather.Preset);
     }
     else if (!bShelterNow && bSnowShelterActive)
     {
         UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Winter shelter lifted (snow=%.2fm, preset=%s) — grazing resumed"),
-            Weather.SnowDepthM, *Weather.Preset);
+            CurrentSnowDepthM, *Weather.Preset);
     }
     bSnowShelterActive = bShelterNow;
 }

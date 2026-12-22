@@ -386,12 +386,33 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             LatestWeather.RoadClearState = (*WObj)->TryGetStringField(TEXT("roadClearState"), ClearState) && !ClearState.IsEmpty()
                 ? ClearState
                 : TEXT("dry");
-            if (LatestWeather.Preset == TEXT("high_pass_snow") && LatestWeather.SnowDepthM < 0.1f)
+            if (AlpenRideIsWinterPreset(LatestWeather.Preset) && LatestWeather.SnowDepthM < 0.05f)
             {
-                LatestWeather.SnowDepthM = 0.85f;
-                LatestWeather.SnowfallCmH = FMath::Max(LatestWeather.SnowfallCmH, 4.5f);
-                LatestWeather.RoadClearState = TEXT("slush");
-                if (LatestWeather.TemperatureC > 0.0f) LatestWeather.TemperatureC = -1.5f;
+                LatestWeather.SnowDepthM = AlpenRideDefaultWinterSnowDepthM(LatestWeather.Preset);
+                if (LatestWeather.Preset == TEXT("high_pass_snow"))
+                {
+                    LatestWeather.SnowfallCmH = FMath::Max(LatestWeather.SnowfallCmH, 4.5f);
+                    LatestWeather.RoadClearState = TEXT("slush");
+                    if (LatestWeather.TemperatureC > 0.0f) LatestWeather.TemperatureC = -1.5f;
+                }
+                else if (LatestWeather.Preset == TEXT("winter_blizzard"))
+                {
+                    LatestWeather.SnowfallCmH = FMath::Max(LatestWeather.SnowfallCmH, 12.0f);
+                    LatestWeather.RoadClearState = TEXT("packed_snow");
+                    LatestWeather.WindSpeedMs = FMath::Max(LatestWeather.WindSpeedMs, 14.5f);
+                }
+                else if (LatestWeather.Preset == TEXT("winter_bluebird"))
+                {
+                    LatestWeather.RoadClearState = TEXT("packed_snow");
+                }
+                else if (LatestWeather.Preset == TEXT("march_thaw"))
+                {
+                    LatestWeather.RoadClearState = TEXT("slush");
+                }
+                else if (LatestWeather.Preset == TEXT("winter_alpenglow"))
+                {
+                    LatestWeather.RoadClearState = TEXT("damp_salt");
+                }
             }
             OnWeatherUpdated.Broadcast(LatestWeather);
         }
