@@ -446,8 +446,42 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             if ((*PObj)->TryGetStringField(TEXT("sex"), SexStr) && !SexStr.IsEmpty())
                 LatestProfile.Sex = SexStr.ToLower();
 
-            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied rider profile: %.1f kg, %.0f cm, sex=%s, bike=%.1f kg, FTP=%.0f W"),
-                LatestProfile.WeightKg, LatestProfile.HeightCm, *LatestProfile.Sex, LatestProfile.BikeWeightKg, LatestProfile.FtpW);
+            const TSharedPtr<FJsonObject>* AppObj = nullptr;
+            if ((*PObj)->TryGetObjectField(TEXT("appearance"), AppObj) && AppObj && AppObj->IsValid())
+            {
+                auto ParseHexColor = [](const FString& Hex, const FLinearColor& Fallback) -> FLinearColor
+                {
+                    if (Hex.Len() >= 6)
+                    {
+                        return FLinearColor::FromSRGBColor(FColor::FromHex(Hex));
+                    }
+                    return Fallback;
+                };
+                LatestProfile.bHasCustomAppearance = true;
+                FString S;
+                if ((*AppObj)->TryGetStringField(TEXT("jerseyHex"), S))
+                    LatestProfile.JerseyColor = ParseHexColor(S, LatestProfile.JerseyColor);
+                if ((*AppObj)->TryGetStringField(TEXT("bikePaintHex"), S))
+                    LatestProfile.FrameColor = ParseHexColor(S, LatestProfile.FrameColor);
+                if ((*AppObj)->TryGetStringField(TEXT("helmetHex"), S))
+                    LatestProfile.HelmetColor = ParseHexColor(S, LatestProfile.HelmetColor);
+                if ((*AppObj)->TryGetStringField(TEXT("skinToneHex"), S))
+                    LatestProfile.SkinColor = ParseHexColor(S, LatestProfile.SkinColor);
+                if ((*AppObj)->TryGetStringField(TEXT("hairColorHex"), S))
+                    LatestProfile.HairColor = ParseHexColor(S, LatestProfile.HairColor);
+                bool bCross = true;
+                if ((*AppObj)->TryGetBoolField(TEXT("showSwissCross"), bCross))
+                    LatestProfile.bShowSwissCross = bCross;
+                if ((*AppObj)->TryGetStringField(TEXT("hairStyle"), S) && !S.IsEmpty())
+                    LatestProfile.HairStyle = S.ToLower();
+                if ((*AppObj)->TryGetStringField(TEXT("bikeArchetype"), S) && !S.IsEmpty())
+                    LatestProfile.BikeArchetype = S.ToLower();
+                if ((*AppObj)->TryGetStringField(TEXT("weatherKitMode"), S) && !S.IsEmpty())
+                    LatestProfile.WeatherKitMode = S.ToLower();
+            }
+
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied rider profile: %.1f kg, %.0f cm, sex=%s, bike=%s, kitMode=%s, FTP=%.0f W"),
+                LatestProfile.WeightKg, LatestProfile.HeightCm, *LatestProfile.Sex, *LatestProfile.BikeArchetype, *LatestProfile.WeatherKitMode, LatestProfile.FtpW);
             OnRiderProfileUpdated.Broadcast(LatestProfile);
         }
     }

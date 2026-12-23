@@ -748,6 +748,7 @@ void AAlpenRideCameraPawn::HandleProfileUpdated(const FAlpenRideRiderProfile& Pr
     {
         CyclistComp->SetRiderProfile(Profile);
     }
+    SyncCockpitHandsMaterials();
 }
 
 void AAlpenRideCameraPawn::HandleCyclistAction(const FString& Action)

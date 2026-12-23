@@ -2,6 +2,72 @@ import type { RiderConfig } from '@swiss-cycling/shared';
 
 export type AthleteSex = 'male' | 'female' | 'other';
 
+export type CyclistKitPreset =
+  | 'swiss_national'
+  | 'zurich_blue'
+  | 'bern_gold'
+  | 'graubunden_pine'
+  | 'valais_ruby'
+  | 'ticino_cobalt'
+  | 'schwyz_scarlet'
+  | 'retro_suisse'
+  | 'alpine_hivis'
+  | 'stealth_carbon';
+
+export type BikeArchetypeId = 'aero_road' | 'alpine_climber' | 'swiss_gravel' | 'time_trial';
+export type HairStyleId = 'auto' | 'short' | 'ponytail';
+export type WeatherKitMode = 'auto' | 'summer' | 'cool' | 'rain' | 'winter';
+
+export interface CyclistKitOption {
+  id: CyclistKitPreset;
+  name: string;
+  canton: string;
+  jerseyHex: string;
+  accentHex: string;
+  showSwissCross: boolean;
+}
+
+export const SWISS_KIT_PRESETS: readonly CyclistKitOption[] = [
+  { id: 'swiss_national',  name: 'Swiss National',    canton: 'CH', jerseyHex: '#d6141a', accentHex: '#d6141a', showSwissCross: true },
+  { id: 'zurich_blue',     name: 'Zürichsee Blue',    canton: 'ZH', jerseyHex: '#1255b8', accentHex: '#2b7de9', showSwissCross: false },
+  { id: 'bern_gold',       name: 'Berner Oberland',   canton: 'BE', jerseyHex: '#c81d25', accentHex: '#eab308', showSwissCross: false },
+  { id: 'graubunden_pine', name: 'Graubünden Pine',   canton: 'GR', jerseyHex: '#0d6e42', accentHex: '#f5c518', showSwissCross: false },
+  { id: 'valais_ruby',     name: 'Valais Alpine',     canton: 'VS', jerseyHex: '#e8eaef', accentHex: '#cc1622', showSwissCross: true },
+  { id: 'ticino_cobalt',   name: 'Ticino Sun',        canton: 'TI', jerseyHex: '#184ea8', accentHex: '#d9262e', showSwissCross: false },
+  { id: 'schwyz_scarlet',  name: 'Schwyz Classic',    canton: 'SZ', jerseyHex: '#b91119', accentHex: '#f4f4f6', showSwissCross: true },
+  { id: 'retro_suisse',    name: 'Retro Tour de Suisse', canton: '1968', jerseyHex: '#ede3cc', accentHex: '#c92a2a', showSwissCross: true },
+  { id: 'alpine_hivis',    name: 'Alpine High-Vis',   canton: 'SAFE', jerseyHex: '#a3e635', accentHex: '#1e293b', showSwissCross: false },
+  { id: 'stealth_carbon',  name: 'Stealth Pro',       canton: 'PRO', jerseyHex: '#1e2430', accentHex: '#38bdf8', showSwissCross: false },
+] as const;
+
+export interface RiderAppearance {
+  kitPreset: CyclistKitPreset;
+  jerseyHex: string;
+  accentHex: string;
+  showSwissCross: boolean;
+  skinToneHex: string;
+  hairColorHex: string;
+  hairStyle: HairStyleId;
+  helmetHex: string;
+  bikeArchetype: BikeArchetypeId;
+  bikePaintHex: string;
+  weatherKitMode: WeatherKitMode;
+}
+
+export const DEFAULT_RIDER_APPEARANCE: RiderAppearance = {
+  kitPreset: 'swiss_national',
+  jerseyHex: '#d6141a',
+  accentHex: '#d6141a',
+  showSwissCross: true,
+  skinToneHex: '#d6a488',
+  hairColorHex: '#3b281c',
+  hairStyle: 'auto',
+  helmetHex: '#f0f2f5',
+  bikeArchetype: 'aero_road',
+  bikePaintHex: '#d6141a',
+  weatherKitMode: 'auto',
+};
+
 export interface RiderProfile {
   weightKg: number;
   heightCm: number;
@@ -14,6 +80,8 @@ export interface RiderProfile {
   maxHrBpm: number | null;
   /** Optional manual override; when null/undefined, derived as ~88% of Max HR. */
   lthrBpm: number | null;
+  /** Optional Swiss Rider Studio & Bike Garage customization (synced live to UE 5.9). */
+  appearance?: RiderAppearance;
 }
 
 export interface PowerZoneDef {
@@ -60,6 +128,51 @@ function sanitizeSex(raw: unknown): AthleteSex {
   return 'male';
 }
 
+function sanitizeHex(raw: unknown, fallback: string): string {
+  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+    return raw.trim().toLowerCase();
+  }
+  return fallback;
+}
+
+export function sanitizeRiderAppearance(raw: Partial<RiderAppearance> | null | undefined): RiderAppearance {
+  const validKits = new Set<string>(SWISS_KIT_PRESETS.map((k) => k.id));
+  const kitPreset: CyclistKitPreset =
+    typeof raw?.kitPreset === 'string' && validKits.has(raw.kitPreset)
+      ? (raw.kitPreset as CyclistKitPreset)
+      : DEFAULT_RIDER_APPEARANCE.kitPreset;
+  const kitMeta = SWISS_KIT_PRESETS.find((k) => k.id === kitPreset) ?? SWISS_KIT_PRESETS[0]!;
+  const bikeArchetype: BikeArchetypeId =
+    raw?.bikeArchetype === 'alpine_climber' ||
+    raw?.bikeArchetype === 'swiss_gravel' ||
+    raw?.bikeArchetype === 'time_trial'
+      ? raw.bikeArchetype
+      : 'aero_road';
+  const hairStyle: HairStyleId =
+    raw?.hairStyle === 'short' || raw?.hairStyle === 'ponytail' ? raw.hairStyle : 'auto';
+  const weatherKitMode: WeatherKitMode =
+    raw?.weatherKitMode === 'summer' ||
+    raw?.weatherKitMode === 'cool' ||
+    raw?.weatherKitMode === 'rain' ||
+    raw?.weatherKitMode === 'winter'
+      ? raw.weatherKitMode
+      : 'auto';
+
+  return {
+    kitPreset,
+    jerseyHex: sanitizeHex(raw?.jerseyHex, kitMeta.jerseyHex),
+    accentHex: sanitizeHex(raw?.accentHex, kitMeta.accentHex),
+    showSwissCross: typeof raw?.showSwissCross === 'boolean' ? raw.showSwissCross : kitMeta.showSwissCross,
+    skinToneHex: sanitizeHex(raw?.skinToneHex, DEFAULT_RIDER_APPEARANCE.skinToneHex),
+    hairColorHex: sanitizeHex(raw?.hairColorHex, DEFAULT_RIDER_APPEARANCE.hairColorHex),
+    hairStyle,
+    helmetHex: sanitizeHex(raw?.helmetHex, DEFAULT_RIDER_APPEARANCE.helmetHex),
+    bikeArchetype,
+    bikePaintHex: sanitizeHex(raw?.bikePaintHex, DEFAULT_RIDER_APPEARANCE.bikePaintHex),
+    weatherKitMode,
+  };
+}
+
 export function sanitizeRiderProfile(raw: Partial<RiderProfile> | null | undefined): RiderProfile {
   const age = Math.round(clamp(raw?.age ?? DEFAULT_RIDER_PROFILE.age, 14, 90));
   const restingHrBpm = Math.round(
@@ -86,6 +199,7 @@ export function sanitizeRiderProfile(raw: Partial<RiderProfile> | null | undefin
     restingHrBpm,
     maxHrBpm: rawMax,
     lthrBpm: rawLthr,
+    ...(raw?.appearance ? { appearance: sanitizeRiderAppearance(raw.appearance) } : {}),
   };
 }
 

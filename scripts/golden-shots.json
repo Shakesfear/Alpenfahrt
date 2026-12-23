@@ -20,6 +20,10 @@
     { "id": "furka-winter-bluebird", "routeId": "swiss-furka-pass", "distanceM": 6400, "cameraMode": "chase", "weather": "winter_bluebird", "focus": "Sparkling micro-glint fresh powder, cold sky speculars, snow-laden conifers, bare deciduous trees" },
     { "id": "gotthard-winter-blizzard", "routeId": "swiss-gotthard-tremola", "distanceM": 3800, "cameraMode": "cockpit", "weather": "winter_blizzard", "focus": "Blowing spindrift, dense multi-tier snow, rider cold breath, winter livestock shelter" },
     { "id": "zurichsee-march-thaw", "routeId": "zurichsee", "distanceM": 100910, "cameraMode": "cockpit", "weather": "march_thaw", "focus": "Slushy wheel tracks, melting aspect roof snow, partial lake shelf ice" },
-    { "id": "albula-winter-alpenglow", "routeId": "swiss-albula-pass", "distanceM": 8800, "cameraMode": "chase", "weather": "winter_alpenglow", "focus": "Rose-crimson sunset snow scattering, icicle tunnel portals, cozy winter village window glow" }
+    { "id": "albula-winter-alpenglow", "routeId": "swiss-albula-pass", "distanceM": 8800, "cameraMode": "chase", "weather": "winter_alpenglow", "focus": "Rose-crimson sunset snow scattering, icicle tunnel portals, cozy winter village window glow" },
+    { "id": "cyclist-chase-swiss-summer", "routeId": "zurichsee", "distanceM": 2600, "cameraMode": "chase", "weather": "golden_hour", "focus": "Seamless SK_AlpenCyclist skeletal rig, MSM_SUBSURFACE skin & sweat sheen, CC0 Lycra micro-weave, Swiss Cross & pockets" },
+    { "id": "cyclist-cockpit-hands-shifting", "routeId": "zurichsee", "distanceM": 4200, "cameraMode": "cockpit", "weather": "golden_hour", "focus": "1st-person SK_CockpitHands gloved hands & weather-synced forearms gripping carbon hoods, live finger shift flicks & 3D GPS" },
+    { "id": "cyclist-winter-thermal-kit", "routeId": "swiss-furka-pass", "distanceM": 5200, "cameraMode": "chase", "weather": "winter_blizzard", "focus": "Automatic winter thermal long-sleeve softshell with snow dusting, full-length fleece tights, thermal neck Buff, neoprene overshoes & mouth breath" },
+    { "id": "cyclist-peloton-archetypes", "routeId": "zurichsee", "distanceM": 1400, "cameraMode": "drone", "weather": "alpine_morning", "focus": "Diverse Swiss peloton (male/female morphs, cantonal kits, Aero Road / Alpine Climber / Swiss Gravel tan-wall bikes) & holographic PR Ghost" }
   ]
 }

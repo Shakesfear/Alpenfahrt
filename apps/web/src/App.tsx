@@ -2703,6 +2703,7 @@ export const App: React.FC = () => {
           profile={riderProfile}
           suggestedEftpW={suggestedEftpW}
           onSave={(profile) => void persistRiderProfile(profile)}
+          onTriggerAction={(act) => ue5ClientRef.current?.sendCyclistAction(act)}
           onClose={() => setShowRiderModal(false)}
         />
       )}

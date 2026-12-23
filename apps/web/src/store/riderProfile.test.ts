@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_RIDER_APPEARANCE,
   DEFAULT_RIDER_PROFILE,
+  SWISS_KIT_PRESETS,
   riderProfileToPhysicsConfig,
+  sanitizeRiderAppearance,
   sanitizeRiderProfile,
 } from './riderProfile.js';
 
@@ -28,5 +31,29 @@ describe('RiderProfile anthropometric physics calibration', () => {
     expect(light.cdaHoods!).toBeLessThan(mid.cdaHoods!);
     expect(tall.cdaHoods!).toBeGreaterThan(mid.cdaHoods!);
     expect(light.cdaDrops!).toBeLessThan(light.cdaHoods!);
+  });
+
+  it('sanitizes Swiss Rider Studio appearance fields and preserves backwards compatibility', () => {
+    expect(SWISS_KIT_PRESETS.length).toBe(10);
+
+    const legacy = sanitizeRiderProfile({ weightKg: 70 });
+    expect(legacy.appearance).toBeUndefined();
+
+    const sanitized = sanitizeRiderAppearance({
+      kitPreset: 'graubunden_pine',
+      jerseyHex: 'not-a-hex',
+      bikeArchetype: 'time_trial',
+      hairStyle: 'ponytail',
+      weatherKitMode: 'winter',
+      helmetHex: '#112233',
+    });
+    expect(sanitized.kitPreset).toBe('graubunden_pine');
+    expect(sanitized.jerseyHex).toBe('#0d6e42');
+    expect(sanitized.accentHex).toBe('#f5c518');
+    expect(sanitized.bikeArchetype).toBe('time_trial');
+    expect(sanitized.hairStyle).toBe('ponytail');
+    expect(sanitized.weatherKitMode).toBe('winter');
+    expect(sanitized.helmetHex).toBe('#112233');
+    expect(sanitized.skinToneHex).toBe(DEFAULT_RIDER_APPEARANCE.skinToneHex);
   });
 });

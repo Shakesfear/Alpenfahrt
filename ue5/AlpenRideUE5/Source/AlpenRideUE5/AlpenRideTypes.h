@@ -123,6 +123,18 @@ struct FAlpenRideRiderProfile
     UPROPERTY(BlueprintReadOnly) float BikeWeightKg = 8.2f;
     UPROPERTY(BlueprintReadOnly) float FtpW = 260.0f;
     UPROPERTY(BlueprintReadOnly) FString Sex = TEXT("male");
+
+    // Phase 4: Swiss Rider Studio & Bike Garage live customization
+    UPROPERTY(BlueprintReadOnly) bool bHasCustomAppearance = false;
+    UPROPERTY(BlueprintReadOnly) FLinearColor JerseyColor = FLinearColor(0.84f, 0.05f, 0.08f);
+    UPROPERTY(BlueprintReadOnly) FLinearColor FrameColor = FLinearColor(0.84f, 0.05f, 0.08f);
+    UPROPERTY(BlueprintReadOnly) FLinearColor HelmetColor = FLinearColor(0.94f, 0.95f, 0.96f);
+    UPROPERTY(BlueprintReadOnly) FLinearColor SkinColor = FLinearColor(0.76f, 0.54f, 0.42f);
+    UPROPERTY(BlueprintReadOnly) FLinearColor HairColor = FLinearColor(0.11f, 0.075f, 0.050f);
+    UPROPERTY(BlueprintReadOnly) bool bShowSwissCross = true;
+    UPROPERTY(BlueprintReadOnly) FString HairStyle = TEXT("auto");
+    UPROPERTY(BlueprintReadOnly) FString BikeArchetype = TEXT("aero_road");
+    UPROPERTY(BlueprintReadOnly) FString WeatherKitMode = TEXT("auto");
 };
 
 inline bool AlpenRideIsWinterPreset(const FString& Preset)

@@ -256,54 +256,81 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         }
     }
 
-    // Initialize sculpted 3D Alpine Pace-Partner Cyclist (lean 176cm / 68kg climber in cobalt-blue jersey!)
+    // Initialize sculpted 3D Alpine Pace-Partner Cyclist (lean 176cm / 68kg climber in Canton Zürich Blue!)
     if (PacerCyclistComp)
     {
         FAlpenRideRiderProfile PacerProfile;
         PacerProfile.HeightCm = 176.0f;
         PacerProfile.WeightKg = 68.0f;
         PacerProfile.FtpW = 285.0f;
+        PacerProfile.Sex = TEXT("male");
+        PacerProfile.bHasCustomAppearance = true;
+        PacerProfile.JerseyColor = FLinearColor(0.05f, 0.28f, 0.78f);
+        PacerProfile.FrameColor = FLinearColor(0.08f, 0.36f, 0.85f);
+        PacerProfile.HelmetColor = FLinearColor(0.94f, 0.95f, 0.96f);
+        PacerProfile.SkinColor = FLinearColor(0.80f, 0.59f, 0.46f);
+        PacerProfile.HairColor = FLinearColor(0.24f, 0.14f, 0.08f);
+        PacerProfile.bShowSwissCross = false;
+        PacerProfile.BikeArchetype = TEXT("alpine_climber");
         PacerCyclistComp->SetRiderProfile(PacerProfile);
-        PacerCyclistComp->SetBikeArchetype(EBikeArchetype::AlpineClimber);
         PacerCyclistComp->InitializeVisuals(
-            FLinearColor(0.05f, 0.28f, 0.78f),
-            FLinearColor(0.05f, 0.28f, 0.78f),
+            PacerProfile.JerseyColor,
+            PacerProfile.FrameColor,
             false);
+        PacerCyclistComp->SetRiderProfile(PacerProfile);
         PacerCyclistComp->SetCyclistVisible(false);
     }
 
-    // Swiss Cycling Club Peloton: Emerald/Gold drafting teammate & White/Crimson oncoming rider!
+    // Swiss Cycling Club Peloton: Graubünden Emerald/Gold male rouleur & Valais White/Crimson female gravel rider!
     if (PelotonRiderAComp)
     {
         FAlpenRideRiderProfile ProfA;
-        ProfA.HeightCm = 180.0f;
-        ProfA.WeightKg = 72.0f;
-        ProfA.FtpW = 295.0f;
+        ProfA.HeightCm = 183.0f;
+        ProfA.WeightKg = 76.0f;
+        ProfA.FtpW = 305.0f;
+        ProfA.Sex = TEXT("male");
+        ProfA.bHasCustomAppearance = true;
+        ProfA.JerseyColor = FLinearColor(0.04f, 0.44f, 0.24f);
+        ProfA.FrameColor = FLinearColor(0.92f, 0.74f, 0.10f);
+        ProfA.HelmetColor = FLinearColor(0.10f, 0.12f, 0.15f);
+        ProfA.SkinColor = FLinearColor(0.62f, 0.42f, 0.30f);
+        ProfA.HairColor = FLinearColor(0.06f, 0.05f, 0.05f);
+        ProfA.bShowSwissCross = false;
+        ProfA.BikeArchetype = TEXT("aero_road");
         PelotonRiderAComp->SetRiderProfile(ProfA);
-        PelotonRiderAComp->SetBikeArchetype(EBikeArchetype::AeroRoad);
         PelotonRiderAComp->InitializeVisuals(
-            FLinearColor(0.04f, 0.44f, 0.24f),
-            FLinearColor(0.95f, 0.78f, 0.12f),
+            ProfA.JerseyColor,
+            ProfA.FrameColor,
             false);
+        PelotonRiderAComp->SetRiderProfile(ProfA);
         PelotonRiderAComp->SetCyclistVisible(false);
     }
     if (PelotonRiderBComp)
     {
         FAlpenRideRiderProfile ProfB;
-        ProfB.HeightCm = 170.0f;
-        ProfB.WeightKg = 60.0f;
+        ProfB.HeightCm = 169.0f;
+        ProfB.WeightKg = 59.0f;
         ProfB.FtpW = 245.0f;
         ProfB.Sex = TEXT("female");
+        ProfB.bHasCustomAppearance = true;
+        ProfB.JerseyColor = FLinearColor(0.88f, 0.89f, 0.91f);
+        ProfB.FrameColor = FLinearColor(0.82f, 0.08f, 0.10f);
+        ProfB.HelmetColor = FLinearColor(0.94f, 0.95f, 0.96f);
+        ProfB.SkinColor = FLinearColor(0.86f, 0.66f, 0.54f);
+        ProfB.HairColor = FLinearColor(0.56f, 0.38f, 0.18f);
+        ProfB.HairStyle = TEXT("ponytail");
+        ProfB.bShowSwissCross = true;
+        ProfB.BikeArchetype = TEXT("swiss_gravel");
         PelotonRiderBComp->SetRiderProfile(ProfB);
-        PelotonRiderBComp->SetBikeArchetype(EBikeArchetype::SwissGravel);
         PelotonRiderBComp->InitializeVisuals(
-            FLinearColor(0.88f, 0.89f, 0.91f),
-            FLinearColor(0.82f, 0.08f, 0.10f),
-            false);
+            ProfB.JerseyColor,
+            ProfB.FrameColor,
+            true);
+        PelotonRiderBComp->SetRiderProfile(ProfB);
         PelotonRiderBComp->SetCyclistVisible(false);
     }
 
-    // Initialize Electric-Cyan PR Phantom Ghost Cyclist (scaled to the user's own height & weight via HandleProfileUpdated!)
+    // Initialize Translucent Holographic Cyan Fresnel PR Phantom Ghost Cyclist (M_CyclistPrGhost!)
     if (GhostCyclistComp)
     {
         FAlpenRideRiderProfile GhostProfile;
@@ -312,6 +339,7 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
             FLinearColor(0.0f, 0.95f, 1.0f),
             FLinearColor(0.35f, 1.0f, 1.0f),
             false);
+        GhostCyclistComp->SetGhostHologramMode(true);
         GhostCyclistComp->SetCyclistVisible(false);
     }
 

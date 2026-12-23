@@ -149,6 +149,9 @@ public:
     /** Updates rider height/weight and rebuilds custom-fitted bike frame & anatomical limb meshes when changed. */
     void SetRiderProfile(const FAlpenRideRiderProfile& Profile);
 
+    /** Switches cyclist into crisp translucent holographic cyan Fresnel PR Ghost mode! */
+    void SetGhostHologramMode(bool bGhost);
+
     /** Selects one of the 4 Swiss bike archetypes (AeroRoad, AlpineClimber, SwissGravel, TimeTrial) and rebuilds bike meshes. */
     void SetBikeArchetype(EBikeArchetype InArchetype);
     EBikeArchetype GetBikeArchetype() const { return BikeArchetype; }
@@ -323,10 +326,14 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> MatTanWallTire;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatChain;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatSpokeBlur;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatPrGhost;
 
-    // UPROPERTY-rooted MIDs for live zero-alloc Phase 1/2 physiology/wind/eyewear/drivetrain updates
+    // UPROPERTY-rooted MIDs for live zero-alloc Phase 1/2/4 physiology/wind/eyewear/drivetrain/studio updates
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SkinDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> JerseyDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> FrameAccentDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> HelmetDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> HairDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WarmerDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RainShellDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WinterThermalDynMat;
@@ -336,7 +343,9 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> TaillightDynMat;
 
     ECyclistApparelTier ActiveApparelTier = ECyclistApparelTier::Summer;
+    ECyclistApparelTier WeatherComputedTier = ECyclistApparelTier::Summer;
     EBikeArchetype BikeArchetype = EBikeArchetype::AeroRoad;
+    bool bGhostHologramMode = false;
     float CurrentTempC = 18.0f;
     float CurrentWindSpeedMs = 2.0f;
     float CurrentWetness = 0.0f;
