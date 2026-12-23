@@ -1,4 +1,5 @@
 #include "AlpenRideWeatherController.h"
+#include "AlpenRideBuildingFacadeAnalyzer.h"
 #include "AlpenRideBridgeSubsystem.h"
 #include "AlpenRideCameraPawn.h"
 #include "AlpenRideCyclistComponent.h"
@@ -564,6 +565,17 @@ void AAlpenRideWeatherController::InitGwrStreaming(ACesium3DTileset* BuildingsTi
         }
     }
 
+    if (!BuildingLifecycleReceiver)
+    {
+        BuildingLifecycleReceiver = NewObject<UAlpenRideBuildingLifecycleReceiver>(this, TEXT("SwissBuildingFacadeAnalyzer"));
+    }
+    if (BuildingLifecycleReceiver)
+    {
+        BuildingLifecycleReceiver->GwrRuntimeTex = GwrRuntimeTex;
+        BuildingsTileset->SetLifecycleEventReceiver(BuildingLifecycleReceiver);
+        UE_LOG(LogTemp, Log, TEXT("[AlpenFacade] Attached geometry-baked Swiss building facade analyzer lifecycle receiver to swissBUILDINGS3D!"));
+    }
+
     if (UMaterialInterface* BaseMat = BuildingsTileset->GetMaterial())
     {
         GwrBuildingsMID = UMaterialInstanceDynamic::Create(BaseMat, BuildingsTileset);
@@ -574,6 +586,7 @@ void AAlpenRideWeatherController::InitGwrStreaming(ACesium3DTileset* BuildingsTi
             UE_LOG(LogTemp, Log, TEXT("[AlpenGWR] Bound live nationwide GwrAttrTex (1024x1024 PF_R8G8B8A8) to swissBUILDINGS3D!"));
         }
     }
+    BuildingsTileset->RefreshTileset();
 
     bHasGwrTile = false;
     LastGwrFetchLat = 999.0;

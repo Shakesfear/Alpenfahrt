@@ -1188,10 +1188,16 @@ void UAlpenRideCyclistComponent::TriggerWave()
 void UAlpenRideCyclistComponent::SetCyclistVisible(bool bVisible)
 {
     if (!RootPivot) return;
-    if (bIsVisible != bVisible || RootPivot->IsVisible() != bVisible)
+    const bool bSkelMismatch = CyclistSkelMesh && (CyclistSkelMesh->IsVisible() != bVisible);
+    if (bIsVisible != bVisible || RootPivot->IsVisible() != bVisible || bSkelMismatch)
     {
         bIsVisible = bVisible;
         RootPivot->SetVisibility(bVisible, true);
+        if (CyclistSkelMesh)
+        {
+            CyclistSkelMesh->SetVisibility(bVisible, true);
+            CyclistSkelMesh->SetHiddenInGame(!bVisible, true);
+        }
     }
 }
 

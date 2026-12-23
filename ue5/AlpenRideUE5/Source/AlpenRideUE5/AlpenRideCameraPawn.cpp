@@ -16,6 +16,7 @@
 #include "Engine/CanvasRenderTarget2D.h"
 #include "Engine/Canvas.h"
 #include "Engine/Font.h"
+#include "Fonts/SlateFontInfo.h"
 #include "CanvasItem.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
@@ -323,46 +324,62 @@ void AAlpenRideCameraPawn::UpdateCockpitHandsAnimation(float DeltaTime)
     {
         if (IdxArm == INDEX_NONE || IdxHand == INDEX_NONE) return;
 
-        const FVector DropsOff(-2.6, Side * 0.4, -10.5);
-        const FVector TopsOff(-6.8, -Side * 7.2, -1.6);
-        const float ClimbPull = FMath::Sin(CockpitCrankPhaseRad + (Side > 0.0f ? 0.0f : PI)) * 0.85f * SmoothCockpitStandW;
-        FVector HandDeltaPos = DropsOff * SmoothCockpitDropsW + TopsOff * SmoothCockpitTopsW + FVector(ClimbPull, 0.0, 0.0);
+        // Exact rigid forearm span from SK_CockpitHands RefPose -> guarantees 0.000 mm forearm stretch (no Elasto-Man!)
+        const FVector RefForearmSpan = HandsRefCS[IdxHand].GetLocation() - HandsRefCS[IdxArm].GetLocation();
 
-        // Mirror Phase 3 Drink & Victory Salute smoothly in 1st-Person Cockpit hands!
+        const FVector DropsOff(-2.6, Side * 0.4, -9.8);
+        const FVector TopsOff(-6.2, -Side * 6.8, -1.4);
+        const float ClimbPull = FMath::Sin(CockpitCrankPhaseRad + (Side > 0.0f ? 0.0f : PI)) * 0.85f * SmoothCockpitStandW;
+        FVector BaseArmShift = DropsOff * SmoothCockpitDropsW + TopsOff * SmoothCockpitTopsW + FVector(ClimbPull, 0.0, 0.0);
+
+        FRotator ArmDeltaRot(
+            SmoothCockpitDropsW * -14.0f + SmoothCockpitTopsW * 6.0f,
+            SmoothCockpitTopsW * (-Side * 18.0f),
+            SmoothCockpitDropsW * (Side * 8.0f));
+        FRotator WristLocalRot(
+            SmoothCockpitDropsW * -6.0f + SmoothCockpitTopsW * -12.0f,
+            SmoothCockpitTopsW * (-Side * 10.0f),
+            0.0f);
+        float FistCurlDeg = 0.0f;
+
+        // Mirror Phase 3 Drink & Victory Salute as rigid natural 1st-person arm rotations (zero stretch!)
         const float DrinkNorm = CyclistComp ? CyclistComp->GetDrinkNormalized() : -1.0f;
         const float CelebNorm = CyclistComp ? CyclistComp->GetCelebrateNormalized() : -1.0f;
         if (CelebNorm >= 0.0f)
         {
-            const float Cw = FMath::Sin(CelebNorm * PI);
-            HandDeltaPos = FMath::Lerp(HandDeltaPos, FVector(-8.0, Side * 8.0, 20.0), static_cast<double>(Cw));
+            const float Cw = FMath::SmoothStep(0.0f, 0.22f, CelebNorm) * (1.0f - FMath::SmoothStep(0.76f, 1.0f, CelebNorm));
+            const float Pump = FMath::Sin(CelebNorm * 4.0f * PI) * 1.5f * Cw;
+            // Frame both forearms & closed fists cleanly inside the 1st-person view rising from the bottom corners
+            // (slightly inward & upward above the hoods — natural Tour de France fist-pump, zero edge-clipping!)
+            BaseArmShift = FMath::Lerp(BaseArmShift, FVector(-1.5, -Side * 1.8, 3.8 + Pump), static_cast<double>(Cw));
+            ArmDeltaRot = FMath::Lerp(ArmDeltaRot, FRotator(22.0f + Pump * 1.2f, -Side * 10.0f, -Side * 14.0f), Cw);
+            WristLocalRot = FMath::Lerp(WristLocalRot, FRotator(4.0f, -Side * 6.0f, 0.0f), Cw);
+            FistCurlDeg = 22.0f * Cw;
         }
         else if (Side > 0.0f && DrinkNorm >= 0.0f)
         {
-            // Right hand releases right hood to reach down for bidon & lift to mouth, then returns cleanly!
-            const float Dw = FMath::Sin(DrinkNorm * PI);
-            HandDeltaPos = FMath::Lerp(HandDeltaPos, FVector(-12.0, -8.0, -14.0), static_cast<double>(Dw));
+            // Right forearm releases hood rigidly downward toward downtube bidon & lifts smoothly back to hood
+            const float Dw = FMath::SmoothStep(0.0f, 0.20f, DrinkNorm) * (1.0f - FMath::SmoothStep(0.80f, 1.0f, DrinkNorm));
+            BaseArmShift = FMath::Lerp(BaseArmShift, FVector(-6.0, -4.5, -10.0), static_cast<double>(Dw));
+            ArmDeltaRot = FMath::Lerp(ArmDeltaRot, FRotator(-26.0f, -18.0f, -14.0f), Dw);
+            WristLocalRot = FMath::Lerp(WristLocalRot, FRotator(-8.0f, -8.0f, 0.0f), Dw);
+            FistCurlDeg = 36.0f * Dw;
         }
 
-        const FRotator ArmDeltaRot(
-            SmoothCockpitDropsW * -14.0f + SmoothCockpitTopsW * 6.0f,
-            SmoothCockpitTopsW * (-Side * 18.0f),
-            SmoothCockpitDropsW * (Side * 8.0f));
         const FQuat ArmDeltaQ(ArmDeltaRot);
-
-        const FVector NewArmPos = HandsRefCS[IdxArm].GetLocation() + HandDeltaPos * 0.45;
+        const FVector NewArmPos = HandsRefCS[IdxArm].GetLocation() + BaseArmShift;
         HandsWorkCS[IdxArm] = FTransform(ArmDeltaQ * HandsRefCS[IdxArm].GetRotation(), NewArmPos, HandsRefCS[IdxArm].GetScale3D());
 
-        const FVector NewHandPos = HandsRefCS[IdxHand].GetLocation() + HandDeltaPos;
-        const FRotator HandDeltaRot(
-            SmoothCockpitDropsW * -18.0f + SmoothCockpitTopsW * -10.0f,
-            SmoothCockpitTopsW * (-Side * 28.0f),
-            SmoothCockpitDropsW * (Side * 10.0f));
-        const FQuat HandDeltaQ(HandDeltaRot);
+        // Chain Hand rigidly at exact RefForearmSpan rotated by ArmDeltaQ -> ZERO forearm stretch!
+        const FVector NewHandPos = NewArmPos + ArmDeltaQ.RotateVector(RefForearmSpan);
+        const FQuat HandDeltaQ = ArmDeltaQ * FQuat(WristLocalRot);
         HandsWorkCS[IdxHand] = FTransform(HandDeltaQ * HandsRefCS[IdxHand].GetRotation(), NewHandPos, HandsRefCS[IdxHand].GetScale3D());
 
         const float FlickPhase = (FlickTimer > 0.0f) ? FMath::Sin(FMath::Clamp(FlickTimer / 0.28f, 0.0f, 1.0f) * PI) : 0.0f;
-        const FQuat IndexFlickQ(FRotator(-FlickPhase * 15.0f, -Side * FlickPhase * 22.0f, 0.0f));
-        const FQuat MidFlickQ(FRotator(-FlickPhase * 12.0f, -Side * FlickPhase * 18.0f, 0.0f));
+        const FQuat IndexFlickQ(FRotator(-FlickPhase * 15.0f - FistCurlDeg, -Side * FlickPhase * 22.0f, 0.0f));
+        const FQuat MidFlickQ(FRotator(-FlickPhase * 12.0f - FistCurlDeg, -Side * FlickPhase * 18.0f, 0.0f));
+        // Keep thumb tucked naturally alongside the curled index finger (no awkward sideways splay!)
+        const FQuat ThumbCurlQ(FRotator(-FistCurlDeg * 0.35f, 0.0f, Side * FistCurlDeg * 0.25f));
 
         auto ChainFinger = [&](int32 FingerIdx, const FQuat& ExtraQ)
         {
@@ -375,7 +392,7 @@ void AAlpenRideCameraPawn::UpdateCockpitHandsAnimation(float DeltaTime)
 
         ChainFinger(IdxIdx, IndexFlickQ);
         ChainFinger(IdxMid, MidFlickQ);
-        ChainFinger(IdxThumb, FQuat::Identity);
+        ChainFinger(IdxThumb, ThumbCurlQ);
     };
 
     PoseHandSide(-1.0f, HIdxForearmL, HIdxHandL, HIdxIndexL, HIdxMiddleL, HIdxThumbL, LeftShiftFlickTimer);
@@ -404,9 +421,15 @@ void AAlpenRideCameraPawn::BuildHeadUnitScreen()
     const float HalfW = 5.4f;    // 10.8 cm wide (matches 16:10 = 512x320)
     const float HalfH = 3.375f;  // 6.75 cm tall
 
-    // Solid carbon bezel behind the screen + compact neck anchoring onto SM_AeroCockpit out-front cradle
-    AddPart(CockpitRoot, TEXT("Ck_GpsMountStub"), Cyl, FVector(9.6f, 0.0f, 3.85f), FRotator::ZeroRotator, FVector(0.022f, 0.022f, 0.024f), MatBezel);
+    // Solid carbon bezel behind the screen + recessed mount stub (strictly behind bezel, ZERO screen penetration!)
+    AddPart(CockpitRoot, TEXT("Ck_GpsMountStub"), Cyl, FVector(10.65f, 0.0f, 3.05f), FRotator::ZeroRotator, FVector(0.018f, 0.018f, 0.015f), MatBezel);
     AddPart(CockpitRoot, TEXT("Ck_GpsTiltedBezel"), Cube, ScreenCenter - ScreenNormal * 0.48f, FRotator(45.0f, 0.0f, 0.0f), FVector(0.0755f, 0.116f, 0.0085f), MatBezel);
+
+    // Load UE5's built-in crisp vector TrueType Roboto font (rasterizes razor-sharp at native 1024x640!)
+    if (!HeadUnitRobotoFont)
+    {
+        HeadUnitRobotoFont = LoadObject<UFont>(nullptr, TEXT("/Engine/EngineFonts/Roboto.Roboto"));
+    }
 
     UMaterialInterface* BaseScreenMat = LoadObject<UMaterialInterface>(
         nullptr, TEXT("/Game/AlpenRide/Materials/M_GpsHeadUnitScreen.M_GpsHeadUnitScreen"));
@@ -416,16 +439,17 @@ void AAlpenRideCameraPawn::BuildHeadUnitScreen()
         return;
     }
 
+    // High-DPI 1024x640 Retina canvas with auto-mipmaps & trilinear filtering for razor-sharp angled text!
     HeadUnitCanvas = UCanvasRenderTarget2D::CreateCanvasRenderTarget2D(
-        this, UCanvasRenderTarget2D::StaticClass(), 512, 320);
+        this, UCanvasRenderTarget2D::StaticClass(), 1024, 640);
     if (!HeadUnitCanvas)
     {
         return;
     }
-    HeadUnitCanvas->bAutoGenerateMips = false;
+    HeadUnitCanvas->bAutoGenerateMips = true;
     HeadUnitCanvas->AddressX = TA_Clamp;
     HeadUnitCanvas->AddressY = TA_Clamp;
-    HeadUnitCanvas->Filter = TF_Bilinear;
+    HeadUnitCanvas->Filter = TF_Trilinear;
     HeadUnitCanvas->ClearColor = FLinearColor::FromSRGBColor(FColor(9, 15, 29, 255));
     HeadUnitCanvas->OnCanvasRenderTargetUpdate.AddDynamic(this, &AAlpenRideCameraPawn::HandleHeadUnitCanvasUpdate);
 
@@ -477,36 +501,73 @@ void AAlpenRideCameraPawn::HandleHeadUnitCanvasUpdate(UCanvas* Canvas, int32 Wid
 {
     if (!Canvas || Width <= 0 || Height <= 0 || !GEngine) return;
 
-    UFont* FontLg = GEngine->GetLargeFont();
-    UFont* FontMd = GEngine->GetMediumFont();
-    if (!FontLg) FontLg = FontMd;
-    if (!FontMd) FontMd = FontLg;
-    if (!FontLg) return;
+    UFont* VectorFont = HeadUnitRobotoFont.Get();
+    UFont* FallbackLg = GEngine->GetLargeFont();
+    UFont* FallbackMd = GEngine->GetMediumFont();
+    if (!FallbackLg) FallbackLg = FallbackMd;
+    if (!FallbackMd) FallbackMd = FallbackLg;
+    if (!VectorFont && !FallbackLg) return;
 
-    auto DrawRect = [Canvas](float X, float Y, float W, float H, const FColor& Col, float LumBoost = 1.0f)
+    const float Sx = static_cast<float>(Width) / 512.0f;  // 2.0 at 1024x640
+    const float Sy = static_cast<float>(Height) / 320.0f; // 2.0 at 1024x640
+
+    auto DrawRect = [Canvas, Sx, Sy](float X, float Y, float W, float H, const FColor& Col, float LumBoost = 1.0f)
     {
         FLinearColor Lin = FLinearColor::FromSRGBColor(Col) * LumBoost;
         Lin.A = 1.0f;
-        FCanvasTileItem Tile(FVector2D(X, Y), FVector2D(W, H), Lin);
+        FCanvasTileItem Tile(FVector2D(X * Sx, Y * Sy), FVector2D(W * Sx, H * Sy), Lin);
         Tile.BlendMode = SE_BLEND_Opaque;
         Canvas->DrawItem(Tile);
     };
 
-    auto DrawTextFit = [Canvas](
-        const FString& Text, float X, float Y, float BaseScale, float MaxWidth,
-        const FColor& Col, UFont* Font, bool bCenterX, bool bCenterY, float LumBoost = 1.85f)
+    // Crisp native TrueType vector glyph renderer (ZERO bitmap font upscaling blur!)
+    auto DrawVectorText = [Canvas, VectorFont, FallbackLg, FallbackMd, Sx, Sy](
+        const FString& Text, float X, float Y, int32 PtSizeAt512, float MaxWidthAt512,
+        const FColor& Col, bool bBold, bool bCenterX, bool bCenterY, float LumBoost = 1.25f)
     {
-        if (Text.IsEmpty() || !Font) return;
-        float RawW = 0.0f, RawH = 0.0f;
-        Canvas->TextSize(Font, Text, RawW, RawH);
-        float S = BaseScale;
-        if (MaxWidth > 0.0f && RawW * S > MaxWidth)
-        {
-            S = FMath::Max(0.45f, BaseScale * (MaxWidth / FMath::Max(1.0f, RawW * S)));
-        }
+        if (Text.IsEmpty()) return;
         FLinearColor Lin = FLinearColor::FromSRGBColor(Col) * LumBoost;
         Lin.A = 1.0f;
-        FCanvasTextItem Item(FVector2D(X, Y), FText::FromString(Text), Font, Lin);
+
+        if (VectorFont)
+        {
+            int32 Pt = FMath::Max(12, FMath::RoundToInt(static_cast<float>(PtSizeAt512) * Sy));
+            FSlateFontInfo FontInfo(VectorFont, Pt, bBold ? FName("Bold") : FName("Regular"));
+            FCanvasTextItem Item(FVector2D(X * Sx, Y * Sy), FText::FromString(Text), FontInfo, Lin);
+            Item.bCentreX = bCenterX;
+            Item.bCentreY = bCenterY;
+            if (PtSizeAt512 >= 24)
+            {
+                Item.EnableShadow(FLinearColor(0.0f, 0.0f, 0.0f, 0.65f), FVector2D(1.5f, 1.5f));
+            }
+            Item.BlendMode = SE_BLEND_Translucent;
+
+            // Shrink point size cleanly if string exceeds column budget (keeping Scale = 1.0 native vector crispness!)
+            const float MaxW = MaxWidthAt512 * Sx;
+            if (MaxW > 0.0f)
+            {
+                const float EstW = static_cast<float>(Text.Len()) * static_cast<float>(Pt) * (bBold ? 0.66f : 0.58f);
+                if (EstW > MaxW)
+                {
+                    Pt = FMath::Max(12, FMath::FloorToInt(static_cast<float>(Pt) * (MaxW / EstW)));
+                    Item.SlateFontInfo = FSlateFontInfo(VectorFont, Pt, bBold ? FName("Bold") : FName("Regular"));
+                }
+            }
+            Canvas->DrawItem(Item);
+            return;
+        }
+
+        // Legacy fallback only if Engine Roboto font is missing
+        UFont* F = bBold ? FallbackLg : FallbackMd;
+        if (!F) return;
+        float RawW = 0.0f, RawH = 0.0f;
+        Canvas->TextSize(F, Text, RawW, RawH);
+        float S = (static_cast<float>(PtSizeAt512) / 14.0f) * Sy;
+        if (MaxWidthAt512 > 0.0f && RawW * S > MaxWidthAt512 * Sx)
+        {
+            S = FMath::Max(0.45f, S * ((MaxWidthAt512 * Sx) / FMath::Max(1.0f, RawW * S)));
+        }
+        FCanvasTextItem Item(FVector2D(X * Sx, Y * Sy), FText::FromString(Text), F, Lin);
         Item.Scale = FVector2D(S, S);
         Item.bCentreX = bCenterX;
         Item.bCentreY = bCenterY;
@@ -524,131 +585,128 @@ void AAlpenRideCameraPawn::HandleHeadUnitCanvasUpdate(UCanvas* Canvas, int32 Wid
         return FString::Printf(TEXT("%02d:%02d"), Mins, Secs);
     };
 
-    const float W = static_cast<float>(Width);
-    const float H = static_cast<float>(Height);
+    // Virtual 512x320 layout coordinates automatically scaled 2x onto crisp 1024x640 Retina canvas!
+    const float W = 512.0f;
+    const float H = 320.0f;
 
-    // 1. Background & crisp frame (deep navy unboosted, bright borders/dividers for saddle legibility)
-    DrawRect(0, 0, W, H, FColor(11, 18, 36));
-    DrawRect(0, 0, W, 3, FColor(71, 95, 130), 1.3f);
-    DrawRect(0, H - 3, W, 3, FColor(71, 95, 130), 1.3f);
-    DrawRect(0, 0, 3, H, FColor(71, 95, 130), 1.3f);
-    DrawRect(W - 3, 0, 3, H, FColor(71, 95, 130), 1.3f);
+    // 1. Background & crisp frame (deep Garmin/Wahoo navy, bright borders/dividers)
+    DrawRect(0, 0, W, H, FColor(10, 16, 30));
+    DrawRect(0, 0, W, 3, FColor(78, 106, 146), 1.15f);
+    DrawRect(0, H - 3, W, 3, FColor(78, 106, 146), 1.15f);
+    DrawRect(0, 0, 3, H, FColor(78, 106, 146), 1.15f);
+    DrawRect(W - 3, 0, 3, H, FColor(78, 106, 146), 1.15f);
 
     // Compute zone info
     const float Ratio = TargetPose.PowerW / FMath::Max(80.0f, RiderFtpW);
     const TCHAR* ZoneLabel = TEXT("Z1");
-    FColor ZoneColor(196, 218, 232);
+    FColor ZoneColor(206, 224, 240);
     FColor ZoneBg(36, 52, 74);
-    if (Ratio >= 1.21f)      { ZoneLabel = TEXT("Z6+"); ZoneColor = FColor(255, 118, 110); ZoneBg = FColor(145, 32, 32); }
-    else if (Ratio >= 1.06f) { ZoneLabel = TEXT("Z5");  ZoneColor = FColor(255, 168, 96);  ZoneBg = FColor(140, 52, 20); }
-    else if (Ratio >= 0.91f) { ZoneLabel = TEXT("Z4");  ZoneColor = FColor(253, 224, 71);  ZoneBg = FColor(126, 72, 20); }
-    else if (Ratio >= 0.76f) { ZoneLabel = TEXT("Z3");  ZoneColor = FColor(110, 238, 165); ZoneBg = FColor(22, 98, 52); }
-    else if (Ratio >= 0.56f) { ZoneLabel = TEXT("Z2");  ZoneColor = FColor(102, 212, 255); ZoneBg = FColor(14, 88, 132); }
+    if (Ratio >= 1.21f)      { ZoneLabel = TEXT("Z6+"); ZoneColor = FColor(255, 118, 110); ZoneBg = FColor(152, 32, 34); }
+    else if (Ratio >= 1.06f) { ZoneLabel = TEXT("Z5");  ZoneColor = FColor(255, 168, 96);  ZoneBg = FColor(146, 54, 20); }
+    else if (Ratio >= 0.91f) { ZoneLabel = TEXT("Z4");  ZoneColor = FColor(253, 224, 71);  ZoneBg = FColor(132, 76, 20); }
+    else if (Ratio >= 0.76f) { ZoneLabel = TEXT("Z3");  ZoneColor = FColor(110, 238, 165); ZoneBg = FColor(22, 104, 54); }
+    else if (Ratio >= 0.56f) { ZoneLabel = TEXT("Z2");  ZoneColor = FColor(102, 212, 255); ZoneBg = FColor(14, 92, 138); }
 
-    // 2. Top status bar (y: 3..55)
-    DrawRect(3, 3, W - 6, 52, FColor(24, 38, 66));
-    DrawRect(14, 14, 30, 30, FColor(220, 38, 38), 1.45f);
-    DrawTextFit(TEXT("+"), 29, 29, 1.75f, 26, FColor::White, FontLg, true, true, 2.0f);
-    DrawTextFit(TEXT("ALPENRIDE"), 54, 29, 1.38f, 190, FColor(241, 245, 249), FontLg, false, true);
+    // 2. Top status bar (y: 3..55) — bold high-contrast typography readable at saddle distance
+    DrawRect(3, 3, W - 6, 52, FColor(20, 33, 58));
+    DrawRect(14, 14, 30, 30, FColor(220, 38, 38), 1.25f);
+    DrawVectorText(TEXT("+"), 29, 28, 24, 28, FColor::White, true, true, true, 1.35f);
+    DrawVectorText(TEXT("ALPENRIDE"), 54, 29, 21, 192, FColor(246, 250, 255), true, false, true, 1.30f);
 
     // Zone pill
-    DrawRect(260, 12, 80, 34, ZoneBg, 1.35f);
-    DrawTextFit(ZoneLabel, 300, 29, 1.42f, 70, ZoneColor, FontLg, true, true);
+    DrawRect(256, 10, 84, 37, ZoneBg, 1.20f);
+    DrawVectorText(ZoneLabel, 298, 28, 20, 76, ZoneColor, true, true, true, 1.35f);
 
     // Gear / ERG badge
     FString GearText = TargetPose.bErgActive
         ? TEXT("ERG MODE")
         : TargetPose.GearLabel.Replace(TEXT("\u00D7"), TEXT("x"));
     if (GearText.IsEmpty()) GearText = TEXT("50x17");
-    DrawRect(352, 12, 146, 34, TargetPose.bErgActive ? FColor(225, 29, 72) : FColor(40, 56, 82), 1.35f);
-    DrawTextFit(GearText, 425, 29, 1.38f, 136, FColor(248, 250, 252), FontLg, true, true);
+    DrawRect(350, 10, 148, 37, TargetPose.bErgActive ? FColor(225, 29, 72) : FColor(38, 55, 82), 1.20f);
+    DrawVectorText(GearText, 424, 28, 20, 138, FColor(248, 250, 252), true, true, true, 1.35f);
 
-    // 3. Middle Primary Row (y: 58..206): POWER | SPEED | CADENCE (with AVG sub-line!)
+    // 3. Middle Primary Row (y: 58..206): POWER | SPEED | CADENCE
     const float ColW = W / 3.0f;
-    DrawRect(ColW - 1, 64, 2, 134, FColor(68, 90, 124), 1.2f);
-    DrawRect(ColW * 2.0f - 1, 64, 2, 134, FColor(68, 90, 124), 1.2f);
+    DrawRect(ColW - 1, 64, 2, 134, FColor(68, 92, 128), 1.15f);
+    DrawRect(ColW * 2.0f - 1, 64, 2, 134, FColor(68, 92, 128), 1.15f);
 
     // Col 1: POWER
     const float C1 = ColW * 0.5f;
-    DrawTextFit(TEXT("POWER"), C1, 76, 1.24f, 152, FColor(203, 213, 225), FontMd, true, true);
-    DrawTextFit(FString::Printf(TEXT("%.0f"), TargetPose.PowerW), C1 - 12, 126, 3.05f, 120, ZoneColor, FontLg, true, true, 2.05f);
-    DrawTextFit(TEXT("W"), C1 + 60, 138, 1.22f, 30, FColor(203, 213, 225), FontMd, true, true);
+    DrawVectorText(TEXT("POWER"), C1, 75, 17, 152, FColor(208, 222, 238), true, true, true, 1.25f);
+    DrawVectorText(FString::Printf(TEXT("%.0f"), TargetPose.PowerW), C1 - 12, 125, 44, 122, ZoneColor, true, true, true, 1.35f);
+    DrawVectorText(TEXT("W"), C1 + 58, 136, 18, 28, FColor(210, 224, 240), true, true, true, 1.25f);
     if (TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f)
     {
-        DrawTextFit(FString::Printf(TEXT("TGT %.0fW"), TargetPose.WorkoutTargetW), C1, 182, 1.22f, 154, FColor(253, 224, 71), FontMd, true, true);
+        DrawVectorText(FString::Printf(TEXT("TGT %.0fW"), TargetPose.WorkoutTargetW), C1, 182, 17, 154, FColor(253, 224, 71), true, true, true, 1.30f);
     }
     else
     {
         const FString AvgP = (TargetPose.AvgPowerW >= 0.0f)
             ? FString::Printf(TEXT("AVG %.0fW"), TargetPose.AvgPowerW)
             : TEXT("AVG --");
-        DrawTextFit(AvgP, C1, 182, 1.22f, 154, FColor(226, 232, 240), FontMd, true, true);
+        DrawVectorText(AvgP, C1, 182, 17, 154, FColor(226, 234, 246), true, true, true, 1.25f);
     }
 
     // Col 2: SPEED
     const float C2 = ColW * 1.5f;
     const float Kmh = TargetPose.SpeedMs * 3.6f;
-    DrawTextFit(TEXT("SPEED"), C2, 76, 1.24f, 152, FColor(203, 213, 225), FontMd, true, true);
-    DrawTextFit(FString::Printf(TEXT("%.1f"), Kmh), C2, 122, 2.85f, 150, FColor(248, 250, 252), FontLg, true, true, 2.05f);
-    DrawTextFit(TEXT("km/h"), C2, 156, 1.08f, 110, FColor(203, 213, 225), FontMd, true, true);
+    DrawVectorText(TEXT("SPEED"), C2, 75, 17, 152, FColor(208, 222, 238), true, true, true, 1.25f);
+    DrawVectorText(FString::Printf(TEXT("%.1f"), Kmh), C2, 120, 42, 152, FColor(250, 252, 255), true, true, true, 1.35f);
+    DrawVectorText(TEXT("km/h"), C2, 155, 15, 110, FColor(208, 222, 238), true, true, true, 1.22f);
     const FString AvgS = (TargetPose.AvgSpeedKmh >= 0.0f)
         ? FString::Printf(TEXT("AVG %.1f"), TargetPose.AvgSpeedKmh)
         : TEXT("AVG --");
-    DrawTextFit(AvgS, C2, 182, 1.22f, 154, FColor(226, 232, 240), FontMd, true, true);
+    DrawVectorText(AvgS, C2, 182, 17, 154, FColor(226, 234, 246), true, true, true, 1.25f);
 
     // Col 3: CADENCE
     const float C3 = ColW * 2.5f;
-    DrawTextFit(TEXT("CADENCE"), C3, 76, 1.24f, 152, FColor(203, 213, 225), FontMd, true, true);
-    DrawTextFit(FString::Printf(TEXT("%.0f"), TargetPose.CadenceRpm), C3 - 10, 126, 3.05f, 116, FColor(248, 250, 252), FontLg, true, true, 2.05f);
-    DrawTextFit(TEXT("rpm"), C3 + 54, 138, 1.15f, 46, FColor(203, 213, 225), FontMd, true, true);
+    DrawVectorText(TEXT("CADENCE"), C3, 75, 17, 152, FColor(208, 222, 238), true, true, true, 1.25f);
+    DrawVectorText(FString::Printf(TEXT("%.0f"), TargetPose.CadenceRpm), C3 - 10, 125, 44, 114, FColor(250, 252, 255), true, true, true, 1.35f);
+    DrawVectorText(TEXT("rpm"), C3 + 52, 136, 17, 46, FColor(210, 224, 240), true, true, true, 1.25f);
     const FString AvgR = (TargetPose.AvgCadenceRpm >= 0.0f)
         ? FString::Printf(TEXT("AVG %.0f"), TargetPose.AvgCadenceRpm)
         : TEXT("AVG --");
-    DrawTextFit(AvgR, C3, 182, 1.22f, 154, FColor(226, 232, 240), FontMd, true, true);
+    DrawVectorText(AvgR, C3, 182, 17, 154, FColor(226, 234, 246), true, true, true, 1.25f);
 
     // Horizontal divider
-    DrawRect(12, 206, W - 24, 2, FColor(68, 90, 124), 1.2f);
+    DrawRect(12, 206, W - 24, 2, FColor(68, 92, 128), 1.15f);
 
     // 4. Bottom Secondary Row (y: 214..312): TIME | GRADE | DIST | HR
     const float BotW = W * 0.25f;
     for (int32 i = 1; i < 4; ++i)
     {
-        DrawRect(BotW * i - 1, 220, 2, 82, FColor(68, 90, 124), 1.2f);
+        DrawRect(BotW * i - 1, 220, 2, 82, FColor(68, 92, 128), 1.15f);
     }
 
-    // TIME (shows workout block countdown when active, else total elapsed exercise time)
     const float B1 = BotW * 0.5f;
     const bool bShowBlockTime = TargetPose.bWorkoutActive && TargetPose.WorkoutTargetW > 0.5f;
-    DrawTextFit(bShowBlockTime ? TEXT("BLOCK") : TEXT("TIME"), B1, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
+    DrawVectorText(bShowBlockTime ? TEXT("BLOCK") : TEXT("TIME"), B1, 233, 16, 114, FColor(208, 222, 238), true, true, true, 1.25f);
     const FString TimeStr = bShowBlockTime
         ? FormatClock(TargetPose.WorkoutBlockRemainingSec)
         : FormatClock(TargetPose.TotalElapsedSec);
-    DrawTextFit(TimeStr, B1, 276, 1.92f, 116, FColor(248, 250, 252), FontLg, true, true, 2.0f);
+    DrawVectorText(TimeStr, B1, 276, 27, 116, FColor(250, 252, 255), true, true, true, 1.35f);
 
-    // GRADE
     const float B2 = BotW * 1.5f;
     const float GradePct = TargetPose.Grade * 100.0f;
     const FColor GradeCol = (GradePct >= 8.0f) ? FColor(251, 113, 133)
                           : (GradePct < -1.0f) ? FColor(92, 208, 255)
-                          : FColor(248, 250, 252);
-    DrawTextFit(TEXT("GRADE"), B2, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
-    DrawTextFit(FString::Printf(TEXT("%+.1f%%"), GradePct), B2, 276, 1.92f, 116, GradeCol, FontLg, true, true, 2.0f);
+                          : FColor(250, 252, 255);
+    DrawVectorText(TEXT("GRADE"), B2, 233, 16, 114, FColor(208, 222, 238), true, true, true, 1.25f);
+    DrawVectorText(FString::Printf(TEXT("%+.1f%%"), GradePct), B2, 276, 27, 116, GradeCol, true, true, true, 1.35f);
 
-    // DIST
     const float B3 = BotW * 2.5f;
     const double DistKm = TargetPose.DistanceM * 0.001;
-    DrawTextFit(TEXT("DIST"), B3, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
-    DrawTextFit(FString::Printf(TEXT("%.1f km"), DistKm), B3, 276, 1.82f, 116, FColor(248, 250, 252), FontLg, true, true, 2.0f);
+    DrawVectorText(TEXT("DIST"), B3, 233, 16, 114, FColor(208, 222, 238), true, true, true, 1.25f);
+    DrawVectorText(FString::Printf(TEXT("%.1f km"), DistKm), B3, 276, 25, 116, FColor(250, 252, 255), true, true, true, 1.35f);
 
-    // HR
     const float B4 = BotW * 3.5f;
     const bool bHasHr = TargetPose.HeartRateBpm > 0;
-    DrawTextFit(TEXT("HR"), B4, 233, 1.16f, 114, FColor(203, 213, 225), FontMd, true, true);
-    DrawTextFit(
+    DrawVectorText(TEXT("HR"), B4, 233, 16, 114, FColor(208, 222, 238), true, true, true, 1.25f);
+    DrawVectorText(
         bHasHr ? FString::Printf(TEXT("%d"), TargetPose.HeartRateBpm) : TEXT("--"),
-        B4, 276, 2.02f, 112,
-        bHasHr ? FColor(251, 113, 133) : FColor(148, 163, 184),
-        FontLg, true, true, 2.0f);
+        B4, 276, 28, 112,
+        bHasHr ? FColor(251, 113, 133) : FColor(168, 184, 204),
+        true, true, true, 1.35f);
 }
 
 void AAlpenRideCameraPawn::BeginPlay()

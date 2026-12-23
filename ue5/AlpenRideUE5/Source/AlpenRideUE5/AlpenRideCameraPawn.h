@@ -15,6 +15,7 @@ class USkeletalMeshComponent;
 class USkeletalMesh;
 class UCanvasRenderTarget2D;
 class UCanvas;
+class UFont;
 class UMaterialInstanceDynamic;
 class ACesiumGeoreference;
 class AAlpenRideRoadBuilderActor;
@@ -58,6 +59,9 @@ public:
 
     UPROPERTY(Transient)
     TObjectPtr<UCanvasRenderTarget2D> HeadUnitCanvas;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UFont> HeadUnitRobotoFont;
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> HeadUnitMat;

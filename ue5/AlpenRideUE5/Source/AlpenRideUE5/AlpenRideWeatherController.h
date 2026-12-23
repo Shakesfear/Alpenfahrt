@@ -134,6 +134,9 @@ private:
     UPROPERTY()
     TObjectPtr<UMaterialInstanceDynamic> GwrBuildingsMID;
 
+    UPROPERTY()
+    TObjectPtr<class UAlpenRideBuildingLifecycleReceiver> BuildingLifecycleReceiver;
+
     bool bHasGwrTile = false;
     bool bGwrFetchInFlight = false;
     double LastGwrFetchLat = 999.0;

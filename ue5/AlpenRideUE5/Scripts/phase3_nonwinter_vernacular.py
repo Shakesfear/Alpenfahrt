@@ -85,122 +85,19 @@ def make_simple_pbr(name, rgb, rough=0.55, metal=0.0, emissive=None, blend_trans
 
 def upgrade_buildings_with_geraniums():
     """
-    Patches apply_gwr_wangen_shader.py in-memory with BOTH:
-      - Preserved Winter Phase 2 aspect roof snow & cozy overcast winter window glow
-      - New Non-Winter Phase 3 Swiss chalet & historic window-sill red/pink geranium flowerboxes!
+    Delegates directly to the unified authoritative apply_gwr_wangen_shader.py
+    (which natively includes geometry-baked facade bays/gables, live GWR, Winter Phase 2 roof snow/windows,
+    Non-Winter Phase 3 chalet/sill geraniums, and Snow Ultra plinth snowdrifts).
     """
     gwr_script = os.path.join(SCRIPT_DIR, "apply_gwr_wangen_shader.py")
     with open(gwr_script, "r", encoding="utf-8") as f:
         src = f.read()
-
-    # 1. Inject WinterParams + WinterSunDir + NonWinterParams into facade HLSL
-    src = src.replace(
-        '    facade.set_editor_property("inputs", make_custom_inputs([\n        "WP", "CP", "WN", "StuccoCol", "RoofCol", "RoofAO", "StoneCol", "SnowP", "RegionP", "GwrData"\n    ]))',
-        '    winter_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1650, 700)\n'
-        '    winter_p.set_editor_property("collection", mpc); winter_p.set_editor_property("parameter_name", "WinterParams")\n'
-        '    sun_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1650, 840)\n'
-        '    sun_p.set_editor_property("collection", mpc); sun_p.set_editor_property("parameter_name", "WinterSunDir")\n'
-        '    nw_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1650, 980)\n'
-        '    nw_p.set_editor_property("collection", mpc); nw_p.set_editor_property("parameter_name", "NonWinterParams")\n'
-        '    facade.set_editor_property("inputs", make_custom_inputs([\n'
-        '        "WP", "CP", "WN", "StuccoCol", "RoofCol", "RoofAO", "StoneCol", "SnowP", "RegionP", "GwrData", "WinterP", "SunDir", "NonWinterP"\n'
-        '    ]))',
-    )
-
-    # 2. Preserve Winter Phase 2 aspect roof snow
-    src = src.replace(
-        '    float aboveSnow = smoothstep(-2000.0, 10000.0, WP.z - SnowP.x) * saturate(SnowP.y);\n'
-        '    float roofSnow = aboveSnow * smoothstep(0.34, 0.65, WN.z) * 0.92;\n'
-        '    rCol = lerp(rCol, float3(0.87, 0.91, 0.97), roofSnow);\n'
-        '    roofRough = lerp(roofRough, 0.42, roofSnow);',
-        '    float aboveSnow = smoothstep(-2000.0, 10000.0, WP.z - SnowP.x) * saturate(SnowP.y);\n'
-        '    float2 s2d = normalize(SunDir.xy + float2(0.0, -0.001));\n'
-        '    float aspectRoof = dot(normalize(WN.xy + float2(0.0, 0.001)), s2d) * smoothstep(0.08, 0.35, length(WN.xy));\n'
-        '    float meltRoof = saturate(0.25 + WinterP.y * 0.45 + (1.0 - saturate(WinterP.x / 1.4)) * 0.40);\n'
-        '    float roofSnow = saturate(aboveSnow * smoothstep(0.32, 0.62, WN.z - max(0.0, aspectRoof) * 0.14 * meltRoof) * 0.95);\n'
-        '    float3 roofSnowCol = lerp(float3(0.76, 0.84, 0.96), float3(0.95, 0.97, 1.00), smoothstep(0.38, 0.78, WN.z));\n'
-        '    rCol = lerp(rCol, roofSnowCol, roofSnow);\n'
-        '    roofRough = lerp(roofRough, 0.56, roofSnow);',
-    )
-
-    # 3. Phase 3 Non-Winter: Swiss chalet balcony geraniums & historic window-sill geranium flowerboxes!
-    src = src.replace(
-        'if (arch == 3 && !isHighAlpine && fv >= 0.045 && fv < 0.21)\n'
-        '{\n'
-        '    float baluster = smoothstep(0.32, 0.48, abs(frac(uCoord / 18.0) - 0.5));\n'
-        '    float topRail = smoothstep(0.18, 0.21, fv);\n'
-        '    return float4(lerp(float3(0.28, 0.17, 0.10), float3(0.46, 0.30, 0.18), max(baluster * 0.75, topRail)), 0.80);\n'
-        '}',
-        'if (arch == 3 && !isHighAlpine && fv >= 0.045 && fv < 0.23)\n'
-        '{\n'
-        '    float warmBloom = saturate(1.0 - saturate(WinterP.x * 2.5) - saturate(NonWinterP.y * 0.90) - saturate((SnowP.y - 0.35) * 1.4));\n'
-        '    if (warmBloom > 0.15 && distM < 220.0 && fv >= 0.155 && fv < 0.23 && sin(uCoord * 0.045 + seed * 6.2) > -0.18)\n'
-        '    {\n'
-        '        float gF = frac(sin(dot(floor(float2(uCoord, vCoord) * 0.14), float2(127.1, 311.7))) * 43758.5453);\n'
-        '        float3 leafG = float3(0.06, 0.22, 0.06);\n'
-        '        float3 gerRed = (seed3 > 0.32) ? float3(0.76, 0.06, 0.10) : float3(0.84, 0.18, 0.34);\n'
-        '        float3 boxCol = lerp(leafG, gerRed, smoothstep(0.38, 0.72, gF) * warmBloom);\n'
-        '        return float4(boxCol, 0.76);\n'
-        '    }\n'
-        '    if (fv < 0.21)\n'
-        '    {\n'
-        '        float baluster = smoothstep(0.32, 0.48, abs(frac(uCoord / 18.0) - 0.5));\n'
-        '        float topRail = smoothstep(0.18, 0.21, fv);\n'
-        '        return float4(lerp(float3(0.28, 0.17, 0.10), float3(0.46, 0.30, 0.18), max(baluster * 0.75, topRail)), 0.80);\n'
-        '    }\n'
-        '}',
-    )
-
-    src = src.replace(
-        'if (inSill) return float4(StoneCol * 0.74, 0.80);',
-        'if (inSill)\n'
-        '{\n'
-        '    float warmBloom = saturate(1.0 - saturate(WinterP.x * 2.5) - saturate(NonWinterP.y * 0.90) - saturate((SnowP.y - 0.35) * 1.4));\n'
-        '    if (warmBloom > 0.18 && distM < 180.0 && wHash > 0.44 && fu > (winMargin - 0.01) && fu < (1.0 - winMargin + 0.01))\n'
-        '    {\n'
-        '        float fDot = frac(sin(dot(floor(float2(uCoord, vCoord) * 0.18), float2(127.1, 311.7))) * 43758.5453);\n'
-        '        float3 gerCol = (wHash > 0.76) ? float3(0.86, 0.20, 0.36) : float3(0.78, 0.05, 0.09);\n'
-        '        return float4(lerp(float3(0.06, 0.21, 0.05), gerCol, smoothstep(0.35, 0.68, fDot) * warmBloom), 0.74);\n'
-        '    }\n'
-        '    return float4(StoneCol * 0.74, 0.80);\n'
-        '}',
-    )
-
-    src = src.replace(
-        '    must_connect_expr(gwr_pack, "", facade, "GwrData")',
-        '    must_connect_expr(gwr_pack, "", facade, "GwrData")\n'
-        '    must_connect_expr(winter_p, "", facade, "WinterP")\n'
-        '    must_connect_expr(sun_p, "", facade, "SunDir")\n'
-        '    must_connect_expr(nw_p, "", facade, "NonWinterP")',
-    )
-
-    # 4. Preserve Winter Phase 2 cozy overcast window glow in emissive HLSL
-    src = src.replace(
-        '    em_hlsl.set_editor_property("inputs", make_custom_inputs(["WP", "WN", "SnowP", "RegionP", "GwrData"]))',
-        '    em_hlsl.set_editor_property("inputs", make_custom_inputs(["WP", "WN", "SnowP", "RegionP", "GwrData", "WinterP"]))',
-    )
-    src = src.replace(
-        'float nightGlow = saturate(SnowP.w);\nif (nightGlow < 0.01 || WN.z > 0.34) return float3(0.0, 0.0, 0.0);',
-        'float nightGlow = saturate(SnowP.w);\nfloat winterCozy = saturate((WinterP.x - 0.12) / 0.35) * 0.42;\nfloat glowLvl = max(nightGlow, winterCozy);\nif (glowLvl < 0.01 || WN.z > 0.34) return float3(0.0, 0.0, 0.0);',
-    )
-    src = src.replace(
-        'float litThresh = (arch == 1) ? 0.48 : 0.62;\nif (h < litThresh) return float3(0.0, 0.0, 0.0);\nfloat3 warmCol = lerp(float3(1.0, 0.56, 0.20), float3(1.0, 0.78, 0.42), frac(h * 7.3));\nreturn warmCol * lerp(0.60, 1.05, fv) * nightGlow * 2.1;',
-        'float litThresh = lerp(0.76, (arch == 1) ? 0.48 : 0.62, saturate(nightGlow * 1.4));\nif (h < litThresh) return float3(0.0, 0.0, 0.0);\nfloat3 warmCol = lerp(float3(1.0, 0.56, 0.20), float3(1.0, 0.78, 0.42), frac(h * 7.3));\nreturn warmCol * lerp(0.60, 1.05, fv) * glowLvl * 2.1;',
-    )
-    src = src.replace(
-        '    must_connect_expr(gwr_pack, "", em_hlsl, "GwrData")',
-        '    must_connect_expr(gwr_pack, "", em_hlsl, "GwrData")\n'
-        '    must_connect_expr(winter_p, "", em_hlsl, "WinterP")',
-    )
-
     ns = {"__name__": "apply_gwr_phase3_nonwinter", "__file__": gwr_script}
     exec(compile(src, gwr_script, "exec"), ns)
     mpc = unreal.load_asset(f"{DEST_MAT}/MPC_AlpenWeather")
-    gwr_tex = unreal.load_asset(f"{DEST_TEX}/T_GwrWangen")
-    if not gwr_tex:
-        gwr_tex = ns["import_gwr_texture"]()
+    gwr_tex = unreal.load_asset(f"{DEST_TEX}/T_GwrWangen") or ns["import_gwr_texture"]()
     ns["rebuild_buildings_shader"](mpc, gwr_tex)
-    unreal.log("[AlpenNonWinterP3] Upgraded M_SwissBuildings3D with summer balcony & sill geraniums (+ winter snow/windows preserved)!")
+    unreal.log("[AlpenNonWinterP3] Rebuilt unified M_SwissBuildings3D via apply_gwr_wangen_shader.py!")
 
 
 def create_streetlamp_ground_pool(mpc):

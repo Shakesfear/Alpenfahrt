@@ -530,136 +530,15 @@ def upgrade_roads_and_terrain_snow_ultra(mpc, snow_sets):
 
 
 def upgrade_buildings_plinth_drifts(mpc):
-    """Improvement #4: Banked snowdrifts & icy contact AO around Swiss building ground-floor plinths!"""
-    p3_script = os.path.join(SCRIPT_DIR, "phase3_nonwinter_vernacular.py")
+    """Improvement #4: Delegates to unified apply_gwr_wangen_shader.py (includes plinth snowdrifts, sill snow, eave crust & geometry-baked facades)."""
     gwr_script = os.path.join(SCRIPT_DIR, "apply_gwr_wangen_shader.py")
-    with open(p3_script, "r", encoding="utf-8") as f:
-        p3_src = f.read()
-
-    # Reuse Phase 3's exact patching chain (GWR + Winter roof snow/cozy windows + Summer geraniums)
-    # and add ground-floor snowdrift banking + icy contact crease when WinterP.x > 0.10!
     with open(gwr_script, "r", encoding="utf-8") as f:
         src = f.read()
-
-    src = src.replace(
-        '    facade.set_editor_property("inputs", make_custom_inputs([\n        "WP", "CP", "WN", "StuccoCol", "RoofCol", "RoofAO", "StoneCol", "SnowP", "RegionP", "GwrData"\n    ]))',
-        '    winter_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1650, 700)\n'
-        '    winter_p.set_editor_property("collection", mpc); winter_p.set_editor_property("parameter_name", "WinterParams")\n'
-        '    sun_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1650, 840)\n'
-        '    sun_p.set_editor_property("collection", mpc); sun_p.set_editor_property("parameter_name", "WinterSunDir")\n'
-        '    nw_p = mat_lib.create_material_expression(mat, unreal.MaterialExpressionCollectionParameter, -1650, 980)\n'
-        '    nw_p.set_editor_property("collection", mpc); nw_p.set_editor_property("parameter_name", "NonWinterParams")\n'
-        '    facade.set_editor_property("inputs", make_custom_inputs([\n'
-        '        "WP", "CP", "WN", "StuccoCol", "RoofCol", "RoofAO", "StoneCol", "SnowP", "RegionP", "GwrData", "WinterP", "SunDir", "NonWinterP"\n'
-        '    ]))',
-    )
-    src = src.replace(
-        '    float aboveSnow = smoothstep(-2000.0, 10000.0, WP.z - SnowP.x) * saturate(SnowP.y);\n'
-        '    float roofSnow = aboveSnow * smoothstep(0.34, 0.65, WN.z) * 0.92;\n'
-        '    rCol = lerp(rCol, float3(0.87, 0.91, 0.97), roofSnow);\n'
-        '    roofRough = lerp(roofRough, 0.42, roofSnow);',
-        '    float aboveSnow = smoothstep(-2000.0, 10000.0, WP.z - SnowP.x) * saturate(SnowP.y);\n'
-        '    float2 s2d = normalize(SunDir.xy + float2(0.0, -0.001));\n'
-        '    float aspectRoof = dot(normalize(WN.xy + float2(0.0, 0.001)), s2d) * smoothstep(0.08, 0.35, length(WN.xy));\n'
-        '    float meltRoof = saturate(0.25 + WinterP.y * 0.45 + (1.0 - saturate(WinterP.x / 1.4)) * 0.40);\n'
-        '    float roofSnow = saturate(aboveSnow * smoothstep(0.30, 0.58, WN.z - max(0.0, aspectRoof) * 0.14 * meltRoof) * 0.97);\n'
-        '    float eaveCrust = smoothstep(0.006, 0.018, length(fwidth(WN))) * roofSnow;\n'
-        '    float3 roofSnowCol = lerp(float3(0.73, 0.83, 0.97), float3(0.96, 0.98, 1.00), smoothstep(0.36, 0.76, WN.z) + eaveCrust * 0.25);\n'
-        '    rCol = lerp(rCol, roofSnowCol, roofSnow);\n'
-        '    roofRough = lerp(roofRough, 0.52, roofSnow);',
-    )
-    # Preserve Phase 3 balcony & sill geraniums
-    src = src.replace(
-        'if (arch == 3 && !isHighAlpine && fv >= 0.045 && fv < 0.21)\n'
-        '{\n'
-        '    float baluster = smoothstep(0.32, 0.48, abs(frac(uCoord / 18.0) - 0.5));\n'
-        '    float topRail = smoothstep(0.18, 0.21, fv);\n'
-        '    return float4(lerp(float3(0.28, 0.17, 0.10), float3(0.46, 0.30, 0.18), max(baluster * 0.75, topRail)), 0.80);\n'
-        '}',
-        'if (arch == 3 && !isHighAlpine && fv >= 0.045 && fv < 0.23)\n'
-        '{\n'
-        '    float warmBloom = saturate(1.0 - saturate(WinterP.x * 2.5) - saturate(NonWinterP.y * 0.90) - saturate((SnowP.y - 0.35) * 1.4));\n'
-        '    if (warmBloom > 0.15 && distM < 220.0 && fv >= 0.155 && fv < 0.23 && sin(uCoord * 0.045 + seed * 6.2) > -0.18)\n'
-        '    {\n'
-        '        float gF = frac(sin(dot(floor(float2(uCoord, vCoord) * 0.14), float2(127.1, 311.7))) * 43758.5453);\n'
-        '        float3 leafG = float3(0.06, 0.22, 0.06);\n'
-        '        float3 gerRed = (seed3 > 0.32) ? float3(0.76, 0.06, 0.10) : float3(0.84, 0.18, 0.34);\n'
-        '        float3 boxCol = lerp(leafG, gerRed, smoothstep(0.38, 0.72, gF) * warmBloom);\n'
-        '        return float4(boxCol, 0.76);\n'
-        '    }\n'
-        '    if (fv < 0.21)\n'
-        '    {\n'
-        '        float baluster = smoothstep(0.32, 0.48, abs(frac(uCoord / 18.0) - 0.5));\n'
-        '        float topRail = smoothstep(0.18, 0.21, fv);\n'
-        '        return float4(lerp(float3(0.28, 0.17, 0.10), float3(0.46, 0.30, 0.18), max(baluster * 0.75, topRail)), 0.80);\n'
-        '    }\n'
-        '}',
-    )
-    src = src.replace(
-        'if (inSill) return float4(StoneCol * 0.74, 0.80);',
-        'if (inSill)\n'
-        '{\n'
-        '    float warmBloom = saturate(1.0 - saturate(WinterP.x * 2.5) - saturate(NonWinterP.y * 0.90) - saturate((SnowP.y - 0.35) * 1.4));\n'
-        '    if (warmBloom > 0.18 && distM < 180.0 && wHash > 0.44 && fu > (winMargin - 0.01) && fu < (1.0 - winMargin + 0.01))\n'
-        '    {\n'
-        '        float fDot = frac(sin(dot(floor(float2(uCoord, vCoord) * 0.18), float2(127.1, 311.7))) * 43758.5453);\n'
-        '        float3 gerCol = (wHash > 0.76) ? float3(0.86, 0.20, 0.36) : float3(0.78, 0.05, 0.09);\n'
-        '        return float4(lerp(float3(0.06, 0.21, 0.05), gerCol, smoothstep(0.35, 0.68, fDot) * warmBloom), 0.74);\n'
-        '    }\n'
-        '    float sillSnow = smoothstep(0.10, 0.45, WinterP.x) * smoothstep(0.20, 0.235, fv);\n'
-        '    return float4(lerp(StoneCol * 0.74, float3(0.92, 0.95, 1.00), sillSnow * 0.90), lerp(0.80, 0.56, sillSnow));\n'
-        '}',
-    )
-    # Snow Ultra Improvement #4: Banked winter snowdrifts nestled around building ground-floor plinths + icy contact crease!
-    src = src.replace(
-        'float plinthAO = smoothstep(-20.0, 110.0, hAboveRoadCm);\n'
-        'baseCol *= lerp(0.68, 1.0, plinthAO);',
-        'float plinthAO = smoothstep(-20.0, 110.0, hAboveRoadCm);\n'
-        'baseCol *= lerp(0.68, 1.0, plinthAO);\n'
-        'if (WinterP.x > 0.10)\n'
-        '{\n'
-        '    float driftWave = 32.0 + 38.0 * sin(uCoord * 0.008 + seed * 6.28) + 18.0 * cos(uCoord * 0.023 - seed2 * 4.5);\n'
-        '    float driftTopCm = clamp(WinterP.x * 78.0 + driftWave, 18.0, 128.0);\n'
-        '    float snowPlinth = smoothstep(driftTopCm + 14.0, driftTopCm - 12.0, hAboveRoadCm) * smoothstep(0.10, 0.32, WinterP.x);\n'
-        '    float contactCrease = smoothstep(driftTopCm + 26.0, driftTopCm + 4.0, hAboveRoadCm) * smoothstep(driftTopCm - 8.0, driftTopCm + 4.0, hAboveRoadCm) * smoothstep(0.10, 0.32, WinterP.x);\n'
-        '    baseCol *= lerp(1.0, 0.72, contactCrease * 0.65);\n'
-        '    if (snowPlinth > 0.02)\n'
-        '    {\n'
-        '        float3 driftCol = lerp(float3(0.72, 0.82, 0.95), float3(0.94, 0.96, 1.00), smoothstep(driftTopCm - 65.0, driftTopCm, hAboveRoadCm));\n'
-        '        return float4(lerp(baseCol, driftCol, snowPlinth * 0.94), lerp(rough, 0.58, snowPlinth));\n'
-        '    }\n'
-        '}',
-    )
-    src = src.replace(
-        '    must_connect_expr(gwr_pack, "", facade, "GwrData")',
-        '    must_connect_expr(gwr_pack, "", facade, "GwrData")\n'
-        '    must_connect_expr(winter_p, "", facade, "WinterP")\n'
-        '    must_connect_expr(sun_p, "", facade, "SunDir")\n'
-        '    must_connect_expr(nw_p, "", facade, "NonWinterP")',
-    )
-    src = src.replace(
-        '    em_hlsl.set_editor_property("inputs", make_custom_inputs(["WP", "WN", "SnowP", "RegionP", "GwrData"]))',
-        '    em_hlsl.set_editor_property("inputs", make_custom_inputs(["WP", "WN", "SnowP", "RegionP", "GwrData", "WinterP"]))',
-    )
-    src = src.replace(
-        'float nightGlow = saturate(SnowP.w);\nif (nightGlow < 0.01 || WN.z > 0.34) return float3(0.0, 0.0, 0.0);',
-        'float nightGlow = saturate(SnowP.w);\nfloat winterCozy = saturate((WinterP.x - 0.12) / 0.35) * 0.42;\nfloat glowLvl = max(nightGlow, winterCozy);\nif (glowLvl < 0.01 || WN.z > 0.34) return float3(0.0, 0.0, 0.0);',
-    )
-    src = src.replace(
-        'float litThresh = (arch == 1) ? 0.48 : 0.62;\nif (h < litThresh) return float3(0.0, 0.0, 0.0);\nfloat3 warmCol = lerp(float3(1.0, 0.56, 0.20), float3(1.0, 0.78, 0.42), frac(h * 7.3));\nreturn warmCol * lerp(0.60, 1.05, fv) * nightGlow * 2.1;',
-        'float litThresh = lerp(0.76, (arch == 1) ? 0.48 : 0.62, saturate(nightGlow * 1.4));\nif (h < litThresh) return float3(0.0, 0.0, 0.0);\nfloat3 warmCol = lerp(float3(1.0, 0.56, 0.20), float3(1.0, 0.78, 0.42), frac(h * 7.3));\nreturn warmCol * lerp(0.60, 1.05, fv) * glowLvl * 2.1;',
-    )
-    src = src.replace(
-        '    must_connect_expr(gwr_pack, "", em_hlsl, "GwrData")',
-        '    must_connect_expr(gwr_pack, "", em_hlsl, "GwrData")\n'
-        '    must_connect_expr(winter_p, "", em_hlsl, "WinterP")',
-    )
-
     ns = {"__name__": "snow_ultra_gwr_patch", "__file__": gwr_script}
     exec(compile(src, gwr_script, "exec"), ns)
     gwr_tex = unreal.load_asset(f"{DEST_TEX}/T_GwrWangen") or ns["import_gwr_texture"]()
     ns["rebuild_buildings_shader"](mpc, gwr_tex)
-    unreal.log("[SnowUltra] Upgraded M_SwissBuildings3D with plinth snowdrifts, sill snow & eave overhangs!")
+    unreal.log("[SnowUltra] Rebuilt unified M_SwissBuildings3D via apply_gwr_wangen_shader.py!")
 
 
 def upgrade_snowflake_atlas(mpc, atlas_tex):

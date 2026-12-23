@@ -11,6 +11,7 @@ public class AlpenRideUE5 : ModuleRules
             "Core",
             "CoreUObject",
             "Engine",
+            "SlateCore",
             "InputCore",
             "HTTP",
             "WebSockets",

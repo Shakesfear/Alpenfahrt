@@ -277,8 +277,7 @@ void AAlpenRideGameMode::StartPlay()
             SwissBuildings->SetMaterial(SwissBldgMat);
             UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied custom triplanar Swiss Architecture PBR shader (M_SwissBuildings3D) to swissBUILDINGS3D!"));
         }
-        SwissBuildings->RefreshTileset();
-        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned official swisstopo swissBUILDINGS3D 3D Tiles!"));
+        UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Spawned official swisstopo swissBUILDINGS3D 3D Tiles (refresh deferred to InitGwrStreaming + FacadeAnalyzer)!"));
     }
 
     // 10. Crisp Photo-Scanned PBR Swiss Road Corridor + Side Roads + Real Poly Haven 3D Botanical Forests & Grass
