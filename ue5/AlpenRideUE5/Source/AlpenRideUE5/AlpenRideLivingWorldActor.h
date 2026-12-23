@@ -160,6 +160,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UInstancedStaticMeshComponent> LakeSteamersISM;
 
+    // Phase 3 Non-Winter: weathered larch-timber Swiss Alpine mountain hay barns (Maiensaess)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> MaiensassBarnsISM;
+
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
@@ -257,6 +261,7 @@ private:
     TSet<int32> AgriSlotsProbed;
     TArray<FTransform> HayBaleXforms;
     TArray<FTransform> VineyardXforms;
+    TArray<FTransform> MaiensassXforms;
     bool bAgriInstancesDirty = false;
     bool bPrevHayVisible = true;
     bool bPrevVineVisible = true;

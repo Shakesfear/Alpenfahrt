@@ -112,6 +112,13 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     GritBoxes = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissGritBoxes"), true, 32000);
     AvalancheFences = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissAvalancheFences"), true, 65000);
     IcicleClusters = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissIcicleClusters"), false, 32000);
+
+    // Non-Winter Phase 3 Swiss vernacular roadscape & village landmarks
+    WanderwegPosts   = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissWanderwegPosts"), true, 38000);
+    PostAutoShelters = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissPostAutoShelters"), true, 52000);
+    VillageFountains = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissVillageFountains"), true, 42000);
+    OrtstafelSigns   = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissOrtstafelSigns"), true, 44000);
+    StreetlampPools  = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissStreetlampPools"), false, 36000);
 }
 
 FVector AAlpenRideRoadBuilderActor::Wgs84ToUnrealCm(
@@ -231,6 +238,21 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     BindSculpted(GritBoxes,        TEXT("/Game/AlpenRide/Meshes/SM_SwissGritBox.SM_SwissGritBox"));
     BindSculpted(AvalancheFences,  TEXT("/Game/AlpenRide/Meshes/SM_SwissAvalancheFence.SM_SwissAvalancheFence"));
     BindSculpted(IcicleClusters,   TEXT("/Game/AlpenRide/Meshes/SM_SwissIcicles.SM_SwissIcicles"));
+    BindSculpted(WanderwegPosts,   TEXT("/Game/AlpenRide/Meshes/SM_SwissWanderwegPost.SM_SwissWanderwegPost"));
+    BindSculpted(PostAutoShelters, TEXT("/Game/AlpenRide/Meshes/SM_SwissPostAutoShelter.SM_SwissPostAutoShelter"));
+    BindSculpted(VillageFountains, TEXT("/Game/AlpenRide/Meshes/SM_SwissVillageFountain.SM_SwissVillageFountain"));
+    BindSculpted(OrtstafelSigns,   TEXT("/Game/AlpenRide/Meshes/SM_SwissOrtstafelSign.SM_SwissOrtstafelSign"));
+
+    if (!StreetlampPoolMaterial)
+        StreetlampPoolMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_StreetlampGroundPool.M_StreetlampGroundPool"));
+    if (StreetlampPools && !StreetlampPools->GetStaticMesh())
+    {
+        if (UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+        {
+            StreetlampPools->SetStaticMesh(Plane);
+            if (StreetlampPoolMaterial) StreetlampPools->SetMaterial(0, StreetlampPoolMaterial);
+        }
+    }
 
     if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
     {
@@ -1698,12 +1720,21 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     TArray<FTransform> GritBoxXforms;
     TArray<FTransform> AvFenceXforms;
     TArray<FTransform> IcicleXforms;
+    TArray<FTransform> WanderwegXforms;
+    TArray<FTransform> PostAutoXforms;
+    TArray<FTransform> FountainXforms;
+    TArray<FTransform> OrtstafelXforms;
+    TArray<FTransform> LampPoolXforms;
 
     double LastBollardDistM = -1000.0;
     double LastStreetlightDistM = -1000.0;
     double LastSnowPoleDistM = -1000.0;
     double LastGritBoxDistM = -1000.0;
     double LastAvFenceDistM = -1000.0;
+    double LastWanderwegDistM = -1000.0;
+    double LastPostAutoDistM = -1000.0;
+    double LastFountainDistM = -1000.0;
+    double LastOrtstafelDistM = -1000.0;
     int32 LastVelolandBlock = -1;
     int32 LastKmStoneBlock = -1;
 
@@ -1760,6 +1791,64 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
                 // Mesh arm extends +Y: on right side (+1), face -Fwd so +Y points inward across roadway; on left side (-1), face +Fwd!
                 const FRotator LampRot = (LampSide > 0.0f) ? (-Fwd2D).Rotation() : Fwd2D.Rotation();
                 StreetlightXforms.Add(FTransform(LampRot, LampBase - FVector(0, 0, 12.0f), FVector(1.0f)));
+                // Warm translucent ground light pool directly under the streetlight luminaire (glows at dusk/night via SnowParams.w)
+                const FVector PoolPos = C + R * (LampSide * FMath::Max(40.0f, HalfW * 0.45f)) + FVector(0, 0, 6.0f);
+                LampPoolXforms.Add(FTransform(FRotator::ZeroRotator, PoolPos, FVector(6.4f, 6.4f, 1.0f)));
+            }
+        }
+
+        // 1g. Non-Winter Phase 3 Swiss Village Vernacular: Ortstafeln, PostAuto Haltestellen, Dorfbrunnen & Wanderweg posts!
+        if (!bIsBridgeOrTunnel)
+        {
+            const bool bUrbanHere = ((St.LandcoverLeft & 0x04) != 0 || (St.LandcoverRight & 0x04) != 0) && St.ElevationM < 1550.0;
+            const bool bUrbanPrev = (i > 0) && (((CurrentRoute.Stations[i - 1].LandcoverLeft & 0x04) != 0) || ((CurrentRoute.Stations[i - 1].LandcoverRight & 0x04) != 0));
+            const FVector Fwd2D = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
+
+            // Blue Swiss village entry Ortstafel at village thresholds (or spaced cleanly inside long urban routes)
+            if (bUrbanHere && ((!bUrbanPrev && StDistM - LastOrtstafelDistM >= 550.0) || (StDistM - LastOrtstafelDistM >= 1350.0)))
+            {
+                const FVector SignPos = C + R * (HalfW + 108.0f);
+                if (!IsNearAnySideRoad(SignPos, 240.0f) && !IsPointInOrNearWater(SignPos, 250.0f))
+                {
+                    LastOrtstafelDistM = StDistM;
+                    OrtstafelXforms.Add(FTransform((-Fwd2D).Rotation(), SignPos - FVector(0, 0, 10.0f), FVector(1.0f)));
+                }
+            }
+
+            // Iconic yellow Swiss PostAuto bus shelter (Haltestelle) along village streets
+            if (bUrbanHere && StDistM - LastPostAutoDistM >= 460.0)
+            {
+                const float ShSide = ((St.LandcoverLeft & 0x04) != 0 && (FMath::FloorToInt(StDistM / 460.0) % 2 == 1)) ? -1.0f : 1.0f;
+                const FVector ShPos = C + R * (ShSide * (HalfW + 245.0f));
+                if (!IsNearAnySideRoad(ShPos, 320.0f) && !IsTooCloseToAnyRoad(ShPos, i, 150.0f) && !IsPointInOrNearWater(ShPos, 360.0f))
+                {
+                    LastPostAutoDistM = StDistM;
+                    PostAutoXforms.Add(FTransform((-R * ShSide).Rotation(), ShPos - FVector(0, 0, 10.0f), FVector(1.0f)));
+                }
+            }
+
+            // Traditional carved granite Swiss Dorfbrunnen village fountain (staggered away from bus shelters)
+            if (bUrbanHere && StDistM - LastFountainDistM >= 520.0 && FMath::Abs(StDistM - LastPostAutoDistM) > 95.0)
+            {
+                const float FtnSide = ((St.LandcoverLeft & 0x04) != 0) ? -1.0f : 1.0f;
+                const FVector FtnPos = C + R * (FtnSide * (HalfW + 195.0f));
+                if (!IsNearAnySideRoad(FtnPos, 280.0f) && !IsTooCloseToAnyRoad(FtnPos, i, 130.0f) && !IsPointInOrNearWater(FtnPos, 320.0f))
+                {
+                    LastFountainDistM = StDistM;
+                    FountainXforms.Add(FTransform((-R * FtnSide).Rotation(), FtnPos - FVector(0, 0, 8.0f), FVector(1.0f)));
+                }
+            }
+
+            // Classic Swiss yellow Wanderweg / red-white-red Bergwanderweg hiking signpost along rural trails & pass climbs
+            if (StDistM >= 80.0 && StDistM - LastWanderwegDistM >= 360.0)
+            {
+                const float WSide = (FMath::FloorToInt(StDistM / 360.0) % 2 == 0) ? 1.0f : -1.0f;
+                const FVector WPos = C + R * (WSide * (HalfW + 96.0f));
+                if (!IsNearAnySideRoad(WPos, 210.0f) && !IsPointInOrNearWater(WPos, 220.0f))
+                {
+                    LastWanderwegDistM = StDistM;
+                    WanderwegXforms.Add(FTransform((-Fwd2D).Rotation(), WPos - FVector(0, 0, 10.0f), FVector(1.0f)));
+                }
             }
         }
 
@@ -2010,6 +2099,11 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     ApplyISM(GritBoxes, GritBoxXforms);
     ApplyISM(AvalancheFences, AvFenceXforms);
     ApplyISM(IcicleClusters, IcicleXforms);
+    ApplyISM(WanderwegPosts, WanderwegXforms);
+    ApplyISM(PostAutoShelters, PostAutoXforms);
+    ApplyISM(VillageFountains, FountainXforms);
+    ApplyISM(OrtstafelSigns, OrtstafelXforms);
+    ApplyISM(StreetlampPools, LampPoolXforms);
     if (CurrentSnowDepthM > 0.10f)
     {
         static int32 sLastPoles = -1, sLastGrit = -1, sLastAv = -1;

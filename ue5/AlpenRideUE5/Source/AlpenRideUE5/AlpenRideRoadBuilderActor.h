@@ -115,6 +115,25 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
     TObjectPtr<UInstancedStaticMeshComponent> IcicleClusters;
 
+    // Non-Winter Phase 3 authentic Swiss roadscape & village vernacular
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Vernacular")
+    TObjectPtr<UInstancedStaticMeshComponent> WanderwegPosts;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Vernacular")
+    TObjectPtr<UInstancedStaticMeshComponent> PostAutoShelters;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Vernacular")
+    TObjectPtr<UInstancedStaticMeshComponent> VillageFountains;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Vernacular")
+    TObjectPtr<UInstancedStaticMeshComponent> OrtstafelSigns;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Vernacular")
+    TObjectPtr<UInstancedStaticMeshComponent> StreetlampPools;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
+    TObjectPtr<UMaterialInterface> StreetlampPoolMaterial;
+
     // Materials
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AlpenRide|Materials")
     TObjectPtr<UMaterialInterface> AsphaltMaterial;

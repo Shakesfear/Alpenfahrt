@@ -94,6 +94,7 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     VineyardRowsISM    = MakeWildlifeISM(TEXT("SwissVineyardRows"), true, 58000);
     SailboatsISM       = MakeWildlifeISM(TEXT("SwissLakeSailboats"), true, 260000);
     LakeSteamersISM    = MakeWildlifeISM(TEXT("SwissLakeSteamers"), true, 360000);
+    MaiensassBarnsISM  = MakeWildlifeISM(TEXT("SwissMaiensassBarns"), true, 95000);
 
     // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -395,6 +396,13 @@ void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
             LakeSteamersISM->SetStaticMesh(SteamMesh);
         }
     }
+    if (MaiensassBarnsISM)
+    {
+        if (UStaticMesh* BarnMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissMaiensassBarn.SM_SwissMaiensassBarn")))
+        {
+            MaiensassBarnsISM->SetStaticMesh(BarnMesh);
+        }
+    }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenWildlife] Loaded sculpted cows (stand=%d graze=%d rest=%d) & sheep (stand=%d graze=%d) with Fleckvieh/Holstein/Blacknose breeds!"),
         CowStand ? 1 : 0, CowGraze ? 1 : 0, CowRest ? 1 : 0, ShpStand ? 1 : 0, ShpGraze ? 1 : 0);
@@ -426,6 +434,7 @@ void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
     ClearOne(VineyardRowsISM);
     ClearOne(SailboatsISM);
     ClearOne(LakeSteamersISM);
+    ClearOne(MaiensassBarnsISM);
 }
 
 void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
@@ -884,6 +893,7 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     AgriSlotsProbed.Reset();
     HayBaleXforms.Reset();
     VineyardXforms.Reset();
+    MaiensassXforms.Reset();
     LakeBoats.Reset();
     bAgriInstancesDirty = true;
     bHasTrackedRoadOrigin = false;
@@ -927,6 +937,7 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         AgriSlotsProbed.Reset();
         HayBaleXforms.Reset();
         VineyardXforms.Reset();
+        MaiensassXforms.Reset();
         LakeBoats.Reset();
         bAgriInstancesDirty = true;
         ClearAllWildlifeInstances();
@@ -1539,21 +1550,22 @@ void AAlpenRideLivingWorldActor::UpdateAgriculturalProps()
             FString RoadClass, Surface, Structure;
             double EleM = 500.0;
             if (!RB->SampleRouteFrame(SlotDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM)) continue;
-            if (Structure == TEXT("tunnel") || Structure == TEXT("bridge") || EleM > 1150.0)
+            if (Structure == TEXT("tunnel") || Structure == TEXT("bridge") || EleM > 1900.0)
             {
                 AgriSlotsProbed.Add(Slot);
                 continue;
             }
 
             const float Side = ((Slot & 1) == 0) ? -1.0f : 1.0f;
-            const float LatM = 13.5f + ((Slot * 17) % 14);
+            const bool bWantBarnSlot = (EleM >= 460.0 && EleM <= 1900.0 && (Slot % 4) == 2 && MaiensassXforms.Num() < 26);
+            const float LatM = bWantBarnSlot ? (24.0f + ((Slot * 13) % 22)) : (13.5f + ((Slot * 17) % 14));
             const FVector Probe = Pos + Right * (Side * LatM * 100.0f);
             ++Traces;
             FHitResult Hit;
             if (!AlpenRideMath::TraceVisibleTerrain(
                     World, ACesium3DTileset::StaticClass(),
                     Probe + FVector(0.0, 0.0, 4500.0), Probe - FVector(0.0, 0.0, 4500.0),
-                    Pos.Z, 1200.0, QP, Hit, true))
+                    Pos.Z, 1600.0, QP, Hit, true))
             {
                 continue;
             }
@@ -1565,6 +1577,15 @@ void AAlpenRideLivingWorldActor::UpdateAgriculturalProps()
             }
 
             const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
+            if (bWantBarnSlot && Normal.Z >= 0.72f)
+            {
+                // Face rustic Alpine Maiensaess barn cleanly down-slope / toward the road!
+                const FVector FaceRoad = (-Right * Side).GetSafeNormal2D();
+                MaiensassXforms.Add(FTransform(FaceRoad.Rotation(), Hit.Location - FVector(0.0, 0.0, 12.0f), FVector(0.92f + (Slot % 3) * 0.08f)));
+                bAgriInstancesDirty = true;
+                continue;
+            }
+            if (EleM > 1150.0) continue;
             const bool bWantVineyard = (EleM < 760.0) && (Normal.Z >= 0.78f && Normal.Z <= 0.965f) && ((Slot % 3) == 1);
             if (bWantVineyard && VineyardXforms.Num() < 64)
             {
@@ -1614,6 +1635,11 @@ void AAlpenRideLivingWorldActor::UpdateAgriculturalProps()
         if (bShowHay && HayBaleXforms.Num() > 0) HayBalesISM->AddInstances(HayBaleXforms, false);
         VineyardRowsISM->ClearInstances();
         if (bShowVines && VineyardXforms.Num() > 0) VineyardRowsISM->AddInstances(VineyardXforms, false);
+        if (MaiensassBarnsISM)
+        {
+            MaiensassBarnsISM->ClearInstances();
+            if (MaiensassXforms.Num() > 0) MaiensassBarnsISM->AddInstances(MaiensassXforms, false);
+        }
     }
 }
 
