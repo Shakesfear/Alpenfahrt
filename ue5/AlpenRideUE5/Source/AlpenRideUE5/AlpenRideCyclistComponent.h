@@ -152,6 +152,9 @@ public:
     /** Switches cyclist into crisp translucent holographic cyan Fresnel PR Ghost mode! */
     void SetGhostHologramMode(bool bGhost);
 
+    /** Forces full-detail LOD0 on the player cyclist so orbiting Drone cameras never pop/flicker LODs. */
+    void SetForceHeroLod(bool bForce);
+
     /** Selects one of the 4 Swiss bike archetypes (AeroRoad, AlpineClimber, SwissGravel, TimeTrial) and rebuilds bike meshes. */
     void SetBikeArchetype(EBikeArchetype InArchetype);
     EBikeArchetype GetBikeArchetype() const { return BikeArchetype; }

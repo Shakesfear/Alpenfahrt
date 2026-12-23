@@ -352,14 +352,15 @@ def build_cyclist():
     eye_r      = b_head("eye.R")
 
     clav_l_h   = b_head("clavicle.L")
-    sh_l       = b_head("upperarm01.L")
+    # True anatomical glenohumeral joint ball (slightly inboard of MakeHuman's mid-deltoid upperarm01)
+    sh_l       = b_head("upperarm01.L").lerp(b_tail("clavicle.L"), 0.28)
     el_l       = b_head("lowerarm01.L")
     wr_l       = b_head("wrist.L")
     idx_l_h    = b_head("finger2-1.L")
     idx_l_t    = b_tail("finger2-3.L")
 
     clav_r_h   = b_head("clavicle.R")
-    sh_r       = b_head("upperarm01.R")
+    sh_r       = b_head("upperarm01.R").lerp(b_tail("clavicle.R"), 0.28)
     el_r       = b_head("lowerarm01.R")
     wr_r       = b_head("wrist.R")
     idx_r_h    = b_head("finger2-1.R")
@@ -471,8 +472,8 @@ def build_cyclist():
         # Head & Face (keep 100% pure sculpted facial skin above throat!)
         if z >= 1.545:
             return MAT_IDX["MatSkin"]
-        # Neck zone (bare skin in summer, fleece Buff in winter!)
-        if z >= 1.488 and ay < 0.088:
+        # Neck zone (tight radius ay < 0.068 above collar so zero skin triangles peek at collarbone!)
+        if z >= 1.500 and ay < 0.068:
             return MAT_IDX["MatNeckBuff"]
 
         # Arms & Hands — STRICTLY test proximity to arm bone segments so hip trochanters NEVER get hit!
@@ -593,6 +594,23 @@ def build_cyclist():
                 tmp[k] = 0.25 * env_x[k - 1] + 0.50 * env_x[k] + 0.25 * env_x[k + 1]
             env_x = tmp
 
+        # Compute posterior glute-cheek envelope (Z=0.75..1.05) so cycling bib shorts stretch FLAT & smooth across glutes
+        # (eliminates deep/high vertical gluteal cleft crease completely — authentic chamois-padded cycling shorts!)
+        n_glute = 24
+        gz_lo, gz_hi = 0.75, 1.05
+        glute_min_x = [0.0] * n_glute
+        for i in range(n_body):
+            p = pts_arr[i]
+            if gz_lo <= p.z <= gz_hi and p.x < -0.02 and 0.035 <= abs(p.y) <= 0.145:
+                gi = max(0, min(n_glute - 1, int((p.z - gz_lo) / (gz_hi - gz_lo) * n_glute)))
+                if p.x < glute_min_x[gi]:
+                    glute_min_x[gi] = p.x
+        for _ in range(3):
+            tmp = glute_min_x[:]
+            for k in range(1, n_glute - 1):
+                tmp[k] = 0.25 * glute_min_x[k - 1] + 0.50 * glute_min_x[k] + 0.25 * glute_min_x[k + 1]
+            glute_min_x = tmp
+
         # 2. Apply loose breathable garment ease across jersey, sleeves, and bibs
         for i in range(n_body):
             if not vert_garment_hit[i] or base_pts[i].z >= 1.50:
@@ -628,18 +646,29 @@ def build_cyclist():
                         w_lat = math.exp(-(((bz - 1.12) / 0.085) ** 2))
                         p.y *= (1.0 + 0.075 * w_lat)
             elif 0.60 <= bz < 1.00:
-                # Comfortable cycling bib shorts ease (+3.8 mm) + smooth chamois drape over pelvis/glutes
+                # Comfortable cycling bib shorts ease (+3.8 mm)
                 p += nrm.normalized() * 0.0038
-                if 0.76 <= bz <= 0.96 and p.x < -0.04 and bay < 0.065:
-                    cleft_fill = math.exp(-((bay / 0.036) ** 2)) * 0.0115
-                    p.x -= cleft_fill
             else:
                 # Sleeves / gloves / socks
                 p += nrm.normalized() * (0.0042 if bz > 1.0 else 0.0018)
 
+            # Convex flat-panel Lycra + chamois bridge across posterior gluteal cleft & upper sacrum (Z=0.76..1.05)!
+            if gz_lo <= bz <= gz_hi and p.x < -0.01 and bay < 0.115:
+                gf = (bz - gz_lo) / (gz_hi - gz_lo) * (n_glute - 1)
+                g0 = max(0, min(n_glute - 2, int(gf)))
+                gt = gf - g0
+                gx = glute_min_x[g0] * (1.0 - gt) + glute_min_x[g0 + 1] * gt
+                if gx < -0.03:
+                    # Stretches tautly across center cleft from lower seat up to waistband (zero high vertical crack!)
+                    cleft_mask = smoothstep(0.76, 0.81, bz) * (1.0 - smoothstep(1.00, 1.05, bz)) * (1.0 - smoothstep(0.072, 0.115, bay))
+                    # Smooth continuous convex rear shorts surface bridging cheek-to-cheek (zero center dip!)
+                    target_rear_x = gx - 0.0025 * (1.0 - (bay / 0.115) ** 2)
+                    if p.x > target_rear_x:
+                        p.x = p.x * (1.0 - cleft_mask) + target_rear_x * cleft_mask
+
             pts_arr[i] = p
 
-        # 3. Clean fabric smoothing passes across jersey & bibs
+        # 3. Clean fabric smoothing passes across jersey & bibs (strong rear smoothing for flat chamois bib shorts!)
         for _ in range(6):
             nxt = {}
             for vi in torso_jersey_ids:
@@ -653,14 +682,15 @@ def build_cyclist():
             for vi, co in nxt.items():
                 pts_arr[vi] = co
 
-        for _ in range(3):
+        for _ in range(8):
             nxt = {}
             for vi in bib_drape_ids:
                 nbrs = body_nbrs[vi]
                 if not nbrs:
                     continue
                 avg = sum((pts_arr[nb] for nb in nbrs), Vector()) / len(nbrs)
-                nxt[vi] = pts_arr[vi].lerp(avg, 0.42)
+                is_rear_cleft = (pts_arr[vi].x < -0.02 and abs(base_pts[vi].y) < 0.11 and base_pts[vi].z > 0.78)
+                nxt[vi] = pts_arr[vi].lerp(avg, 0.78 if is_rear_cleft else 0.38)
             for vi, co in nxt.items():
                 pts_arr[vi] = co
 
@@ -708,14 +738,14 @@ def build_cyclist():
         mat_idx=MAT_IDX["MatHair"], uv_layer=uv_layer, part_tag=7, tag_layer=tag_layer
     )
 
-    # C. Sculpted Athletic Ponytail (tag=8, toggled cleanly by PonytailShow morph!)
+    # C. Sculpted Athletic Ponytail (tag=8, fuller silhouette toggled cleanly by PonytailShow morph!)
     pt_rings = [
-        (pt_root + Vector(( 0.012, 0.0,  0.004)), Vector((0.35, 0.0, 0.94)), Vector((0.0, 1.0, 0.0)), 0.014, 0.014, 0.016),
-        (pt_root + Vector((-0.016, 0.0,  0.002)), Vector((0.20, 0.0, 0.98)), Vector((0.0, 1.0, 0.0)), 0.021, 0.022, 0.023),
-        (pt_root + Vector((-0.052, 0.0, -0.020)), Vector((0.52, 0.0, 0.85)), Vector((0.0, 1.0, 0.0)), 0.025, 0.025, 0.026),
-        (pt_root + Vector((-0.092, 0.0, -0.058)), Vector((0.68, 0.0, 0.73)), Vector((0.0, 1.0, 0.0)), 0.021, 0.021, 0.022),
-        (pt_root + Vector((-0.130, 0.0, -0.104)), Vector((0.76, 0.0, 0.65)), Vector((0.0, 1.0, 0.0)), 0.013, 0.013, 0.014),
-        (pt_root + Vector((-0.155, 0.0, -0.145)), Vector((0.82, 0.0, 0.57)), Vector((0.0, 1.0, 0.0)), 0.004, 0.004, 0.004),
+        (pt_root + Vector(( 0.012, 0.0,  0.004)), Vector((0.35, 0.0, 0.94)), Vector((0.0, 1.0, 0.0)), 0.017, 0.017, 0.019),
+        (pt_root + Vector((-0.016, 0.0,  0.002)), Vector((0.20, 0.0, 0.98)), Vector((0.0, 1.0, 0.0)), 0.026, 0.027, 0.028),
+        (pt_root + Vector((-0.054, 0.0, -0.020)), Vector((0.52, 0.0, 0.85)), Vector((0.0, 1.0, 0.0)), 0.031, 0.031, 0.033),
+        (pt_root + Vector((-0.096, 0.0, -0.060)), Vector((0.68, 0.0, 0.73)), Vector((0.0, 1.0, 0.0)), 0.027, 0.027, 0.028),
+        (pt_root + Vector((-0.136, 0.0, -0.108)), Vector((0.76, 0.0, 0.65)), Vector((0.0, 1.0, 0.0)), 0.017, 0.017, 0.018),
+        (pt_root + Vector((-0.164, 0.0, -0.150)), Vector((0.82, 0.0, 0.57)), Vector((0.0, 1.0, 0.0)), 0.006, 0.006, 0.006),
     ]
     add_lofted_part(bm, pt_rings, 12, MAT_IDX["MatHair"], uv_layer, 8, tag_layer)
 

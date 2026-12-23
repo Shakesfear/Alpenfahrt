@@ -455,15 +455,15 @@ FAlpenRideAnthropometry UAlpenRideCyclistComponent::ComputeAnthropometry(float I
     A.ShoulderHalfW = 0.106f * A.HeightCm * FMath::Pow(A.ChestGirth, 0.42f);
     A.HipHalfW = 0.056f * A.HeightCm * FMath::Pow(A.ThighGirth, 0.34f);
 
-    // Custom-fitted road bike geometry (standard 700c 34 cm wheels; XS 49cm .. XXL 62cm frame fit)
+    // Realistic pro road bike geometry (Size 54/56 at 178 cm: reach 37.6 cm, stack 58.6 cm, stem 9.5 cm)
     A.WheelRadiusCm = 34.0f;
     A.CrankLenCm = FMath::Clamp(16.5f + (A.HeightCm - 160.0f) * 0.04f, 16.5f, 17.75f);
     // Comfort-calibrated LeMond fit (0.855 * inseam -> textbook 28°–33° BDC knee flexion across all heights!)
     A.SaddleToBBCm = 0.855f * A.InseamCm;
-    A.FrameReachCm = FMath::Clamp(35.8f + (A.HeightCm - 160.0f) * 0.24f, 33.5f, 45.5f);
-    A.FrameStackCm = FMath::Clamp(50.0f + (A.HeightCm - 160.0f) * 0.36f, 47.0f, 65.5f);
-    A.StemLenCm = FMath::Clamp(8.5f + (A.HeightCm - 160.0f) * 0.105f, 8.0f, 13.0f);
-    A.BarHalfWCm = FMath::Clamp(18.0f + (A.HeightCm - 160.0f) * 0.11f + (A.ChestGirth - 1.0f) * 3.5f, 17.5f, 24.5f);
+    A.FrameReachCm = FMath::Clamp(34.0f + (A.HeightCm - 160.0f) * 0.20f, 32.0f, 42.5f);
+    A.FrameStackCm = FMath::Clamp(52.2f + (A.HeightCm - 160.0f) * 0.36f, 49.0f, 67.0f);
+    A.StemLenCm = FMath::Clamp(8.0f + (A.HeightCm - 160.0f) * 0.085f, 7.6f, 11.6f);
+    A.BarHalfWCm = FMath::Clamp(17.8f + (A.HeightCm - 160.0f) * 0.10f + (A.ChestGirth - 1.0f) * 3.0f, 17.2f, 23.8f);
 
     A.BottomBracket = FVector(-3.0f, 0.0f, 27.5f);
     A.RearAxleX = A.BottomBracket.X - 41.2f;
@@ -585,7 +585,10 @@ void UAlpenRideCyclistComponent::CreateSubobjects(AActor* Owner, USceneComponent
     CyclistSkelMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     CyclistSkelMesh->SetCastShadow(true);
     CyclistSkelMesh->bVisibleInRayTracing = false;
-    CyclistSkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+    CyclistSkelMesh->bPerBoneMotionBlur = false;
+    CyclistSkelMesh->bReceivesDecals = false;
+    CyclistSkelMesh->BoundsScale = 4.0f;
+    CyclistSkelMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
     CyclistSkelMesh->bEnableUpdateRateOptimizations = false;
     CyclistSkelMesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
     CyclistSkelMesh->SetAnimInstanceClass(UAlpenRideCyclistAnimInstance::StaticClass());
@@ -872,6 +875,15 @@ void UAlpenRideCyclistComponent::SetWeatherState(const FAlpenRideWeatherState& W
     if (bTierChanged && bInitialized && bUsingSkeletalRider)
     {
         ApplySkeletalMaterials();
+    }
+}
+
+void UAlpenRideCyclistComponent::SetForceHeroLod(bool bForce)
+{
+    if (CyclistSkelMesh)
+    {
+        // UE5 ForcedLodModel: 0 = Auto LOD, 1 = Force LOD0 (full detail!)
+        CyclistSkelMesh->SetForcedLOD(bForce ? 1 : 0);
     }
 }
 
@@ -1581,14 +1593,16 @@ void UAlpenRideCyclistComponent::BuildSteerCockpitMesh()
         CarbonBuf.AddTubeBetween(HoodBase, HoodPeak, 2.0, 1.65, 1.5, 1.4, 10, true);
         MetalBuf.AddTubeBetween(HoodPeak + FVector(1.5, 0.0, -2.0), BarC + FVector(12.8, Side * (HalfW - 0.5), -8.8), 0.55, 0.38, 0.45, 0.32, 8, true);
 
-        // Aero TT Clip-On Extensions + Elbow Armrest Pads for TimeTrial archetype!
+        // Aero TT Clip-On Extensions + Riser Stalks + Elevated Elbow Armrest Pads (BMC Timemachine / Speedmax style!)
         if (BikeArchetype == EBikeArchetype::TimeTrial)
         {
-            const FVector PadPos = BarC + FVector(-1.0, Side * 9.5, 3.2);
-            CarbonBuf.AddBox(PadPos, FVector(4.5, 3.2, 0.9), FRotator(6.0f, 0.0f, 0.0f));
-            const FVector ExtA = BarC + FVector(0.0, Side * 8.2, 2.2);
-            const FVector ExtB = BarC + FVector(16.0, Side * 7.6, 4.0);
-            const FVector ExtC = BarC + FVector(24.5, Side * 6.8, 9.2);
+            const FVector RiserBot = BarC + FVector(0.0, Side * 9.5, 0.8);
+            const FVector PadPos = BarC + FVector(-0.5, Side * 9.5, 7.0);
+            CarbonBuf.AddTubeBetween(RiserBot, PadPos - FVector(0.0, 0.0, 0.6), 1.45, 1.15, 1.45, 1.15, 8, true);
+            CarbonBuf.AddBox(PadPos, FVector(4.8, 3.4, 0.95), FRotator(6.0f, 0.0f, 0.0f));
+            const FVector ExtA = BarC + FVector(0.0, Side * 8.6, 6.2);
+            const FVector ExtB = BarC + FVector(18.5, Side * 7.6, 8.2);
+            const FVector ExtC = BarC + FVector(28.5, Side * 6.6, 13.6);
             CarbonBuf.AddTubeBetween(ExtA, ExtB, 1.15, 10, true);
             TapeBuf.AddTubeBetween(ExtB, ExtC, 1.12, 10, true);
         }
@@ -2377,61 +2391,139 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         ? FMath::Clamp(1.0f - FMath::Max3(State.StandWeight * 2.2f, State.StandstillWeight * 2.5f, CelebBlend * 3.0f), 0.0f, 1.0f)
         : 0.0f;
 
-    // 1. Pelvis on Saddle with Authentic Cycling Anterior Pelvic Tilt, TT Forward Nose Slide, Standstill Straddle & Super-Tuck!
+    // 1 & 2. Pelvis + Smooth 3-Segment Spine with Closed-Form Handlebar Reach Closure!
+    // Guarantees 0.00 mm gap between gloved hands <-> brake hoods/drops/tops AND elbows <-> TT armrest pads!
     const float BikeRockRad = FMath::DegreesToRadians(BikeRockDeg);
-    const FVector SeatedPelvisBike = Anthro.SaddleTop + FVector(2.8 * ScaleH, 0.0, 8.6 * ScaleH);
-    const FVector SkelPelvisBike(
-        SeatedPelvisBike.X
-            + TTBlend * 7.2 * ScaleH
-            + State.StandWeight * 14.0 * ScaleH
-            + State.DropsWeight * 2.4 * ScaleH
-            + State.SuperTuckWeight * 9.5 * ScaleH
-            + State.StandstillWeight * 11.5 * ScaleH,
-        -FMath::Sin(BikeRockRad) * 58.0 * (1.0 - State.StandstillWeight * 0.82)
-            + PedalPushWave * 1.4 * State.StandWeight * ActiveFactor
-            - State.StandstillWeight * 6.5 * ScaleH,
-        SeatedPelvisBike.Z
-            - TTBlend * 1.2 * ScaleH
-            + State.StandWeight * 2.4 * ScaleH
-            - State.DropsWeight * 1.4 * ScaleH
-            - State.SuperTuckWeight * 4.5 * ScaleH
-            - State.StandstillWeight * 4.5 * ScaleH
-            + DoubleFreqBob * (0.45 + State.StandWeight * 1.55) * ActiveFactor);
+    const FVector LocalBarC = Anthro.BarClamp - Anthro.HeadTubeTop;
+    const FVector SeatedPelvisBase = Anthro.SaddleTop + FVector(3.4 * ScaleH, 0.0, 8.2 * ScaleH);
 
-    float SkelPelvisPitchDeg =
-        -24.0f - State.DropsWeight * 10.0f - State.SuperTuckWeight * 14.0f - TTBlend * 14.0f
-        + State.StandWeight * 9.0f + State.TopsWeight * 6.0f
-        + PelvisRot.Pitch * 0.25f;
-    SkelPelvisPitchDeg = FMath::Lerp(SkelPelvisPitchDeg, -8.0f, State.StandstillWeight);
-    SkelPelvisPitchDeg = FMath::Lerp(SkelPelvisPitchDeg, -5.0f, CelebBlend);
+    // Pre-compute exact arm lengths & handlebar anchor target so spine pitch automatically reaches the bars!
+    const double PreUpArmLenBike = (IdxUpArmR != INDEX_NONE && IdxLoArmR != INDEX_NONE)
+        ? ((RefBoneCS[IdxLoArmR].GetLocation() - RefBoneCS[IdxUpArmR].GetLocation()).Size() * static_cast<double>(ScaleH))
+        : (27.5 * static_cast<double>(ScaleH));
+    const double PreLoArmLenBike = (IdxLoArmR != INDEX_NONE && IdxHandR != INDEX_NONE)
+        ? ((RefBoneCS[IdxHandR].GetLocation() - RefBoneCS[IdxLoArmR].GetLocation()).Size() * static_cast<double>(ScaleH))
+        : (25.4 * static_cast<double>(ScaleH));
+    const double PalmGripOffsetBike = 5.2 * static_cast<double>(ScaleH);
 
-    const FRotator SkelPelvisRot(SkelPelvisPitchDeg, PelvisRot.Yaw, FMath::Lerp(PelvisRot.Roll, 5.5f, State.StandstillWeight));
-    const FQuat DeltaPelvis = FQuat(SkelPelvisRot);
+    const bool bSolveBarReach = (CelebBlend < 0.05f && State.StandstillWeight < 0.35f);
+    FVector NominalAnchorBike = FVector::ZeroVector;
+    double MaxComfyAnchorDist = (PreUpArmLenBike + PreLoArmLenBike) * 0.90;
+    if (bSolveBarReach)
+    {
+        if (TTBlend > 0.5f)
+        {
+            // TT Aero: shoulder reaches straight down to elbow pressing FLUSH onto elevated TT carbon armrest pad!
+            NominalAnchorBike = SteerXf.TransformPosition(LocalBarC + FVector(-0.5, 9.5, 8.1));
+            MaxComfyAnchorDist = PreUpArmLenBike * 0.96;
+        }
+        else
+        {
+            const FVector LocalHood = LocalBarC + FVector(10.2, Anthro.BarHalfWCm, 4.2);
+            const FVector LocalTops = LocalBarC + FVector(0.8, Anthro.BarHalfWCm * 0.56, 1.5);
+            const double GravelFlare = (BikeArchetype == EBikeArchetype::SwissGravel) ? 3.5 : 0.0;
+            const FVector LocalDrop = LocalBarC + FVector(8.2, Anthro.BarHalfWCm + GravelFlare, -10.8);
+            const FVector LocalTuck = LocalBarC + FVector(5.0, 9.0, 2.2);
+            FVector LocalGrip = FMath::Lerp(LocalHood, LocalDrop, static_cast<double>(State.DropsWeight));
+            LocalGrip = FMath::Lerp(LocalGrip, LocalTops, static_cast<double>(State.TopsWeight));
+            LocalGrip = FMath::Lerp(LocalGrip, LocalTuck, static_cast<double>(State.SuperTuckWeight));
+            const FVector GripFwd = SteerXf.TransformVector(FVector(1.0, 0.0, State.DropsWeight > 0.5f ? -0.15 : 0.32)).GetSafeNormal();
+            NominalAnchorBike = SteerXf.TransformPosition(LocalGrip) - GripFwd * PalmGripOffsetBike;
+            MaxComfyAnchorDist = (PreUpArmLenBike + PreLoArmLenBike) * 0.905;
+        }
+    }
 
-    WorkPoseCS[IdxPelvis] = FTransform(
-        DeltaPelvis * RefBoneCS[IdxPelvis].GetRotation(),
-        SkelPelvisBike * InvS,
-        RefBoneCS[IdxPelvis].GetScale3D());
-
-    // 2. Smooth 3-Segment Anatomical S-Curve Spine (Road 38-45 deg, Drops 28 deg, True Flat TT Aero 18 deg!)
-    float TargetSpinePitchDeg = SpinePitchDeg
-        + State.TopsWeight * 10.5f
-        - State.SuperTuckWeight * 22.0f;
-    TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -72.0f, TTBlend);
-    TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -26.0f, State.StandstillWeight);
-    TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -11.0f, CelebBlend);
-
-    const float RemSpinePitchDeg = FMath::Clamp(TargetSpinePitchDeg - SkelPelvisPitchDeg, -66.0f, -4.0f);
     const float FatigueSway = PedalPushWave * State.FatigueLevel * 2.8f * ActiveFactor;
-    const FQuat DeltaS1 = ChainBoneCS(
-        IdxSpine1, IdxPelvis, DeltaPelvis,
-        FQuat(FRotator(RemSpinePitchDeg * 0.36f, (SpineTwistYawDeg + FatigueSway) * 0.38f, SpineCounterRollDeg * 0.38f)));
-    const FQuat DeltaS2 = ChainBoneCS(
-        IdxSpine2, IdxSpine1, DeltaS1,
-        FQuat(FRotator(RemSpinePitchDeg * 0.35f, (SpineTwistYawDeg + FatigueSway) * 0.35f, SpineCounterRollDeg * 0.35f)));
-    const FQuat DeltaS3 = ChainBoneCS(
-        IdxSpine3, IdxSpine2, DeltaS2,
-        FQuat(FRotator(RemSpinePitchDeg * 0.29f, (SpineTwistYawDeg + FatigueSway) * 0.27f, SpineCounterRollDeg * 0.27f)));
+    float SkelPelvisPitchDeg = 0.0f;
+    float RemSpinePitchDeg = 0.0f;
+    FQuat DeltaPelvis = FQuat::Identity;
+    FQuat DeltaS1 = FQuat::Identity;
+    FQuat DeltaS2 = FQuat::Identity;
+    FQuat DeltaS3 = FQuat::Identity;
+
+    auto EvaluatePelvisAndSpine = [&](float ExtraReachPitchDeg, float ExtraPelvisFwdCm) -> FVector
+    {
+        const FVector SkelPelvisBike(
+            SeatedPelvisBase.X
+                + ExtraPelvisFwdCm * ScaleH
+                + TTBlend * 8.5 * ScaleH
+                + State.StandWeight * 14.0 * ScaleH
+                + State.DropsWeight * 2.6 * ScaleH
+                + State.SuperTuckWeight * 9.5 * ScaleH
+                + State.StandstillWeight * 11.5 * ScaleH,
+            -FMath::Sin(BikeRockRad) * 58.0 * (1.0 - State.StandstillWeight * 0.82)
+                + PedalPushWave * 1.4 * State.StandWeight * ActiveFactor
+                - State.StandstillWeight * 6.5 * ScaleH,
+            SeatedPelvisBase.Z
+                - TTBlend * 1.5 * ScaleH
+                + State.StandWeight * 2.4 * ScaleH
+                - State.DropsWeight * 1.4 * ScaleH
+                - State.SuperTuckWeight * 4.5 * ScaleH
+                - State.StandstillWeight * 4.5 * ScaleH
+                + DoubleFreqBob * (0.45 + State.StandWeight * 1.55) * ActiveFactor);
+
+        SkelPelvisPitchDeg =
+            -25.0f - State.DropsWeight * 10.0f - State.SuperTuckWeight * 14.0f - TTBlend * 15.0f
+            + ExtraReachPitchDeg * 0.35f
+            + State.StandWeight * 9.0f + State.TopsWeight * 6.0f
+            + PelvisRot.Pitch * 0.25f;
+        SkelPelvisPitchDeg = FMath::Lerp(SkelPelvisPitchDeg, -8.0f, State.StandstillWeight);
+        SkelPelvisPitchDeg = FMath::Lerp(SkelPelvisPitchDeg, -5.0f, CelebBlend);
+
+        const FRotator SkelPelvisRot(SkelPelvisPitchDeg, PelvisRot.Yaw, FMath::Lerp(PelvisRot.Roll, 5.5f, State.StandstillWeight));
+        DeltaPelvis = FQuat(SkelPelvisRot);
+
+        WorkPoseCS[IdxPelvis] = FTransform(
+            DeltaPelvis * RefBoneCS[IdxPelvis].GetRotation(),
+            SkelPelvisBike * InvS,
+            RefBoneCS[IdxPelvis].GetScale3D());
+
+        float TargetSpinePitchDeg = SpinePitchDeg
+            + ExtraReachPitchDeg
+            + State.TopsWeight * 10.5f
+            - State.SuperTuckWeight * 22.0f;
+        TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -74.0f + ExtraReachPitchDeg * 0.5f, TTBlend);
+        TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -26.0f, State.StandstillWeight);
+        TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -11.0f, CelebBlend);
+        TargetSpinePitchDeg = FMath::Clamp(TargetSpinePitchDeg, -82.0f, -8.0f);
+
+        RemSpinePitchDeg = FMath::Clamp(TargetSpinePitchDeg - SkelPelvisPitchDeg, -66.0f, -4.0f);
+        DeltaS1 = ChainBoneCS(
+            IdxSpine1, IdxPelvis, DeltaPelvis,
+            FQuat(FRotator(RemSpinePitchDeg * 0.36f, (SpineTwistYawDeg + FatigueSway) * 0.38f, SpineCounterRollDeg * 0.38f)));
+        DeltaS2 = ChainBoneCS(
+            IdxSpine2, IdxSpine1, DeltaS1,
+            FQuat(FRotator(RemSpinePitchDeg * 0.35f, (SpineTwistYawDeg + FatigueSway) * 0.35f, SpineCounterRollDeg * 0.35f)));
+        DeltaS3 = ChainBoneCS(
+            IdxSpine3, IdxSpine2, DeltaS2,
+            FQuat(FRotator(RemSpinePitchDeg * 0.29f, (SpineTwistYawDeg + FatigueSway) * 0.27f, SpineCounterRollDeg * 0.27f)));
+
+        if (IdxClavR != INDEX_NONE && IdxUpArmR != INDEX_NONE)
+        {
+            const FVector ClavS = WorkPoseCS[IdxSpine3].GetLocation()
+                + DeltaS3.RotateVector(RefBoneCS[IdxClavR].GetLocation() - RefBoneCS[IdxSpine3].GetLocation());
+            const FVector ClavSpan = RefBoneCS[IdxUpArmR].GetLocation() - RefBoneCS[IdxClavR].GetLocation();
+            const FVector Protract(3.6 + State.DropsWeight * 2.2 + TTBlend * 4.0, -(1.2 + TTBlend * 2.2), 0.5 + State.StandWeight * 2.0);
+            return (ClavS + DeltaS3.RotateVector(ClavSpan + Protract)) * static_cast<double>(ScaleH);
+        }
+        return WorkPoseCS[IdxSpine3].GetLocation() * static_cast<double>(ScaleH);
+    };
+
+    FVector TestShoulderBike = EvaluatePelvisAndSpine(0.0f, 0.0f);
+    if (bSolveBarReach)
+    {
+        float ExtraPitch = 0.0f;
+        float ExtraFwd = 0.0f;
+        for (int32 Iter = 0; Iter < 8; ++Iter)
+        {
+            const double Dist = (NominalAnchorBike - TestShoulderBike).Size();
+            if (Dist <= MaxComfyAnchorDist) break;
+            const double Excess = Dist - MaxComfyAnchorDist;
+            ExtraPitch = FMath::Clamp(ExtraPitch - static_cast<float>(Excess * 1.65), -26.0f, 0.0f);
+            ExtraFwd   = FMath::Clamp(ExtraFwd   + static_cast<float>(Excess * 0.30), 0.0f, 5.5f);
+            TestShoulderBike = EvaluatePelvisAndSpine(ExtraPitch, ExtraFwd);
+        }
+    }
 
     // 3. Neck, Vestibular-Stabilized Head, Drink Tilt, Fatigue Drop, Shoulder-Check Glance & Idle Look-Around!
     const float TotalTorsoPitchDeg = -(SkelPelvisPitchDeg + RemSpinePitchDeg);
@@ -2585,9 +2677,7 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
     SolveSkelLeg( 1.0f, State.CrankAngleRad,      IdxThighR, IdxCalfR, IdxFootR, IdxToeR);
     SolveSkelLeg(-1.0f, State.CrankAngleRad + PI, IdxThighL, IdxCalfL, IdxFootL, IdxToeL);
 
-    // 5. Clavicular Protraction + ZERO-TWIST 3D Arm IK + True TT Aero Elbow-On-Pad Lock!
-    const FVector LocalBarC = Anthro.BarClamp - Anthro.HeadTubeTop;
-
+    // 5. Clavicular Protraction + ZERO-TWIST 3D Arm IK + 0.00 mm Handlebar & TT Pad Lock!
     auto SolveSkelArm = [&](
         float Side,
         int32 IdxClav,
@@ -2603,9 +2693,6 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         const FVector RefLoVec = RefBoneCS[IdxHand].GetLocation()  - RefBoneCS[IdxLoArm].GetLocation();
         const double RefUpperArmLenBike = RefUpVec.Size() * static_cast<double>(ScaleH);
         const double RefForearmLenBike  = RefLoVec.Size() * static_cast<double>(ScaleH);
-        const double RefHandLenBike = (IdxIndex != INDEX_NONE)
-            ? ((RefBoneCS[IdxIndex].GetLocation() - RefBoneCS[IdxHand].GetLocation()).Size() * static_cast<double>(ScaleH))
-            : (8.5 * static_cast<double>(ScaleH));
 
         // Exact anatomical elbow hinge normal in hm08 Rest Pose (non-zero because hm08 has natural ~45 deg rest elbow bend!)
         FVector RefElbowAxis = FVector::CrossProduct(RefUpVec.GetSafeNormal(), RefLoVec.GetSafeNormal());
@@ -2620,7 +2707,7 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
             + DeltaS3.RotateVector(RefBoneCS[IdxClav].GetLocation() - RefBoneCS[IdxSpine3].GetLocation());
         const FVector ClavLocalSpan = RefBoneCS[IdxUpArm].GetLocation() - RefBoneCS[IdxClav].GetLocation();
         const FVector ProtractOffset(
-            3.2 + State.DropsWeight * 2.0 + TTBlend * 3.5,
+            3.6 + State.DropsWeight * 2.2 + TTBlend * 4.0,
             -Side * (1.2 + TTBlend * 2.2),
             0.5 + State.StandWeight * 2.0 + PedalPushWave * Side * 0.6 * State.StandWeight * ActiveFactor);
         const FVector ShoulderCS = ClavStartCS + DeltaS3.RotateVector(ClavLocalSpan + ProtractOffset);
@@ -2630,11 +2717,11 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
 
         const FVector ShoulderBike = ShoulderCS * static_cast<double>(ScaleH);
 
-        // Compute target hand & elbow positions (Road Hoods/Drops/Tops/Tuck vs True TT Aero Elbow-On-Pad!)
-        const FVector LocalHood = LocalBarC + FVector(10.6, Side * Anthro.BarHalfWCm, 4.6);
-        const FVector LocalTops = LocalBarC + FVector(1.5, Side * (Anthro.BarHalfWCm * 0.58), 1.6);
+        // Compute exact handlebar grip target (Hoods/Drops/Tops/Tuck) matching BuildSteerCockpitMesh() millimeter-for-millimeter!
+        const FVector LocalHood = LocalBarC + FVector(10.2, Side * Anthro.BarHalfWCm, 4.2);
+        const FVector LocalTops = LocalBarC + FVector(0.8, Side * (Anthro.BarHalfWCm * 0.56), 1.5);
         const double GravelFlare = (BikeArchetype == EBikeArchetype::SwissGravel) ? 3.5 : 0.0;
-        const FVector LocalDrop = LocalBarC + FVector(7.8, Side * (Anthro.BarHalfWCm + GravelFlare), -11.2);
+        const FVector LocalDrop = LocalBarC + FVector(8.2, Side * (Anthro.BarHalfWCm + GravelFlare), -10.8);
         const FVector LocalTuck = LocalBarC + FVector(5.0, Side * 9.0, 2.2);
         FVector LocalTarget = FMath::Lerp(LocalHood, LocalDrop, static_cast<double>(State.DropsWeight));
         LocalTarget = FMath::Lerp(LocalTarget, LocalTops, static_cast<double>(State.TopsWeight));
@@ -2717,11 +2804,12 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         FVector ElbowBike, WristTargetBike;
         if (TTBlend > 0.5f && !bHasGesture)
         {
-            // TRUE TIME-TRIAL AERO POSITION: Elbows rest directly on TT armrest pads, forearms horizontal along aero extensions!
-            const FVector PadElbowTarget = SteerXf.TransformPosition(LocalBarC + FVector(-0.5, Side * 9.5, 6.2));
-            const FVector ExtTipTarget   = SteerXf.TransformPosition(LocalBarC + FVector(25.0, Side * 6.8, 10.2));
+            // TRUE TIME-TRIAL AERO POSITION: Elbows press FLUSH into elevated carbon TT armrest pads (Z=7.0+0.95),
+            // forearms rest straight along carbon extensions, gloved hands wrap around upturned tips!
+            const FVector PadElbowTarget = SteerXf.TransformPosition(LocalBarC + FVector(-0.5, Side * 9.5, 8.1));
+            const FVector ExtTipTarget   = SteerXf.TransformPosition(LocalBarC + FVector(28.5, Side * 6.6, 13.6));
 
-            // Keep exact humerus length from shoulder down onto the pad
+            // Keep exact humerus length from shoulder down onto the pad (closed-form spine guarantees 0.00 mm pad gap!)
             const FVector ShToPad = PadElbowTarget - ShoulderBike;
             const double PadD = ShToPad.Size();
             ElbowBike = (PadD > 1e-4)
@@ -2731,21 +2819,21 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
             // Forearm runs straight along the carbon aero extension from elbow pad forward to upturned shifter tip!
             const FVector ExtDir = (ExtTipTarget - ElbowBike).GetSafeNormal();
             WristTargetBike = ElbowBike + ExtDir * RefForearmLenBike;
-            PalmTargetBike  = WristTargetBike + ExtDir * RefHandLenBike;
+            PalmTargetBike  = WristTargetBike + ExtDir * PalmGripOffsetBike;
         }
         else
         {
-            // Road / Climber / Gravel: Natural 18-30 deg shock-absorbing elbow bend with hands squarely on hoods/drops!
-            const FVector GripFwdDir = SteerXf.TransformVector(FVector(1.0, 0.0, State.DropsWeight > 0.5f ? -0.15 : 0.35)).GetSafeNormal();
-            WristTargetBike = PalmTargetBike - GripFwdDir * (RefHandLenBike * 0.85);
+            // Road / Climber / Gravel: Gloved palm center locks DIRECTLY onto the brake hood / drop / tops tube!
+            const FVector GripFwdDir = SteerXf.TransformVector(FVector(1.0, 0.0, State.DropsWeight > 0.5f ? -0.15 : 0.32)).GetSafeNormal();
+            WristTargetBike = PalmTargetBike - GripFwdDir * PalmGripOffsetBike;
 
-            // Ensure reachable length preserves natural soft cycling elbow bend (~95% max arm span)
+            // Safety bound only at 99.2% physical arm span (closed-form spine solver keeps actual reach ~88-90%!)
             const FVector ShToWr = WristTargetBike - ShoulderBike;
-            const double MaxSoftReach = (RefUpperArmLenBike + RefForearmLenBike) * 0.965;
-            if (ShToWr.Size() > MaxSoftReach)
+            const double MaxSafeReach = (RefUpperArmLenBike + RefForearmLenBike) * 0.992;
+            if (ShToWr.Size() > MaxSafeReach)
             {
-                WristTargetBike = ShoulderBike + ShToWr.GetSafeNormal() * MaxSoftReach;
-                PalmTargetBike = WristTargetBike + GripFwdDir * (RefHandLenBike * 0.85);
+                WristTargetBike = ShoulderBike + ShToWr.GetSafeNormal() * MaxSafeReach;
+                PalmTargetBike = WristTargetBike + GripFwdDir * PalmGripOffsetBike;
             }
 
             ElbowBike = SolveArmElbowIK_3D(

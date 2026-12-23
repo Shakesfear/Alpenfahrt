@@ -201,6 +201,8 @@ export const App: React.FC = () => {
     }
   });
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerTab, setDrawerTab] = useState<'ride' | 'sensors' | 'world' | 'system'>('ride');
+  const [showSavedRides, setShowSavedRides] = useState(false);
   const [showProfiler, setShowProfiler] = useState(false);
   const [showRiderModal, setShowRiderModal] = useState(false);
   const [showWorkoutLibrary, setShowWorkoutLibrary] = useState(false);
@@ -1846,274 +1848,7 @@ export const App: React.FC = () => {
 
         {drawerOpen && (
           <div className="control-drawer glass-panel">
-            {/* Bluetooth Hardware Section: Tacx NEO Bike + Heart Rate Monitor */}
-            <div className="section-title">Bluetooth Sensors (Web BLE)</div>
-            {!bleStatus.supported && (
-              <div className="error-text">
-                Web Bluetooth requires Chrome, Edge, or Brave on desktop/Android.
-              </div>
-            )}
-
-            <div className="ble-device-row">
-              <div className="ble-info">
-                <span
-                  className={`ble-dot ${
-                    trainerConnected
-                      ? 'ok'
-                      : bleStatus.trainer.state === 'reconnecting'
-                        ? 'warn'
-                        : bleStatus.trainer.state === 'error'
-                          ? 'err'
-                          : ''
-                  }`}
-                />
-                <div>
-                  <div className="ble-name">
-                    {bleStatus.trainer.deviceName ?? 'Tacx NEO Bike / Trainer'}
-                  </div>
-                  <div
-                    className="ble-sub"
-                    title={
-                      trainerConnected
-                        ? `Channels: ${bleStatus.trainer.channels.join(', ')} | Packets: ${bleStatus.trainer.packetCount} | Ctrl: ${bleStatus.trainer.controlPointOk ? 'OK' : 'Read-only'} | Last: ${bleStatus.trainer.lastRawHex ?? 'none'}`
-                        : undefined
-                    }
-                  >
-                    {trainerConnected
-                      ? bleStatus.trainer.packetCount === 0
-                        ? `${bleStatus.trainer.channels.join('+') || bleStatus.trainer.protocol.toUpperCase()} · 0 pkts (pedal to wake)`
-                        : `${bleStatus.trainer.powerW} W · ${Math.round(bleStatus.trainer.cadenceRpm)} rpm · ${bleStatus.trainer.activeTelemetrySource.toUpperCase()} (${bleStatus.trainer.packetCount} pkts)${paused ? ' · PAUSED' : ''}`
-                      : bleStatus.trainer.state === 'idle'
-                        ? 'Not connected (Virtual mode)'
-                        : trainerConnecting
-                          ? `${bleStatus.trainer.state} — waiting for Tacx (0 W)`
-                          : bleStatus.trainer.state}
-                  </div>
-                  {(trainerConnected || bleStatus.trainer.state === 'error') &&
-                    (() => {
-                      const d = bleManager.getChannelDebug();
-                      const fmt = (
-                        label: string,
-                        s: { raw: number; w: number | null },
-                        err?: string,
-                      ) =>
-                        err
-                          ? `${label}:ERR`
-                          : s.raw > 0
-                            ? `${label}:${s.w ?? '-'}W(${s.raw})`
-                            : `${label}:0`;
-                      const parts = [
-                        fmt('CPS', d.cps, d.errs.cps),
-                        fmt('FTMS', d.ftms, d.errs.ftms),
-                        fmt('FE-C', d.fec, d.errs.fec),
-                      ];
-                      if (d.ctrlResp) parts.push(`ctrl:${d.ctrlResp}`);
-                      else if (d.errs.ctrl) parts.push('ctrl:ERR');
-                      return (
-                        <div
-                          className="ble-sub"
-                          style={{
-                            fontSize: 10,
-                            opacity: 0.78,
-                            fontFamily: 'ui-monospace, Consolas, monospace',
-                            wordBreak: 'break-word',
-                          }}
-                          title={JSON.stringify(d)}
-                        >
-                          {parts.join(' · ')}
-                        </div>
-                      );
-                    })()}
-                </div>
-              </div>
-              {trainerConnected ? (
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <button
-                    className="btn-secondary"
-                    style={{ padding: '4px 7px', fontSize: 10 }}
-                    title="Reset GATT and re-subscribe BLE notifications without re-picking trainer"
-                    onClick={() => {
-                      setPowerW(0);
-                      sceneRef.current?.stopMotion();
-                      void bleManager.reconnectTrainer();
-                    }}
-                  >
-                    Re-sync
-                  </button>
-                  <button
-                    className="btn-ble-disconnect"
-                    onClick={() => {
-                      setPowerW(0);
-                      sceneRef.current?.stopMotion();
-                      bleManager.disconnectTrainer();
-                    }}
-                  >
-                    Disconnect
-                  </button>
-                </div>
-              ) : bleStatus.trainer.state === 'connecting' ||
-                bleStatus.trainer.state === 'negotiating' ? (
-                <button
-                  className="btn-ble-disconnect"
-                  onClick={() => bleManager.disconnectTrainer()}
-                  title="Cancel stuck BLE handshake and try again"
-                >
-                  Cancel
-                </button>
-              ) : (
-                <button
-                  className="btn-ble-connect"
-                  disabled={!bleStatus.supported || bleStatus.trainer.state === 'scanning'}
-                  onClick={() => {
-                    setPowerW(0);
-                    sceneRef.current?.stopMotion();
-                    void bleManager.connectTrainer();
-                  }}
-                >
-                  {bleStatus.trainer.state === 'scanning' ? 'Pairing...' : 'Connect'}
-                </button>
-              )}
-            </div>
-            {bleStatus.trainer.error && (
-              <div className="error-text">{bleStatus.trainer.error}</div>
-            )}
-
-            <div className="ble-device-row">
-              <div className="ble-info">
-                <span
-                  className={`ble-dot ${
-                    hrmConnected
-                      ? 'ok'
-                      : bleStatus.hrm.state === 'connecting' ||
-                          bleStatus.hrm.state === 'negotiating' ||
-                          bleStatus.hrm.state === 'reconnecting'
-                        ? 'warn'
-                        : bleStatus.hrm.state === 'error'
-                          ? 'err'
-                          : ''
-                  }`}
-                />
-                <div>
-                  <div className="ble-name">
-                    {bleStatus.hrm.deviceName ?? 'Heart Rate Monitor'}
-                  </div>
-                  <div className="ble-sub">
-                    {hrmConnected
-                      ? bleStatus.hrm.bpm === null && !bleStatus.hrm.sensorContactDetected
-                        ? 'Moisten strap / check skin contact'
-                        : `${bleStatus.hrm.bpm ?? '--'} bpm${
-                            bleStatus.hrm.batteryPct !== null
-                              ? ` · ${bleStatus.hrm.batteryPct}% bat`
-                              : ''
-                          }`
-                      : bleStatus.hrm.state === 'idle'
-                        ? 'Garmin HRM-Pro+ / BLE 0x180D'
-                        : bleStatus.hrm.state === 'connecting' ||
-                            bleStatus.hrm.state === 'negotiating' ||
-                            bleStatus.hrm.state === 'reconnecting'
-                          ? `${bleStatus.hrm.state} — waiting for HRM`
-                          : bleStatus.hrm.state}
-                  </div>
-                </div>
-              </div>
-              {hrmConnected ? (
-                <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectHrm()}>
-                  Disconnect
-                </button>
-              ) : bleStatus.hrm.state === 'connecting' ||
-                bleStatus.hrm.state === 'negotiating' ||
-                bleStatus.hrm.state === 'reconnecting' ? (
-                <button
-                  className="btn-ble-disconnect"
-                  onClick={() => bleManager.disconnectHrm()}
-                  title="Cancel stuck HRM BLE handshake and try again"
-                >
-                  Cancel
-                </button>
-              ) : (
-                <button
-                  className="btn-ble-connect"
-                  disabled={!bleStatus.supported || bleStatus.hrm.state === 'scanning'}
-                  onClick={() => void bleManager.connectHrm()}
-                >
-                  {bleStatus.hrm.state === 'scanning' ? 'Pairing...' : 'Connect'}
-                </button>
-              )}
-            </div>
-            {bleStatus.hrm.error && <div className="error-text">{bleStatus.hrm.error}</div>}
-
-            {trainerConnected && (
-              <div className="trainer-opts">
-                <div className="slider-row">
-                  <span className="mini-label">Grade Scale</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={Math.round(trainerDifficulty * 100)}
-                    onChange={(e) => setTrainerDifficulty(Number(e.target.value) / 100)}
-                  />
-                  <span className="slider-val">{Math.round(trainerDifficulty * 100)}%</span>
-                </div>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={bleStatus.trainer.roadFeelEnabled}
-                    onChange={(e) => bleManager.setRoadFeelEnabled(e.target.checked)}
-                  />
-                  <span>Tacx NEO Road Feel (Cobbles / Gravel / Bridges)</span>
-                </label>
-              </div>
-            )}
-
-            <div className="section-title">Swiss Pass / Route</div>
-            <select
-              className="control-select"
-              value={activeRoute?.id ?? ''}
-              disabled={loadingRoute}
-              onChange={(e) => void fetchAndActivateRoute(e.target.value)}
-            >
-              {routes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({(r.totalDistanceM / 1000).toFixed(1)} km)
-                </option>
-              ))}
-            </select>
-
-            <div className="row-actions">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".gpx"
-                hidden
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleGpxUpload(file);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                className="btn-secondary"
-                disabled={loadingRoute}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {loadingRoute ? 'Conditioning...' : 'Import .GPX'}
-              </button>
-              <button className="btn-secondary" onClick={() => setPaused(!paused)}>
-                {paused ? 'Resume (P)' : 'Pause (P)'}
-              </button>
-              <button
-                className={audioEnabled ? 'btn-secondary btn-active' : 'btn-secondary'}
-                onClick={() => setAudioEnabled((a) => !a)}
-              >
-                {audioEnabled ? 'Audio: On' : 'Audio: Off'}
-              </button>
-            </div>
-            {importError && <div className="error-text">{importError}</div>}
-
-            {/* Rider Profile & Exercise Start / Finish Controls */}
-            <div className="section-title">Rider &amp; Exercise Session (Auto .FIT Export)</div>
+            {/* Pinned Session Quick Bar — always 1 click away regardless of active tab */}
             <div className="exercise-bar">
               <button
                 type="button"
@@ -2139,62 +1874,27 @@ export const App: React.FC = () => {
                 {savingRide ? 'Exporting...' : 'Finish & .FIT'}
               </button>
             </div>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ width: '100%', fontSize: 11 }}
-              onClick={() => setShowRiderModal(true)}
-            >
-              Rider Config: {riderProfile.weightKg} kg · {riderProfile.heightCm} cm · FTP {riderProfile.ftpW} W · {riderProfile.age}y
-            </button>
 
-            <div className="section-title">Structured Workouts &amp; Scientific Plan</div>
-            <div className="exercise-bar">
-              <button
-                type="button"
-                className="btn-primary"
-                style={{ fontSize: 11, padding: '7px 8px' }}
-                onClick={() => setShowWorkoutLibrary(true)}
-              >
-                Workouts (.zwo)
+            <div className="row-actions">
+              <button className="btn-secondary" onClick={() => setPaused(!paused)}>
+                {paused ? 'Resume (P)' : 'Pause (P)'}
               </button>
               <button
-                type="button"
-                className="btn-analyze"
-                style={{ fontSize: 11, padding: '7px 8px' }}
-                onClick={() => {
-                  setTrainingPlanTab('analytics');
-                  setShowTrainingPlan(true);
-                }}
+                className={audioEnabled ? 'btn-secondary btn-active' : 'btn-secondary'}
+                onClick={() => setAudioEnabled((a) => !a)}
               >
-                Fitness Analysis
+                {audioEnabled ? 'Audio: On' : 'Audio: Off'}
               </button>
-            </div>
-            <div className="exercise-bar">
               <button
                 type="button"
                 className="btn-secondary"
-                style={{ fontSize: 11, padding: '7px 8px' }}
-                onClick={() => {
-                  setTrainingPlanTab('builder');
-                  setShowTrainingPlan(true);
-                }}
+                onClick={() => setShowRiderModal(true)}
+                title="Open Athlete Physiology & Swiss Rider Studio"
               >
-                Training Plan
-              </button>
-              <button
-                type="button"
-                className={stravaStatus?.connected ? 'btn-strava-connected' : 'btn-strava-outline'}
-                onClick={() => {
-                  setTrainingPlanTab('strava');
-                  setShowTrainingPlan(true);
-                }}
-              >
-                {stravaStatus?.connected
-                  ? `Strava (${stravaStatus.syncedRideCount})`
-                  : 'Strava Connect'}
+                Rider Studio
               </button>
             </div>
+
             {isRecording && (
               <div className="hint-text">
                 Recording: {formatDuration(recordingElapsedSec)} · {(recordingDistM / 1000).toFixed(2)} km
@@ -2223,365 +1923,773 @@ export const App: React.FC = () => {
               </div>
             )}
             {rideStatusMsg && <div className="hint-text">{rideStatusMsg}</div>}
-            {savedRides.length > 0 && (
-              <div className="saved-rides-list">
-                {savedRides.slice(0, 6).map((r) => (
-                  <div key={r.id} className="saved-ride-row">
-                    <div className="saved-ride-meta">
-                      <div className="saved-ride-name" title={r.routeName}>
-                        {r.routeName}
-                      </div>
-                      <div className="saved-ride-stats">
-                        {(r.totalDistanceM / 1000).toFixed(2)} km · {formatDuration(r.durationSec)} ·{' '}
-                        {Math.round(r.avgPowerW)} W
-                      </div>
-                    </div>
-                    <div className="saved-ride-actions">
-                      <a
-                        className="export-pill fit"
-                        href={`/api/rides/${encodeURIComponent(r.id)}/export.fit`}
-                        download
-                        title="Download Garmin / Strava binary .FIT"
-                      >
-                        .FIT
-                      </a>
-                      <a
-                        className="export-pill"
-                        href={`/api/rides/${encodeURIComponent(r.id)}/export.gpx`}
-                        download
-                        title="Download GPX 1.1 with HR/Power/Cadence"
-                      >
-                        .GPX
-                      </a>
-                      <button
-                        className="btn-ride-del"
-                        title="Delete ride"
-                        onClick={() => void handleDeleteSavedRide(r.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
 
-            <div className="section-title">ERG Workout &amp; Virtual Gears ([ / ])</div>
-            <div className="gear-bar">
-              <button
-                type="button"
-                className={ergMode ? 'btn-secondary btn-active' : 'btn-secondary'}
-                style={{ fontSize: 11, padding: '5px 8px' }}
-                onClick={() => setErgMode(!ergMode)}
-                title="Toggle FTMS ERG constant wattage mode (OpCode 0x05)"
-              >
-                {ergMode ? 'ERG: On' : 'ERG: Off'}
-              </button>
-              <button
-                type="button"
-                className="gear-btn"
-                onClick={() => {
-                  shiftVirtualGear(-1);
-                  sceneRef.current?.triggerGearShiftAudio(-1);
-                }}
-                disabled={virtualGearIdx <= 0}
-                title="Easier gear ([)"
-              >
-                −
-              </button>
-              <span className="gear-readout">
-                {activeGear.label} ({activeGear.ratio.toFixed(2)}×)
-              </span>
-              <button
-                type="button"
-                className="gear-btn"
-                onClick={() => {
-                  shiftVirtualGear(1);
-                  sceneRef.current?.triggerGearShiftAudio(1);
-                }}
-                disabled={virtualGearIdx >= VIRTUAL_GEAR_RATIOS.length - 1}
-                title="Harder gear (])"
-              >
-                +
-              </button>
-            </div>
-            {ergMode ? (
-              <div className="slider-row">
-                <span className="mini-label">ERG</span>
-                <input
-                  type="range"
-                  min={50}
-                  max={600}
-                  step={5}
-                  value={ergTargetW}
-                  onChange={(e) => setErgTargetW(Number(e.target.value))}
-                />
-                <span
-                  className="slider-val"
-                  title={
-                    !trainerConnected && !trainerConnecting && powerW === 0
-                      ? 'Connect Tacx or press W to start pedaling in virtual ERG mode'
-                      : undefined
-                  }
-                >
-                  {!trainerConnected && !trainerConnecting && powerW === 0
-                    ? `${ergTargetW} W (idle)`
-                    : `${ergTargetW} W`}
-                </span>
-              </div>
-            ) : (
-              !trainerConnected && !trainerConnecting && (
-                <>
-                  <div className="section-title">Virtual Power (W/S Keys)</div>
-                  <div className="slider-row">
-                    <input
-                      type="range"
-                      min={0}
-                      max={600}
-                      step={5}
-                      value={powerW}
-                      onChange={(e) => setPowerW(Number(e.target.value))}
-                    />
-                    <span className="slider-val">{powerW} W</span>
-                  </div>
-                </>
-              )
-            )}
-
-            <div className="section-title">Camera Mode (C Key) &amp; Cockpit</div>
-            <div className="segmented">
-              {(['cockpit', 'chase', 'drone'] as CameraMode[]).map((m) => (
+            {/* Clean 4-Tab Organizer: Ride | Sensors | World | System */}
+            <div className="drawer-tabs" role="tablist" aria-label="Control sections">
+              {(
+                [
+                  { id: 'ride', label: 'Ride' },
+                  { id: 'sensors', label: 'Sensors', ok: trainerConnected || hrmConnected },
+                  { id: 'world', label: 'World' },
+                  { id: 'system', label: 'System' },
+                ] as Array<{ id: 'ride' | 'sensors' | 'world' | 'system'; label: string; ok?: boolean }>
+              ).map((tab) => (
                 <button
-                  key={m}
-                  className={cameraMode === m ? 'seg-btn active' : 'seg-btn'}
-                  onClick={() => setCameraMode(m)}
-                >
-                  {m === 'cockpit' ? '1st Person' : m === 'chase' ? 'Chase' : 'Drone'}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={
-                cameraMode === 'cockpit' && showCockpit
-                  ? 'btn-secondary btn-active'
-                  : 'btn-secondary'
-              }
-              style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
-              onClick={() => {
-                if (cameraMode !== 'cockpit') {
-                  setCameraMode('cockpit');
-                  setShowCockpit(true);
-                } else {
-                  setShowCockpit(!showCockpit);
-                }
-              }}
-            >
-              {cameraMode === 'cockpit' && showCockpit
-                ? 'Handlebar Cockpit: On (GPS Head-Unit)'
-                : 'Handlebar Cockpit: Off'}
-            </button>
-            <button
-              type="button"
-              className={showMinimapStreetRef ? 'btn-secondary btn-active' : 'btn-secondary'}
-              style={{ width: '100%', fontSize: 11, padding: '6px 10px', marginTop: 6 }}
-              onClick={() => setShowMinimapStreetRef((v) => !v)}
-              title="Open read-only CC-BY-SA Panoramax street-level reference photo near your current position"
-            >
-              {showMinimapStreetRef ? 'Street Ref (Panoramax): On' : 'Street Ref (Panoramax): Off'}
-            </button>
-
-            <div className="section-title">World &amp; Phantom Ghost</div>
-            <div className="exercise-bar">
-              <button
-                type="button"
-                className={showTraffic ? 'btn-secondary btn-active' : 'btn-secondary'}
-                style={{ fontSize: 11, padding: '6px 8px' }}
-                onClick={() => setShowTraffic(!showTraffic)}
-              >
-                {showTraffic ? 'Vehicles: On' : 'Vehicles: Off'}
-              </button>
-              <button
-                type="button"
-                className={showOtherRiders ? 'btn-secondary btn-active' : 'btn-secondary'}
-                style={{ fontSize: 11, padding: '6px 8px' }}
-                onClick={() => setShowOtherRiders(!showOtherRiders)}
-              >
-                {showOtherRiders ? 'Other Riders: On' : 'Other Riders: Off'}
-              </button>
-            </div>
-            <button
-              type="button"
-              className={showCows ? 'btn-secondary btn-active' : 'btn-secondary'}
-              style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
-              onClick={() => setShowCows(!showCows)}
-              title="Show or hide grazing Swiss cows and Alpine sheep along pastures (saved across rides)"
-            >
-              {showCows ? 'Cows & Sheep: On' : 'Cows & Sheep: Off'}
-            </button>
-            <button
-              type="button"
-              className={showPrGhost && !isWorkoutActive ? 'btn-secondary btn-active' : 'btn-secondary'}
-              style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
-              onClick={() => setShowPrGhost(!showPrGhost)}
-              title="Toggle translucent PR Phantom Rider pacing your fastest recorded ride on this route (automatically hidden during workouts)"
-            >
-              {showPrGhost
-                ? isWorkoutActive
-                  ? 'PR Phantom Ghost: On (Hidden in Workout)'
-                  : activePrRide
-                    ? `PR Phantom Ghost: On (${(activePrMovingStats?.avgSpeedKmh ?? activePrRide.avgSpeedKmh).toFixed(1)} km/h · ${formatDuration(activePrMovingStats?.durationSec ?? activePrRide.durationSec)})`
-                    : 'PR Phantom Ghost: On (No PR yet)'
-                : 'PR Phantom Ghost: Off'}
-            </button>
-
-            <div className="section-title">Renderer Engine</div>
-            <div className="segmented segmented-2">
-              {(['webgpu', 'ue5'] as RenderEngineMode[]).map((eng) => (
-                <button
-                  key={eng}
+                  key={tab.id}
                   type="button"
-                  className={renderEngine === eng ? 'seg-btn active' : 'seg-btn'}
-                  onClick={() => setRenderEngine(eng)}
+                  role="tab"
+                  aria-selected={drawerTab === tab.id}
+                  className={drawerTab === tab.id ? 'drawer-tab-btn active' : 'drawer-tab-btn'}
+                  onClick={() => setDrawerTab(tab.id)}
                 >
-                  {eng === 'webgpu' ? 'WebGPU Local' : 'UE5 RTX 5090 Stream'}
+                  {tab.ok && <span className="drawer-tab-dot" />}
+                  <span>{tab.label}</span>
                 </button>
               ))}
             </div>
 
-            {renderEngine === 'ue5' && (
+            {/* Hidden GPX file input shared across tabs */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".gpx"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleGpxUpload(file);
+                e.target.value = '';
+              }}
+            />
+
+            {/* TAB 1: RIDE — Route, Camera, Gears/ERG & Training */}
+            {drawerTab === 'ride' && (
               <>
-                <div className="section-title">UE5 Stream Resolution (AV1 / H.265 / H.264)</div>
-                <div className="segmented" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
-                  {(
-                    [
-                      { key: 'auto', label: 'Auto' },
-                      { key: '3840x2160', label: '4K' },
-                      { key: '5120x1440', label: '32:9' },
-                      { key: '2560x1440', label: '1440p' },
-                      { key: '1920x1080', label: '1080p' },
-                    ] as Array<{ key: Ue5ResolutionPreset; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      className={ue5ResPreset === opt.key ? 'seg-btn active' : 'seg-btn'}
-                      onClick={() => setUe5ResPreset(opt.key)}
-                      title={`Stream UE5 at ${opt.key === 'auto' ? 'Auto display match' : opt.key}`}
+                <div className="drawer-group">
+                  <div className="section-title">Swiss Pass / Route</div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <select
+                      className="control-select"
+                      style={{ flex: 1, minWidth: 0 }}
+                      value={activeRoute?.id ?? ''}
+                      disabled={loadingRoute}
+                      onChange={(e) => void fetchAndActivateRoute(e.target.value)}
                     >
-                      {opt.label}
+                      {routes.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} ({(r.totalDistanceM / 1000).toFixed(1)} km)
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="btn-secondary"
+                      style={{ whiteSpace: 'nowrap', fontSize: 11, padding: '6px 9px' }}
+                      disabled={loadingRoute}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      {loadingRoute ? '...' : '+ .GPX'}
                     </button>
-                  ))}
+                  </div>
+                  {importError && <div className="error-text">{importError}</div>}
+                </div>
+
+                <div className="drawer-group">
+                  <div className="section-title">Camera (C) &amp; Cockpit</div>
+                  <div className="segmented">
+                    {(['cockpit', 'chase', 'drone'] as CameraMode[]).map((m) => (
+                      <button
+                        key={m}
+                        className={cameraMode === m ? 'seg-btn active' : 'seg-btn'}
+                        onClick={() => setCameraMode(m)}
+                      >
+                        {m === 'cockpit' ? '1st Person' : m === 'chase' ? 'Chase' : 'Drone'}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className={
+                      cameraMode === 'cockpit' && showCockpit
+                        ? 'btn-secondary btn-active'
+                        : 'btn-secondary'
+                    }
+                    style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+                    onClick={() => {
+                      if (cameraMode !== 'cockpit') {
+                        setCameraMode('cockpit');
+                        setShowCockpit(true);
+                      } else {
+                        setShowCockpit(!showCockpit);
+                      }
+                    }}
+                  >
+                    {cameraMode === 'cockpit' && showCockpit
+                      ? 'Handlebar Cockpit: On (GPS Head-Unit)'
+                      : 'Handlebar Cockpit: Off'}
+                  </button>
+                </div>
+
+                <div className="drawer-group">
+                  <div className="section-title">ERG &amp; Virtual Gears ([ / ])</div>
+                  <div className="gear-bar">
+                    <button
+                      type="button"
+                      className={ergMode ? 'btn-secondary btn-active' : 'btn-secondary'}
+                      style={{ fontSize: 11, padding: '5px 8px' }}
+                      onClick={() => setErgMode(!ergMode)}
+                      title="Toggle FTMS ERG constant wattage mode (OpCode 0x05)"
+                    >
+                      {ergMode ? 'ERG: On' : 'ERG: Off'}
+                    </button>
+                    <button
+                      type="button"
+                      className="gear-btn"
+                      onClick={() => {
+                        shiftVirtualGear(-1);
+                        sceneRef.current?.triggerGearShiftAudio(-1);
+                      }}
+                      disabled={virtualGearIdx <= 0}
+                      title="Easier gear ([)"
+                    >
+                      −
+                    </button>
+                    <span className="gear-readout">
+                      {activeGear.label} ({activeGear.ratio.toFixed(2)}×)
+                    </span>
+                    <button
+                      type="button"
+                      className="gear-btn"
+                      onClick={() => {
+                        shiftVirtualGear(1);
+                        sceneRef.current?.triggerGearShiftAudio(1);
+                      }}
+                      disabled={virtualGearIdx >= VIRTUAL_GEAR_RATIOS.length - 1}
+                      title="Harder gear (])"
+                    >
+                      +
+                    </button>
+                  </div>
+                  {ergMode ? (
+                    <div className="slider-row">
+                      <span className="mini-label">ERG</span>
+                      <input
+                        type="range"
+                        min={50}
+                        max={600}
+                        step={5}
+                        value={ergTargetW}
+                        onChange={(e) => setErgTargetW(Number(e.target.value))}
+                      />
+                      <span
+                        className="slider-val"
+                        title={
+                          !trainerConnected && !trainerConnecting && powerW === 0
+                            ? 'Connect Tacx or press W to start pedaling in virtual ERG mode'
+                            : undefined
+                        }
+                      >
+                        {!trainerConnected && !trainerConnecting && powerW === 0
+                          ? `${ergTargetW} W (idle)`
+                          : `${ergTargetW} W`}
+                      </span>
+                    </div>
+                  ) : (
+                    !trainerConnected && !trainerConnecting && (
+                      <div className="slider-row">
+                        <span className="mini-label">Power</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={600}
+                          step={5}
+                          value={powerW}
+                          onChange={(e) => setPowerW(Number(e.target.value))}
+                        />
+                        <span className="slider-val">{powerW} W</span>
+                      </div>
+                    )
+                  )}
+                </div>
+
+                <div className="drawer-group">
+                  <div className="section-title">Training, Workouts &amp; Strava</div>
+                  <div className="exercise-bar">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ fontSize: 11, padding: '7px 8px' }}
+                      onClick={() => setShowWorkoutLibrary(true)}
+                    >
+                      Workouts (.zwo)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-analyze"
+                      style={{ fontSize: 11, padding: '7px 8px' }}
+                      onClick={() => {
+                        setTrainingPlanTab('analytics');
+                        setShowTrainingPlan(true);
+                      }}
+                    >
+                      Fitness Analysis
+                    </button>
+                  </div>
+                  <div className="exercise-bar">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: 11, padding: '7px 8px' }}
+                      onClick={() => {
+                        setTrainingPlanTab('builder');
+                        setShowTrainingPlan(true);
+                      }}
+                    >
+                      Training Plan
+                    </button>
+                    <button
+                      type="button"
+                      className={stravaStatus?.connected ? 'btn-strava-connected' : 'btn-strava-outline'}
+                      onClick={() => {
+                        setTrainingPlanTab('strava');
+                        setShowTrainingPlan(true);
+                      }}
+                    >
+                      {stravaStatus?.connected
+                        ? `Strava (${stravaStatus.syncedRideCount})`
+                        : 'Strava Connect'}
+                    </button>
+                  </div>
+
+                  {savedRides.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ width: '100%', fontSize: 11, padding: '5px 8px', textAlign: 'left' }}
+                        onClick={() => setShowSavedRides((v) => !v)}
+                      >
+                        {showSavedRides ? '▾' : '▸'} Recent Rides ({savedRides.length}) — .FIT / .GPX
+                      </button>
+                      {showSavedRides && (
+                        <div className="saved-rides-list">
+                          {savedRides.slice(0, 6).map((r) => (
+                            <div key={r.id} className="saved-ride-row">
+                              <div className="saved-ride-meta">
+                                <div className="saved-ride-name" title={r.routeName}>
+                                  {r.routeName}
+                                </div>
+                                <div className="saved-ride-stats">
+                                  {(r.totalDistanceM / 1000).toFixed(2)} km · {formatDuration(r.durationSec)} ·{' '}
+                                  {Math.round(r.avgPowerW)} W
+                                </div>
+                              </div>
+                              <div className="saved-ride-actions">
+                                <a
+                                  className="export-pill fit"
+                                  href={`/api/rides/${encodeURIComponent(r.id)}/export.fit`}
+                                  download
+                                  title="Download Garmin / Strava binary .FIT"
+                                >
+                                  .FIT
+                                </a>
+                                <a
+                                  className="export-pill"
+                                  href={`/api/rides/${encodeURIComponent(r.id)}/export.gpx`}
+                                  download
+                                  title="Download GPX 1.1 with HR/Power/Cadence"
+                                >
+                                  .GPX
+                                </a>
+                                <button
+                                  className="btn-ride-del"
+                                  title="Delete ride"
+                                  onClick={() => void handleDeleteSavedRide(r.id)}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </>
             )}
 
-            <div className="section-title">Graphics Quality (AgX · GTAO · Bloom)</div>
-            <div className="segmented segmented-4">
-              {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
-                <button
-                  key={q}
-                  className={graphicsQuality === q ? 'seg-btn active' : 'seg-btn'}
-                  onClick={() => setGraphicsQuality(q)}
-                >
-                  {q === 'medium' ? 'Med' : q[0]!.toUpperCase() + q.slice(1)}
-                </button>
-              ))}
-            </div>
+            {/* TAB 2: SENSORS — Bluetooth Smart Trainer & Heart Rate Monitor */}
+            {drawerTab === 'sensors' && (
+              <div className="drawer-group">
+                <div className="section-title">Bluetooth Sensors (Web BLE)</div>
+                {!bleStatus.supported && (
+                  <div className="error-text">
+                    Web Bluetooth requires Chrome, Edge, or Brave on desktop/Android.
+                  </div>
+                )}
 
-            <div className="section-title">
-              Weather &amp; Time of Day{conditionsAffectSpeed ? '' : ' (Visual Only)'}
-            </div>
-            <div className="preset-grid">
-              {PRESET_LABELS.map((p) => (
-                <button
-                  key={p.key}
-                  className={weather.preset === p.key ? 'preset-btn active' : 'preset-btn'}
-                  onClick={() => {
-                    setLiveWeatherStatus(null);
-                    selectWeatherPreset(p.key);
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-              <button
-                className={weather.preset === 'live' ? 'preset-btn active' : 'preset-btn'}
-                onClick={() => void handleFetchLiveWeather()}
-              >
-                Live Swiss
-              </button>
-            </div>
-            {liveWeatherStatus && <div className="hint-text">{liveWeatherStatus}</div>}
+                <div className="ble-device-row">
+                  <div className="ble-info">
+                    <span
+                      className={`ble-dot ${
+                        trainerConnected
+                          ? 'ok'
+                          : bleStatus.trainer.state === 'reconnecting'
+                            ? 'warn'
+                            : bleStatus.trainer.state === 'error'
+                              ? 'err'
+                              : ''
+                      }`}
+                    />
+                    <div>
+                      <div className="ble-name">
+                        {bleStatus.trainer.deviceName ?? 'Tacx NEO Bike / Trainer'}
+                      </div>
+                      <div
+                        className="ble-sub"
+                        title={
+                          trainerConnected
+                            ? `Channels: ${bleStatus.trainer.channels.join(', ')} | Packets: ${bleStatus.trainer.packetCount} | Ctrl: ${bleStatus.trainer.controlPointOk ? 'OK' : 'Read-only'} | Last: ${bleStatus.trainer.lastRawHex ?? 'none'}`
+                            : undefined
+                        }
+                      >
+                        {trainerConnected
+                          ? bleStatus.trainer.packetCount === 0
+                            ? `${bleStatus.trainer.channels.join('+') || bleStatus.trainer.protocol.toUpperCase()} · 0 pkts (pedal to wake)`
+                            : `${bleStatus.trainer.powerW} W · ${Math.round(bleStatus.trainer.cadenceRpm)} rpm · ${bleStatus.trainer.activeTelemetrySource.toUpperCase()} (${bleStatus.trainer.packetCount} pkts)${paused ? ' · PAUSED' : ''}`
+                          : bleStatus.trainer.state === 'idle'
+                            ? 'Not connected (Virtual mode)'
+                            : trainerConnecting
+                              ? `${bleStatus.trainer.state} — waiting for Tacx (0 W)`
+                              : bleStatus.trainer.state}
+                      </div>
+                      {(trainerConnected || bleStatus.trainer.state === 'error') &&
+                        (() => {
+                          const d = bleManager.getChannelDebug();
+                          const fmt = (
+                            label: string,
+                            s: { raw: number; w: number | null },
+                            err?: string,
+                          ) =>
+                            err
+                              ? `${label}:ERR`
+                              : s.raw > 0
+                                ? `${label}:${s.w ?? '-'}W(${s.raw})`
+                                : `${label}:0`;
+                          const parts = [
+                            fmt('CPS', d.cps, d.errs.cps),
+                            fmt('FTMS', d.ftms, d.errs.ftms),
+                            fmt('FE-C', d.fec, d.errs.fec),
+                          ];
+                          if (d.ctrlResp) parts.push(`ctrl:${d.ctrlResp}`);
+                          else if (d.errs.ctrl) parts.push('ctrl:ERR');
+                          return (
+                            <div
+                              className="ble-sub"
+                              style={{
+                                fontSize: 10,
+                                opacity: 0.78,
+                                fontFamily: 'ui-monospace, Consolas, monospace',
+                                wordBreak: 'break-word',
+                              }}
+                              title={JSON.stringify(d)}
+                            >
+                              {parts.join(' · ')}
+                            </div>
+                          );
+                        })()}
+                    </div>
+                  </div>
+                  {trainerConnected ? (
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        className="btn-secondary"
+                        style={{ padding: '4px 7px', fontSize: 10 }}
+                        title="Reset GATT and re-subscribe BLE notifications without re-picking trainer"
+                        onClick={() => {
+                          setPowerW(0);
+                          sceneRef.current?.stopMotion();
+                          void bleManager.reconnectTrainer();
+                        }}
+                      >
+                        Re-sync
+                      </button>
+                      <button
+                        className="btn-ble-disconnect"
+                        onClick={() => {
+                          setPowerW(0);
+                          sceneRef.current?.stopMotion();
+                          bleManager.disconnectTrainer();
+                        }}
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                  ) : bleStatus.trainer.state === 'connecting' ||
+                    bleStatus.trainer.state === 'negotiating' ? (
+                    <button
+                      className="btn-ble-disconnect"
+                      onClick={() => bleManager.disconnectTrainer()}
+                      title="Cancel stuck BLE handshake and try again"
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      className="btn-ble-connect"
+                      disabled={!bleStatus.supported || bleStatus.trainer.state === 'scanning'}
+                      onClick={() => {
+                        setPowerW(0);
+                        sceneRef.current?.stopMotion();
+                        void bleManager.connectTrainer();
+                      }}
+                    >
+                      {bleStatus.trainer.state === 'scanning' ? 'Pairing...' : 'Connect'}
+                    </button>
+                  )}
+                </div>
+                {bleStatus.trainer.error && (
+                  <div className="error-text">{bleStatus.trainer.error}</div>
+                )}
 
-            <div className="slider-row" style={{ marginTop: 6 }}>
-              <span className="mini-label">Sun</span>
-              <input
-                type="range"
-                min={0}
-                max={23.75}
-                step={0.25}
-                value={weather.timeOfDayHours}
-                onChange={(e) =>
-                  setWeather({ ...weather, timeOfDayHours: Number(e.target.value) })
-                }
-              />
-              <span className="slider-val">
-                {Math.floor(weather.timeOfDayHours)}:
-                {String(Math.round((weather.timeOfDayHours % 1) * 60) % 60).padStart(2, '0')}
-              </span>
-            </div>
+                <div className="ble-device-row">
+                  <div className="ble-info">
+                    <span
+                      className={`ble-dot ${
+                        hrmConnected
+                          ? 'ok'
+                          : bleStatus.hrm.state === 'connecting' ||
+                              bleStatus.hrm.state === 'negotiating' ||
+                              bleStatus.hrm.state === 'reconnecting'
+                            ? 'warn'
+                            : bleStatus.hrm.state === 'error'
+                              ? 'err'
+                              : ''
+                      }`}
+                    />
+                    <div>
+                      <div className="ble-name">
+                        {bleStatus.hrm.deviceName ?? 'Heart Rate Monitor'}
+                      </div>
+                      <div className="ble-sub">
+                        {hrmConnected
+                          ? bleStatus.hrm.bpm === null && !bleStatus.hrm.sensorContactDetected
+                            ? 'Moisten strap / check skin contact'
+                            : `${bleStatus.hrm.bpm ?? '--'} bpm${
+                                bleStatus.hrm.batteryPct !== null
+                                  ? ` · ${bleStatus.hrm.batteryPct}% bat`
+                                  : ''
+                              }`
+                          : bleStatus.hrm.state === 'idle'
+                            ? 'Garmin HRM-Pro+ / BLE 0x180D'
+                            : bleStatus.hrm.state === 'connecting' ||
+                                bleStatus.hrm.state === 'negotiating' ||
+                                bleStatus.hrm.state === 'reconnecting'
+                              ? `${bleStatus.hrm.state} — waiting for HRM`
+                              : bleStatus.hrm.state}
+                      </div>
+                    </div>
+                  </div>
+                  {hrmConnected ? (
+                    <button className="btn-ble-disconnect" onClick={() => bleManager.disconnectHrm()}>
+                      Disconnect
+                    </button>
+                  ) : bleStatus.hrm.state === 'connecting' ||
+                    bleStatus.hrm.state === 'negotiating' ||
+                    bleStatus.hrm.state === 'reconnecting' ? (
+                    <button
+                      className="btn-ble-disconnect"
+                      onClick={() => bleManager.disconnectHrm()}
+                      title="Cancel stuck HRM BLE handshake and try again"
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      className="btn-ble-connect"
+                      disabled={!bleStatus.supported || bleStatus.hrm.state === 'scanning'}
+                      onClick={() => void bleManager.connectHrm()}
+                    >
+                      {bleStatus.hrm.state === 'scanning' ? 'Pairing...' : 'Connect'}
+                    </button>
+                  )}
+                </div>
+                {bleStatus.hrm.error && <div className="error-text">{bleStatus.hrm.error}</div>}
 
-            <div className="slider-row" style={{ marginTop: 4 }}>
-              <span className="mini-label">Wind</span>
-              <input
-                type="range"
-                min={0}
-                max={25}
-                step={0.5}
-                value={weather.windSpeedMs}
-                onChange={(e) =>
-                  setWeather({ ...weather, windSpeedMs: Number(e.target.value) })
-                }
-              />
-              <span className="slider-val">
-                {Math.round(weather.windSpeedMs * 3.6)} km/h
-              </span>
-            </div>
+                {trainerConnected && (
+                  <div className="trainer-opts">
+                    <div className="slider-row">
+                      <span className="mini-label">Grade Scale</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={Math.round(trainerDifficulty * 100)}
+                        onChange={(e) => setTrainerDifficulty(Number(e.target.value) / 100)}
+                      />
+                      <span className="slider-val">{Math.round(trainerDifficulty * 100)}%</span>
+                    </div>
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={bleStatus.trainer.roadFeelEnabled}
+                        onChange={(e) => bleManager.setRoadFeelEnabled(e.target.checked)}
+                      />
+                      <span>Tacx NEO Road Feel (Cobbles / Gravel / Bridges)</span>
+                    </label>
+                  </div>
+                )}
 
-            <div className="slider-row" style={{ marginTop: 4 }}>
-              <span className="mini-label">From</span>
-              <input
-                type="range"
-                min={0}
-                max={355}
-                step={5}
-                value={Math.round(weather.windFromDeg / 5) * 5 % 360}
-                onChange={(e) =>
-                  setWeather({ ...weather, windFromDeg: Number(e.target.value) })
-                }
-              />
-              <span className="slider-val">
-                {degToCompass(weather.windFromDeg)} {Math.round(weather.windFromDeg)}°
-              </span>
-            </div>
+                <div className="hint-text" style={{ marginTop: 2 }}>
+                  Tip: Close the Garmin/Tacx phone app &amp; enable Open Bluetooth if the bike isn&apos;t listed.
+                </div>
+              </div>
+            )}
 
-            <label
-              className="checkbox-row"
-              style={{ marginTop: 6 }}
-              title="When off (default), wind, rain/snow, temperature, and ground surface are visual only"
-            >
-              <input
-                type="checkbox"
-                checked={conditionsAffectSpeed}
-                onChange={(e) => setConditionsAffectSpeed(e.target.checked)}
-              />
-              <span>Conditions affect speed</span>
-            </label>
+            {/* TAB 3: WORLD — Weather, Sun/Wind & Living Swiss World Entities */}
+            {drawerTab === 'world' && (
+              <>
+                <div className="drawer-group">
+                  <div className="section-title">
+                    Weather &amp; Time of Day{conditionsAffectSpeed ? '' : ' (Visual Only)'}
+                  </div>
+                  <div className="preset-grid">
+                    {PRESET_LABELS.map((p) => (
+                      <button
+                        key={p.key}
+                        className={weather.preset === p.key ? 'preset-btn active' : 'preset-btn'}
+                        onClick={() => {
+                          setLiveWeatherStatus(null);
+                          selectWeatherPreset(p.key);
+                        }}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    <button
+                      className={weather.preset === 'live' ? 'preset-btn active' : 'preset-btn'}
+                      onClick={() => void handleFetchLiveWeather()}
+                    >
+                      Live Swiss
+                    </button>
+                  </div>
+                  {liveWeatherStatus && <div className="hint-text">{liveWeatherStatus}</div>}
 
-            <div className="attribution">
-              © swisstopo · Tip: Close Tacx app &amp; enable Open Bluetooth if bike isn&apos;t listed.
-            </div>
+                  <div className="slider-row" style={{ marginTop: 4 }}>
+                    <span className="mini-label">Sun</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={23.75}
+                      step={0.25}
+                      value={weather.timeOfDayHours}
+                      onChange={(e) =>
+                        setWeather({ ...weather, timeOfDayHours: Number(e.target.value) })
+                      }
+                    />
+                    <span className="slider-val">
+                      {Math.floor(weather.timeOfDayHours)}:
+                      {String(Math.round((weather.timeOfDayHours % 1) * 60) % 60).padStart(2, '0')}
+                    </span>
+                  </div>
+
+                  <div className="slider-row">
+                    <span className="mini-label">Wind</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={25}
+                      step={0.5}
+                      value={weather.windSpeedMs}
+                      onChange={(e) =>
+                        setWeather({ ...weather, windSpeedMs: Number(e.target.value) })
+                      }
+                    />
+                    <span className="slider-val">
+                      {Math.round(weather.windSpeedMs * 3.6)} km/h
+                    </span>
+                  </div>
+
+                  <div className="slider-row">
+                    <span className="mini-label">From</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={355}
+                      step={5}
+                      value={Math.round(weather.windFromDeg / 5) * 5 % 360}
+                      onChange={(e) =>
+                        setWeather({ ...weather, windFromDeg: Number(e.target.value) })
+                      }
+                    />
+                    <span className="slider-val">
+                      {degToCompass(weather.windFromDeg)} {Math.round(weather.windFromDeg)}°
+                    </span>
+                  </div>
+
+                  <label
+                    className="checkbox-row"
+                    title="When off (default), wind, rain/snow, temperature, and ground surface are visual only"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={conditionsAffectSpeed}
+                      onChange={(e) => setConditionsAffectSpeed(e.target.checked)}
+                    />
+                    <span>Conditions affect speed</span>
+                  </label>
+                </div>
+
+                <div className="drawer-group">
+                  <div className="section-title">Living World &amp; PR Ghost</div>
+                  <div className="exercise-bar">
+                    <button
+                      type="button"
+                      className={showTraffic ? 'btn-secondary btn-active' : 'btn-secondary'}
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => setShowTraffic(!showTraffic)}
+                    >
+                      {showTraffic ? 'Vehicles: On' : 'Vehicles: Off'}
+                    </button>
+                    <button
+                      type="button"
+                      className={showOtherRiders ? 'btn-secondary btn-active' : 'btn-secondary'}
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => setShowOtherRiders(!showOtherRiders)}
+                    >
+                      {showOtherRiders ? 'Other Riders: On' : 'Other Riders: Off'}
+                    </button>
+                  </div>
+                  <div className="exercise-bar">
+                    <button
+                      type="button"
+                      className={showCows ? 'btn-secondary btn-active' : 'btn-secondary'}
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => setShowCows(!showCows)}
+                      title="Show or hide grazing Swiss cows and Alpine sheep along pastures"
+                    >
+                      {showCows ? 'Cows & Sheep: On' : 'Cows & Sheep: Off'}
+                    </button>
+                    <button
+                      type="button"
+                      className={showMinimapStreetRef ? 'btn-secondary btn-active' : 'btn-secondary'}
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => setShowMinimapStreetRef((v) => !v)}
+                      title="Open read-only CC-BY-SA Panoramax street-level reference photo"
+                    >
+                      {showMinimapStreetRef ? 'Street Ref: On' : 'Street Ref: Off'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className={showPrGhost && !isWorkoutActive ? 'btn-secondary btn-active' : 'btn-secondary'}
+                    style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+                    onClick={() => setShowPrGhost(!showPrGhost)}
+                    title="Toggle holographic cyan PR Phantom Rider pacing your fastest recorded ride"
+                  >
+                    {showPrGhost
+                      ? isWorkoutActive
+                        ? 'PR Phantom Ghost: On (Hidden in Workout)'
+                        : activePrRide
+                          ? `PR Phantom Ghost: On (${(activePrMovingStats?.avgSpeedKmh ?? activePrRide.avgSpeedKmh).toFixed(1)} km/h · ${formatDuration(activePrMovingStats?.durationSec ?? activePrRide.durationSec)})`
+                          : 'PR Phantom Ghost: On (No PR yet)'
+                      : 'PR Phantom Ghost: Off'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* TAB 4: SYSTEM — Renderer, Resolution, Quality, Rider Profile & Shortcuts */}
+            {drawerTab === 'system' && (
+              <>
+                <div className="drawer-group">
+                  <div className="section-title">Renderer &amp; Stream Quality</div>
+                  <div className="segmented segmented-2">
+                    {(['webgpu', 'ue5'] as RenderEngineMode[]).map((eng) => (
+                      <button
+                        key={eng}
+                        type="button"
+                        className={renderEngine === eng ? 'seg-btn active' : 'seg-btn'}
+                        onClick={() => setRenderEngine(eng)}
+                      >
+                        {eng === 'webgpu' ? 'WebGPU Local' : 'UE5 RTX 5090 Stream'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {renderEngine === 'ue5' && (
+                    <div className="segmented" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}>
+                      {(
+                        [
+                          { key: 'auto', label: 'Auto' },
+                          { key: '3840x2160', label: '4K' },
+                          { key: '5120x1440', label: '32:9' },
+                          { key: '2560x1440', label: '1440p' },
+                          { key: '1920x1080', label: '1080p' },
+                        ] as Array<{ key: Ue5ResolutionPreset; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          className={ue5ResPreset === opt.key ? 'seg-btn active' : 'seg-btn'}
+                          onClick={() => setUe5ResPreset(opt.key)}
+                          title={`Stream UE5 at ${opt.key === 'auto' ? 'Auto display match' : opt.key}`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="segmented segmented-4">
+                    {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
+                      <button
+                        key={q}
+                        className={graphicsQuality === q ? 'seg-btn active' : 'seg-btn'}
+                        onClick={() => setGraphicsQuality(q)}
+                      >
+                        {q === 'medium' ? 'Med' : q[0]!.toUpperCase() + q.slice(1)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="drawer-group">
+                  <div className="section-title">Athlete &amp; Live Gestures</div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ width: '100%', fontSize: 11 }}
+                    onClick={() => setShowRiderModal(true)}
+                  >
+                    {riderProfile.weightKg} kg · {riderProfile.heightCm} cm · FTP {riderProfile.ftpW} W · {riderProfile.age}y
+                  </button>
+                  <div className="exercise-bar">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => ue5ClientRef.current?.sendCyclistAction('drink')}
+                    >
+                      Sip Bidon (D)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => ue5ClientRef.current?.sendCyclistAction('celebrate')}
+                    >
+                      Victory Salute (V)
+                    </button>
+                  </div>
+                  <div className="hint-text" style={{ fontSize: 10 }}>
+                    Keys: C camera · [ ] gears · W/S power · D drink · V salute · P pause
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="attribution">© swisstopo · AlpenRide UE 5.9 RTX</div>
           </div>
         )}
       </div>

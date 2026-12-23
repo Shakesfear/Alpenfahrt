@@ -176,6 +176,7 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
             FLinearColor(0.84f, 0.05f, 0.08f), // Swiss National Team Crimson Jersey
             FLinearColor(0.84f, 0.05f, 0.08f), // Swiss Red Aero Carbon Frame Accent
             true);
+        CyclistComp->SetForceHeroLod(true);
         CyclistComp->SetCyclistVisible(false);
     }
 
@@ -682,6 +683,8 @@ void AAlpenRideCameraPawn::HandleRouteLoaded(const FAlpenRideRouteData& Route)
     OriginElevationM = Route.OriginElevationM;
     bInitialized = false;
     bHasSmoothedGround = false;
+    bHasSmoothedBikeWorld = false;
+    SmoothedDroneDistCm = 500.0f;
 
     if (ACesiumGeoreference* Georef = ACesiumGeoreference::GetDefaultGeoreference(GetWorld()))
     {
@@ -906,7 +909,24 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     const FVector ExtrapolatedBase = BaseWorld + ExtrapDir * ExtrapDistCm;
 
     // Crisp Swiss right-hand cycling lane (+80 cm right of centerline, right beside the yellow Radstreifen)
-    const FVector BikeWorld = ExtrapolatedBase + Right * 80.0f;
+    const FVector RawBikeWorld = ExtrapolatedBase + Right * 80.0f;
+
+    // Velocity-tracked bike position filter: eliminates 60 Hz WebSocket arrival jitter that causes
+    // horizontal sawtooth flicker & TSR ghosting when viewed from the side in Drone orbit mode!
+    if (!bHasSmoothedBikeWorld || FVector::DistSquared(SmoothedBikeWorld, RawBikeWorld) > 1800.0 * 1800.0)
+    {
+        SmoothedBikeWorld = RawBikeWorld;
+        bHasSmoothedBikeWorld = true;
+    }
+    else
+    {
+        const float SafeDt = FMath::Clamp(DeltaTime, 0.001f, 0.05f);
+        const float SpeedCmPerSec = FMath::Clamp(TargetPose.SpeedMs, 0.0f, 35.0f) * 100.0f;
+        const FVector PredictedBike = SmoothedBikeWorld + ExtrapDir * (SpeedCmPerSec * SafeDt);
+        SmoothedBikeWorld = FMath::VInterpTo(PredictedBike, RawBikeWorld, SafeDt, 12.0f);
+        SmoothedBikeWorld.Z = FMath::FInterpTo(SmoothedBikeWorld.Z, RawBikeWorld.Z, SafeDt, 16.0f);
+    }
+    const FVector BikeWorld = SmoothedBikeWorld;
 
     const bool bIsChase = (TargetPose.CameraMode == TEXT("chase"));
     const bool bIsDrone = (TargetPose.CameraMode == TEXT("drone"));
@@ -989,25 +1009,6 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         }
     }
 
-    if (CyclistComp)
-    {
-        CyclistComp->SetInTunnel(TargetPose.Structure == TEXT("tunnel") || TargetPose.Structure == TEXT("gallery"));
-        CyclistComp->SetGearLabel(TargetPose.GearLabel);
-        CyclistComp->SetHeartRateBpm(TargetPose.HeartRateBpm);
-        CyclistComp->SetCyclistVisible(bShow3dCyclist);
-        // Always tick CyclistComp state machine cleanly (even in 1st-person) so D/V gestures & summit tracking stay live!
-        CyclistComp->UpdateKinematics(
-            DeltaTime,
-            BikeWorld + FVector(0.0, 0.0, 2.0),
-            RoadRot,
-            TargetPose.SpeedMs,
-            TargetPose.CadenceRpm,
-            TargetPose.PowerW,
-            TargetPose.Grade,
-            TargetPose.LeanAngleRad,
-            TargetPose.Posture);
-    }
-
     const float RiderEyeH = CyclistComp ? CyclistComp->GetEyeHeightCm() : 148.0f;
     FVector DesiredPos = BikeWorld;
     FRotator DesiredRot = RoadRot;
@@ -1022,8 +1023,23 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     else if (bIsDrone)
     {
         DroneAngleRad += DeltaTime * 0.16f;
-        DesiredPos = BikeWorld + FVector(FMath::Cos(DroneAngleRad) * 500.0f, FMath::Sin(DroneAngleRad) * 500.0f, 225.0f);
-        const FVector LookTarget = BikeWorld + Forward * 25.0f + FVector(0, 0, RiderEyeH * 0.60f);
+        const FVector DroneUnitDir = FVector(FMath::Cos(DroneAngleRad) * 500.0f, FMath::Sin(DroneAngleRad) * 500.0f, 225.0f).GetSafeNormal();
+        float TargetDistCm = 548.0f;
+        if (GetWorld())
+        {
+            FHitResult CamHit;
+            FCollisionQueryParams CamParams(SCENE_QUERY_STAT(AlpenRideCamCollide), false, this);
+            const FVector AnchorPt = BikeWorld + FVector(0.0, 0.0, RiderEyeH * 0.72f);
+            if (GetWorld()->LineTraceSingleByChannel(CamHit, AnchorPt, AnchorPt + DroneUnitDir * TargetDistCm, ECC_Visibility, CamParams))
+            {
+                TargetDistCm = FMath::Max(220.0f, (CamHit.Location - AnchorPt).Size() - 42.0f);
+            }
+        }
+        // Smoothly filter drone obstacle pull-in/out so roadside poles & bushes never cause camera jump flicker!
+        const float DistRate = (TargetDistCm < SmoothedDroneDistCm) ? 14.0f : 3.5f;
+        SmoothedDroneDistCm = FMath::FInterpTo(SmoothedDroneDistCm, TargetDistCm, DeltaTime, DistRate);
+        DesiredPos = BikeWorld + FVector(0.0, 0.0, RiderEyeH * 0.45f) + DroneUnitDir * SmoothedDroneDistCm;
+        const FVector LookTarget = BikeWorld + Forward * 22.0f + FVector(0, 0, RiderEyeH * 0.62f);
         DesiredRot = (LookTarget - DesiredPos).Rotation();
     }
     else
@@ -1033,8 +1049,8 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
         DesiredRot = FRotator(RoadRot.Pitch - 0.5f, RoadRot.Yaw, FMath::RadiansToDegrees(TargetPose.LeanAngleRad * 0.20f));
     }
 
-    // Wall/tunnel camera collision avoidance for chase & drone cameras
-    if ((bIsChase || bIsDrone) && GetWorld())
+    // Wall/tunnel camera collision avoidance for Chase camera (Drone handles smooth radius above!)
+    if (bIsChase && GetWorld())
     {
         FHitResult CamHit;
         FCollisionQueryParams CamParams(SCENE_QUERY_STAT(AlpenRideCamCollide), false, this);
@@ -1056,14 +1072,41 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
                 *TargetPose.CameraMode, SmoothPos.X, SmoothPos.Y, SmoothPos.Z, SmoothRot.Pitch, SmoothRot.Yaw);
         }
     }
+    else if (bIsDrone)
+    {
+        // Lock Drone camera directly onto the velocity-smoothed BikeWorld + smoothly filtered orbit radius
+        // so the cyclist never judders or TSR-ghosts against the camera while riding at 30-60 km/h!
+        SmoothPos = DesiredPos;
+        SmoothRot = FMath::RInterpTo(SmoothRot, DesiredRot, DeltaTime, 18.0f);
+    }
     else
     {
-        const float InterpSpeed = (!bIsChase && !bIsDrone) ? 14.0f : 8.5f;
+        const float InterpSpeed = (!bIsChase) ? 14.0f : 12.0f;
         SmoothPos = FMath::VInterpTo(SmoothPos, DesiredPos, DeltaTime, InterpSpeed);
         SmoothRot = FMath::RInterpTo(SmoothRot, DesiredRot, DeltaTime, InterpSpeed);
     }
 
+    // Move camera pawn FIRST, then commit absolute cyclist world transform & pose so child bounds stay 100% crisp!
     SetActorLocationAndRotation(SmoothPos, SmoothRot);
+
+    if (CyclistComp)
+    {
+        CyclistComp->SetInTunnel(TargetPose.Structure == TEXT("tunnel") || TargetPose.Structure == TEXT("gallery"));
+        CyclistComp->SetGearLabel(TargetPose.GearLabel);
+        CyclistComp->SetHeartRateBpm(TargetPose.HeartRateBpm);
+        CyclistComp->SetCyclistVisible(bShow3dCyclist);
+        // Always tick CyclistComp state machine cleanly (even in 1st-person) so D/V gestures & summit tracking stay live!
+        CyclistComp->UpdateKinematics(
+            DeltaTime,
+            BikeWorld + FVector(0.0, 0.0, 2.0),
+            RoadRot,
+            TargetPose.SpeedMs,
+            TargetPose.CadenceRpm,
+            TargetPose.PowerW,
+            TargetPose.Grade,
+            TargetPose.LeanAngleRad,
+            TargetPose.Posture);
+    }
 
     // Generous Alpine vertical FOV across BOTH 16:9 and 32:9 super-ultrawide (5120x1440 -> ~49 deg VFOV, ~124 deg panoramic HFOV!)
     float ViewportAspect = 16.0f / 9.0f;

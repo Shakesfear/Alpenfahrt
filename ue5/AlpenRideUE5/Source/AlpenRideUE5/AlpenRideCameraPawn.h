@@ -101,8 +101,11 @@ private:
     bool bHasPose = false;
     bool bInitialized = false;
     bool bHasSmoothedGround = false;
+    bool bHasSmoothedBikeWorld = false;
     bool bMeshesBuilt = false;
     double SmoothedGroundZCm = 0.0;
+    FVector SmoothedBikeWorld = FVector::ZeroVector;
+    float SmoothedDroneDistCm = 500.0f;
     float TimeSinceLastPoseSec = 0.0f;
     float PoseYawRateRadPerSec = 0.0f;
     float PrevPoseHeadingRad = 0.0f;
