@@ -69,6 +69,14 @@ struct FAlpenRideAnthropometry
     float EyeHeightSeatedCm = 148.0f; // 1st-person camera eye level matching rider height
 };
 
+enum class ECyclistApparelTier : uint8
+{
+    Summer = 0,
+    CoolSpringAutumn = 1,
+    RainShell = 2,
+    WinterThermal = 3,
+};
+
 /**
  * Continuous biomechanical posture & crank state (smoothly damped across Seated Hoods,
  * Aero Drops, Standing "Danseuse" Climb, and Freewheel Coasting with outside-foot corner drop).
@@ -79,6 +87,8 @@ struct FAlpenRideCyclistState
     float DropsWeight = 0.0f;
     float CoastWeight = 0.0f;
     float EffortLevel = 0.35f;
+    float SweatLevel = 0.0f;
+    float WindFlutter = 0.0f;
     float SmoothLeanRad = 0.0f;
     float BreathPhaseRad = 0.0f;
     float CrankAngleRad = 0.0f;
@@ -116,8 +126,20 @@ public:
     /** Updates rider height/weight and rebuilds custom-fitted bike frame & anatomical limb meshes when changed. */
     void SetRiderProfile(const FAlpenRideRiderProfile& Profile);
 
+    /** Automatically adapts cyclist apparel tier (Summer / Cool Warmers / Rain Shell / Winter Thermal) & eyewear tint to live weather. */
+    void SetWeatherState(const FAlpenRideWeatherState& Weather);
+
+    /** Switches eyewear lenses to clear when entering Alpine tunnels/galleries. */
+    void SetInTunnel(bool bTunnel);
+
     /** Shows or hides the entire 3D bike + cyclist hierarchy. */
     void SetCyclistVisible(bool bVisible);
+    bool IsCyclistVisible() const { return bIsVisible; }
+
+    /** Exact world position just in front of the rider's mouth (for 3rd-person cold-air breath sync). */
+    bool GetMouthWorldLocation(FVector& OutWorldPos, FVector& OutForwardDir) const;
+
+    ECyclistApparelTier GetApparelTier() const { return ActiveApparelTier; }
 
     /** Places the cyclist root in world space and advances full biomechanical IK for this frame. */
     void UpdateKinematics(
@@ -228,9 +250,27 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> MatGlove;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatSwissCross;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatHair;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatWarmer;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatRainShell;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatWinterThermal;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatWinterOvershoe;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatBottle;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatScreen;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatTaillight;
+
+    // UPROPERTY-rooted MIDs for live zero-alloc Phase 1 physiology/wind/eyewear shader updates
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SkinDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> JerseyDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WarmerDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RainShellDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WinterThermalDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> VisorDynMat;
+
+    ECyclistApparelTier ActiveApparelTier = ECyclistApparelTier::Summer;
+    float CurrentTempC = 18.0f;
+    float CurrentWindSpeedMs = 2.0f;
+    bool bWeatherWantsClearLens = false;
+    bool bInTunnel = false;
 
     // Cached RefSkeleton data for exact Ref-Pose Delta Basis IK (zero twist / zero string lookup per frame)
     bool bUsingSkeletalRider = false;

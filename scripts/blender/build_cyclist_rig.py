@@ -47,6 +47,11 @@ MAT_SPECS = [
     ("MatCarbon",      (0.04, 0.043, 0.050, 1.0), 0.22, 0.15),
     ("MatSwissCross",  (0.95, 0.96, 0.97, 1.0), 0.74, 0.0),
     ("MatHair",        (0.11, 0.075, 0.050, 1.0), 0.62, 0.0),
+    # Phase 1 Weather-Adaptive Apparel Zones (seamlessly swap bare skin <-> warmers / rain sleeves / winter tights / buff / overshoes!)
+    ("MatArmLower",    (0.76, 0.54, 0.42, 1.0), 0.52, 0.0),
+    ("MatLegLower",    (0.76, 0.54, 0.42, 1.0), 0.52, 0.0),
+    ("MatNeckBuff",    (0.76, 0.54, 0.42, 1.0), 0.52, 0.0),
+    ("MatShoeUpper",   (0.92, 0.93, 0.95, 1.0), 0.24, 0.0),
 ]
 MAT_IDX = {name: i for i, (name, _, _, _) in enumerate(MAT_SPECS)}
 
@@ -313,12 +318,12 @@ def build_base_cyclist_mesh():
         (1.444, -0.004, 0.094, 0.094, 0.176, "shoulder_top", MAT_IDX["MatJersey"]),
         # 10: Trapezius slope / collarbone
         (1.484, -0.006, 0.072, 0.070, 0.112, "shoulder_top", MAT_IDX["MatBib"]),
-        # 11: Top of aero jersey collar / neck base
-        (1.512, -0.005, 0.058, 0.058, 0.060, "body",         MAT_IDX["MatSkin"]),
+        # 11: Top of aero jersey collar / neck base -> MatNeckBuff (bare neck in summer, thermal Buff in winter!)
+        (1.512, -0.005, 0.058, 0.058, 0.060, "body",         MAT_IDX["MatNeckBuff"]),
         # 12: Mid neck (athletic sternocleidomastoid taper)
-        (1.548, -0.002, 0.053, 0.054, 0.053, "body",         MAT_IDX["MatSkin"]),
+        (1.548, -0.002, 0.053, 0.054, 0.053, "body",         MAT_IDX["MatNeckBuff"]),
         # 13: Upper neck / throat angle
-        (1.582,  0.002, 0.056, 0.056, 0.054, "body",         MAT_IDX["MatSkin"]),
+        (1.582,  0.002, 0.056, 0.056, 0.054, "body",         MAT_IDX["MatNeckBuff"]),
         # 14: Chin / crisp jawline / occiput base
         (1.608,  0.010, 0.078, 0.068, 0.065, "chin",         MAT_IDX["MatSkin"]),
         # 15: Mouth / cheeks
@@ -423,14 +428,14 @@ def build_base_cyclist_mesh():
             (0.755,  0.005, 0.099, 0.085, 0.079, 0.072, 0.066, "quad",      MAT_IDX["MatBib"]),
             (0.685,  0.008, 0.101, 0.079, 0.071, 0.068, 0.063, "quad",      MAT_IDX["MatBib"]),
             (0.635,  0.010, 0.102, 0.072, 0.063, 0.063, 0.059, "quad",      MAT_IDX["MatBib"]),
-            (0.585,  0.011, 0.102, 0.064, 0.056, 0.058, 0.055, "dist_quad", MAT_IDX["MatSkin"]),
-            (0.540,  0.013, 0.102, 0.058, 0.051, 0.054, 0.053, "knee_top",  MAT_IDX["MatSkin"]),
-            (0.508,  0.014, 0.102, 0.057, 0.049, 0.052, 0.052, "knee_mid",  MAT_IDX["MatSkin"]),
-            (0.474,  0.011, 0.102, 0.052, 0.050, 0.050, 0.049, "knee_bot",  MAT_IDX["MatSkin"]),
-            (0.422,  0.008, 0.103, 0.049, 0.064, 0.055, 0.054, "calf_peak", MAT_IDX["MatSkin"]),
-            (0.365,  0.005, 0.103, 0.047, 0.069, 0.057, 0.055, "calf_peak", MAT_IDX["MatSkin"]),
-            (0.305,  0.003, 0.104, 0.044, 0.058, 0.050, 0.048, "calf_low",  MAT_IDX["MatSkin"]),
-            (0.252,  0.002, 0.104, 0.041, 0.049, 0.044, 0.043, "ankle",     MAT_IDX["MatSkin"]),
+            (0.585,  0.011, 0.102, 0.064, 0.056, 0.058, 0.055, "dist_quad", MAT_IDX["MatLegLower"]),
+            (0.540,  0.013, 0.102, 0.058, 0.051, 0.054, 0.053, "knee_top",  MAT_IDX["MatLegLower"]),
+            (0.508,  0.014, 0.102, 0.057, 0.049, 0.052, 0.052, "knee_mid",  MAT_IDX["MatLegLower"]),
+            (0.474,  0.011, 0.102, 0.052, 0.050, 0.050, 0.049, "knee_bot",  MAT_IDX["MatLegLower"]),
+            (0.422,  0.008, 0.103, 0.049, 0.064, 0.055, 0.054, "calf_peak", MAT_IDX["MatLegLower"]),
+            (0.365,  0.005, 0.103, 0.047, 0.069, 0.057, 0.055, "calf_peak", MAT_IDX["MatLegLower"]),
+            (0.305,  0.003, 0.104, 0.044, 0.058, 0.050, 0.048, "calf_low",  MAT_IDX["MatLegLower"]),
+            (0.252,  0.002, 0.104, 0.041, 0.049, 0.044, 0.043, "ankle",     MAT_IDX["MatLegLower"]),
             (0.236,  0.001, 0.105, 0.0415, 0.048, 0.044, 0.043, "ankle",    MAT_IDX["MatFrameAccent"]),
             (0.190,  0.000, 0.105, 0.039, 0.043, 0.039, 0.038, "ankle",     MAT_IDX["MatWhite"]),
             (0.135,  0.000, 0.105, 0.038, 0.041, 0.037, 0.036, "ankle",     MAT_IDX["MatWhite"]),
@@ -534,14 +539,14 @@ def build_base_cyclist_mesh():
             (0.32, 0.051, 0.051, MAT_IDX["MatJersey"]),
             (0.52, 0.047, 0.047, MAT_IDX["MatJersey"]),
             (0.58, 0.0465, 0.0465, MAT_IDX["MatBib"]),   # Laser-cut dark gripper cuff!
-            (0.75, 0.043, 0.043, MAT_IDX["MatSkin"]),
-            (0.91, 0.040, 0.040, MAT_IDX["MatSkin"]),
-            (1.00, 0.039, 0.039, MAT_IDX["MatSkin"]),
-            (1.09, 0.040, 0.039, MAT_IDX["MatSkin"]),
-            (1.26, 0.042, 0.039, MAT_IDX["MatSkin"]),
-            (1.52, 0.036, 0.034, MAT_IDX["MatSkin"]),
-            (1.78, 0.030, 0.028, MAT_IDX["MatSkin"]),
-            (1.94, 0.028, 0.025, MAT_IDX["MatSkin"]),
+            (0.75, 0.043, 0.043, MAT_IDX["MatArmLower"]),
+            (0.91, 0.040, 0.040, MAT_IDX["MatArmLower"]),
+            (1.00, 0.039, 0.039, MAT_IDX["MatArmLower"]),
+            (1.09, 0.040, 0.039, MAT_IDX["MatArmLower"]),
+            (1.26, 0.042, 0.039, MAT_IDX["MatArmLower"]),
+            (1.52, 0.036, 0.034, MAT_IDX["MatArmLower"]),
+            (1.78, 0.030, 0.028, MAT_IDX["MatArmLower"]),
+            (1.94, 0.028, 0.025, MAT_IDX["MatArmLower"]),
             (2.02, 0.030, 0.026, MAT_IDX["MatGlove"]),
             (2.14, 0.038, 0.022, MAT_IDX["MatGlove"]),
             (2.26, 0.041, 0.019, MAT_IDX["MatGlove"]),
@@ -665,7 +670,7 @@ def build_base_cyclist_mesh():
             (Vector(( 0.180, cy, 0.030)), Vector((0, 0, 1)), Vector((0, 1, 0)), 0.018, 0.014, 0.037),
             (Vector(( 0.208, cy, 0.026)), Vector((0, 0, 1)), Vector((0, 1, 0)), 0.011, 0.009, 0.022),
         ]
-        add_lofted_accessory(bm, shoe_rings, slices=14, mat_idx=MAT_IDX["MatWhite"], uv_layer=uv_layer, part_tag=tag_id, tag_layer=tag_layer)
+        add_lofted_accessory(bm, shoe_rings, slices=14, mat_idx=MAT_IDX["MatShoeUpper"], uv_layer=uv_layer, part_tag=tag_id, tag_layer=tag_layer)
 
         sole_rings = [
             (Vector((-0.050, cy, 0.016)), Vector((0, 0, 1)), Vector((0, 1, 0)), 0.007, 0.007, 0.034),
@@ -1062,12 +1067,57 @@ def build_shape_keys(obj, vert_tags):
             return orig_coords[i].copy()
         return p.copy()
 
+    # 7. WinterKitPuff (adds realistic insulated softshell bulk, thicker neck Buff, thermal gloves & winter overshoes!)
+    def morph_winter_puff(i, p, tag):
+        if tag in (1, 2, 7, 8):
+            return p.copy()
+        q = p.copy()
+        z = p.z
+        # Insulated winter overshoes puff cleanly over road shoe silhouette
+        if tag in (3, 4):
+            cy = 0.105 if tag == 3 else -0.105
+            c = Vector((0.065, cy, 0.035))
+            d = p - c
+            if p.z > 0.020:
+                q = c + Vector((d.x * 1.045, d.y * 1.095, d.z * 1.08))
+            return q
+        # Thick thermal neck Buff wrapping neck & throat (Z=1.49..1.60)
+        if tag == 0 and 1.49 <= z <= 1.605 and abs(p.y) < 0.095:
+            bw = smoothstep(1.485, 1.525, z) * (1.0 - smoothstep(1.575, 1.608, z))
+            q.x += (p.x - 0.0) * 0.17 * bw
+            q.y *= (1.0 + 0.17 * bw)
+            return q
+        # Insulated winter softshell jacket over torso & sleeves + thick winter gloves
+        if tag in (0, 5, 6):
+            if 1.00 <= z <= 1.50 and abs(p.y) < 0.22:
+                jw = smoothstep(0.99, 1.04, z) * (1.0 - smoothstep(1.47, 1.52, z))
+                q.x += (p.x * 0.065) * jw
+                q.y *= (1.0 + 0.055 * jw)
+            elif abs(p.y) >= 0.20 and z > 0.88:
+                suf = "l" if p.y >= 0.0 else "r"
+                a0, a1 = BONE_MAP[f"upperarm_{suf}"]
+                b0, b1 = BONE_MAP[f"lowerarm_{suf}"]
+                def proj(pt, s0, s1):
+                    d = s1 - s0
+                    t = max(0.0, min(1.0, (pt - s0).dot(d) / max(1e-6, d.length_squared)))
+                    return s0 + d * t
+                c1, c2 = proj(p, a0, a1), proj(p, b0, b1)
+                cc = c1 if (p - c1).length_squared <= (p - c2).length_squared else c2
+                q = cc + (p - cc) * 1.11
+            elif 0.08 < z < 0.98:
+                # Subtle brushed fleece bib tights thickness
+                side = 1.0 if p.y >= 0.0 else -1.0
+                leg_c = Vector((0.006, side * 0.103, z))
+                q = leg_c + (p - leg_c) * 1.03
+        return q
+
     add_morph("SexFem", morph_sex_fem)
     add_morph("BmiVolume", morph_bmi_volume)
     add_morph("QuadFlexL", make_quad_flex(1.0))
     add_morph("QuadFlexR", make_quad_flex(-1.0))
     add_morph("BreathExpand", morph_breath)
     add_morph("PonytailShow", morph_ponytail)
+    add_morph("WinterKitPuff", morph_winter_puff)
 
 
 # ---------------------------------------------------------------------------

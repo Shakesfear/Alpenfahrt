@@ -614,14 +614,39 @@ void UAlpenRideCyclistComponent::EnsureMaterials()
     MatTape = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_CockpitBarTape.M_CockpitBarTape"));
     if (!MatTape) MatTape = MakeMat(FLinearColor(0.050f, 0.053f, 0.060f));
     MatJersey = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistJersey.M_CyclistJersey"), ThemeJerseyColor);
+    JerseyDynMat = Cast<UMaterialInstanceDynamic>(MatJersey);
     MatBib = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistBibs.M_CyclistBibs"), FLinearColor(0.045f, 0.048f, 0.058f));
     MatWhite = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_HelmetGloss.M_HelmetGloss"), FLinearColor(0.94f, 0.95f, 0.96f));
-    MatSkin = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistSkin.M_CyclistSkin"), FLinearColor(0.78f, 0.56f, 0.44f));
-    MatVisor = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehGlass.M_VehGlass"));
+    MatSkin = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistSkin.M_CyclistSkin"), FLinearColor(0.76f, 0.54f, 0.42f));
+    SkinDynMat = Cast<UMaterialInstanceDynamic>(MatSkin);
+
+    MatVisor = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistVisor.M_CyclistVisor"), FLinearColor(0.04f, 0.14f, 0.32f));
+    VisorDynMat = Cast<UMaterialInstanceDynamic>(MatVisor);
+    if (!MatVisor) MatVisor = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehGlass.M_VehGlass"));
     if (!MatVisor) MatVisor = MakeMat(FLinearColor(0.02f, 0.04f, 0.08f));
+
     MatGlove = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistGlove.M_CyclistGlove"), FLinearColor(0.055f, 0.060f, 0.070f));
     MatSwissCross = bThemeSwissCross ? MatWhite : MatJersey;
     MatHair = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistHair.M_CyclistHair"), FLinearColor(0.11f, 0.075f, 0.050f));
+
+    // Phase 1 Weather Apparel Layer Materials (Spring/Autumn Warmers, Rain Shell, Winter Thermal & Overshoes)
+    MatWarmer = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistWarmer.M_CyclistWarmer"), FLinearColor(0.045f, 0.048f, 0.058f));
+    WarmerDynMat = Cast<UMaterialInstanceDynamic>(MatWarmer);
+    if (!MatWarmer) MatWarmer = MatBib;
+
+    MatRainShell = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistRainShell.M_CyclistRainShell"), ThemeJerseyColor);
+    RainShellDynMat = Cast<UMaterialInstanceDynamic>(MatRainShell);
+    if (!MatRainShell) MatRainShell = MatWhite;
+
+    // Deep insulated Swiss winter softshell tint matching rider's kit color
+    const FLinearColor WinterColor = ThemeJerseyColor * 0.84f;
+    MatWinterThermal = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistWinterThermal.M_CyclistWinterThermal"), WinterColor);
+    WinterThermalDynMat = Cast<UMaterialInstanceDynamic>(MatWinterThermal);
+    if (!MatWinterThermal) MatWinterThermal = MatJersey;
+
+    MatWinterOvershoe = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_CyclistWinterOvershoe.M_CyclistWinterOvershoe"), FLinearColor(0.042f, 0.046f, 0.056f));
+    if (!MatWinterOvershoe) MatWinterOvershoe = MatBib;
+
     MatBottle = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_HelmetGloss.M_HelmetGloss"), FLinearColor(0.86f, 0.89f, 0.93f));
     MatScreen = MakeMat(FLinearColor(0.04f, 0.34f, 0.52f));
     MatTaillight = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehTaillight.M_VehTaillight"));
@@ -631,7 +656,6 @@ void UAlpenRideCyclistComponent::EnsureMaterials()
 void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
 {
     if (!CyclistSkelMesh || !LoadedCyclistSkelAsset) return;
-    MatSwissCross = bThemeSwissCross ? MatWhite : MatJersey;
 
     auto BindSlot = [&](const FName& SlotName, UMaterialInterface* Mat)
     {
@@ -643,7 +667,39 @@ void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
         }
     };
 
-    BindSlot(TEXT("MatJersey"), MatJersey);
+    // Resolve active weather-tier materials across all 14 anatomical apparel zones!
+    UMaterialInterface* ActiveTorso = MatJersey;
+    UMaterialInterface* ActiveArmLower = MatSkin;
+    UMaterialInterface* ActiveLegLower = MatSkin;
+    UMaterialInterface* ActiveNeckBuff = MatSkin;
+    UMaterialInterface* ActiveShoeUpper = MatWhite;
+    UMaterialInterface* ActiveCross = bThemeSwissCross ? MatWhite : MatJersey;
+
+    switch (ActiveApparelTier)
+    {
+    case ECyclistApparelTier::Summer:
+        break;
+    case ECyclistApparelTier::CoolSpringAutumn:
+        ActiveArmLower = MatWarmer;
+        ActiveLegLower = MatWarmer;
+        break;
+    case ECyclistApparelTier::RainShell:
+        ActiveTorso = MatRainShell;
+        ActiveArmLower = MatRainShell;
+        ActiveLegLower = MatSkin; // Wet bare legs in rain
+        ActiveCross = MatRainShell; // Subtle kit bleed-through beneath frosted rain cape
+        break;
+    case ECyclistApparelTier::WinterThermal:
+        ActiveTorso = MatWinterThermal;
+        ActiveArmLower = MatWinterThermal;
+        ActiveLegLower = MatWarmer; // Fleece full-length thermal bib tights
+        ActiveNeckBuff = MatWarmer; // Dark fleece neck gaiter (Buff)
+        ActiveShoeUpper = MatWinterOvershoe; // Neoprene winter Überschuhe
+        ActiveCross = bThemeSwissCross ? MatWhite : MatWinterThermal;
+        break;
+    }
+
+    BindSlot(TEXT("MatJersey"), ActiveTorso);
     BindSlot(TEXT("MatBib"), MatBib);
     BindSlot(TEXT("MatSkin"), MatSkin);
     BindSlot(TEXT("MatWhite"), MatWhite);
@@ -651,8 +707,79 @@ void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
     BindSlot(TEXT("MatVisor"), MatVisor);
     BindSlot(TEXT("MatGlove"), MatGlove);
     BindSlot(TEXT("MatCarbon"), MatCarbon);
-    BindSlot(TEXT("MatSwissCross"), MatSwissCross);
+    BindSlot(TEXT("MatSwissCross"), ActiveCross);
     BindSlot(TEXT("MatHair"), MatHair);
+    BindSlot(TEXT("MatArmLower"), ActiveArmLower);
+    BindSlot(TEXT("MatLegLower"), ActiveLegLower);
+    BindSlot(TEXT("MatNeckBuff"), ActiveNeckBuff);
+    BindSlot(TEXT("MatShoeUpper"), ActiveShoeUpper);
+
+    if (VisorDynMat)
+    {
+        VisorDynMat->SetScalarParameterValue(TEXT("ClearLens"), (bWeatherWantsClearLens || bInTunnel) ? 1.0f : 0.0f);
+    }
+}
+
+void UAlpenRideCyclistComponent::SetWeatherState(const FAlpenRideWeatherState& Weather)
+{
+    CurrentTempC = Weather.TemperatureC;
+    CurrentWindSpeedMs = FMath::Clamp(Weather.WindSpeedMs, 0.0f, 30.0f);
+
+    const bool bWinter = AlpenRideIsWinterPreset(Weather.Preset)
+        || Weather.SnowDepthM > 0.08f
+        || Weather.SnowfallCmH > 0.25f
+        || Weather.TemperatureC < 6.5f;
+    const bool bRain = !bWinter && (
+        Weather.Preset == TEXT("thunderstorm")
+        || Weather.Preset == TEXT("alpine_rain")
+        || Weather.PrecipitationMmH > 0.6f
+        || Weather.Wetness > 0.55f);
+    const bool bCool = !bWinter && !bRain && (
+        Weather.TemperatureC < 15.5f
+        || Weather.Preset == TEXT("spring_blossom")
+        || Weather.Preset == TEXT("autumn_larch")
+        || Weather.Preset == TEXT("valley_fog")
+        || Weather.Preset == TEXT("alpine_morning"));
+
+    ECyclistApparelTier NextTier = ECyclistApparelTier::Summer;
+    if (bWinter) NextTier = ECyclistApparelTier::WinterThermal;
+    else if (bRain) NextTier = ECyclistApparelTier::RainShell;
+    else if (bCool) NextTier = ECyclistApparelTier::CoolSpringAutumn;
+
+    const bool bNight = (Weather.Preset == TEXT("alpine_night"))
+        || (Weather.TimeOfDayHours < 6.2f)
+        || (Weather.TimeOfDayHours > 20.2f);
+    const bool bNextClearLens = bNight || bRain || (Weather.Preset == TEXT("valley_fog")) || (Weather.Preset == TEXT("winter_blizzard"));
+
+    const bool bChanged = (NextTier != ActiveApparelTier) || (bNextClearLens != bWeatherWantsClearLens);
+    ActiveApparelTier = NextTier;
+    bWeatherWantsClearLens = bNextClearLens;
+
+    if (bChanged && bInitialized && bUsingSkeletalRider)
+    {
+        ApplySkeletalMaterials();
+    }
+}
+
+void UAlpenRideCyclistComponent::SetInTunnel(bool bTunnel)
+{
+    if (bInTunnel == bTunnel) return;
+    bInTunnel = bTunnel;
+    if (VisorDynMat)
+    {
+        VisorDynMat->SetScalarParameterValue(TEXT("ClearLens"), (bWeatherWantsClearLens || bInTunnel) ? 1.0f : 0.0f);
+    }
+}
+
+bool UAlpenRideCyclistComponent::GetMouthWorldLocation(FVector& OutWorldPos, FVector& OutForwardDir) const
+{
+    if (!bUsingSkeletalRider || !CyclistSkelMesh || !bIsVisible) return false;
+    const FTransform HeadXf = CyclistSkelMesh->GetSocketTransform(TEXT("head"), RTS_World);
+    const FVector BikeFwd = RootPivot ? RootPivot->GetForwardVector() : FVector::ForwardVector;
+    // Mouth sits ~10 cm forward and ~6 cm above the base of the head bone (chin/lips!)
+    OutWorldPos = HeadXf.GetLocation() + BikeFwd * 12.0 + FVector(0.0, 0.0, 6.5);
+    OutForwardDir = BikeFwd;
+    return true;
 }
 
 void UAlpenRideCyclistComponent::InitializeSkeletalRider()
@@ -1506,6 +1633,22 @@ void UAlpenRideCyclistComponent::UpdateKinematics(
     State.EffortLevel += (EffortTarget - State.EffortLevel) * (1.0f - FMath::Exp(-Dt * 2.5f));
     State.SmoothLeanRad += (LeanAngleRad - State.SmoothLeanRad) * (1.0f - FMath::Exp(-Dt * 7.5f));
 
+    // Phase 1 Physiology: Dynamic Sweat Sheen (scales with sustained %FTP & warm temps) + Descent Wind Flutter!
+    const float TempSweatMult = FMath::Clamp((CurrentTempC - 4.0f) / 18.0f, 0.0f, 1.15f);
+    const float SweatTarget = FMath::Clamp((State.EffortLevel - 0.18f) * 1.35f * TempSweatMult, 0.0f, 1.0f);
+    const float SweatRate = (SweatTarget > State.SweatLevel) ? 0.18f : 0.08f; // Builds steadily on climbs, evaporates gently on descents
+    State.SweatLevel += (SweatTarget - State.SweatLevel) * (1.0f - FMath::Exp(-Dt * SweatRate));
+
+    const float ApparentAirspeedMs = SafeSpeed + CurrentWindSpeedMs * 0.55f;
+    const float FlutterTarget = FMath::Clamp((ApparentAirspeedMs - 6.8f) / 11.5f, 0.0f, 1.0f);
+    State.WindFlutter += (FlutterTarget - State.WindFlutter) * (1.0f - FMath::Exp(-Dt * 4.5f));
+
+    if (SkinDynMat) SkinDynMat->SetScalarParameterValue(TEXT("SweatLevel"), State.SweatLevel);
+    if (JerseyDynMat) JerseyDynMat->SetScalarParameterValue(TEXT("WindFlutter"), State.WindFlutter);
+    if (WarmerDynMat) WarmerDynMat->SetScalarParameterValue(TEXT("WindFlutter"), State.WindFlutter);
+    if (RainShellDynMat) RainShellDynMat->SetScalarParameterValue(TEXT("WindFlutter"), State.WindFlutter);
+    if (WinterThermalDynMat) WinterThermalDynMat->SetScalarParameterValue(TEXT("WindFlutter"), State.WindFlutter);
+
     // Authentic respiratory rhythm: 18 breaths/min easy -> 54 breaths/min threshold/climb
     const float BreathHz = 0.30f + State.EffortLevel * 0.60f;
     State.BreathPhaseRad = FMath::Fmod(State.BreathPhaseRad + Dt * BreathHz * 2.0f * PI, 2.0f * PI);
@@ -1962,10 +2105,16 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
     const float BreathMorph = BreathWave * (0.28f + State.EffortLevel * 0.72f);
     const float PonytailWeight = (CurrentProfile.Sex == TEXT("female")) ? 1.0f : 0.0f;
 
+    const float WinterPuffWeight =
+        (ActiveApparelTier == ECyclistApparelTier::WinterThermal) ? 1.0f :
+        ((ActiveApparelTier == ECyclistApparelTier::RainShell) ? 0.38f :
+        ((ActiveApparelTier == ECyclistApparelTier::CoolSpringAutumn) ? 0.15f : 0.0f));
+
     CyclistSkelMesh->SetMorphTarget(TEXT("SexFem"), SexFemWeight, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("BmiVolume"), BmiWeight, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("QuadFlexL"), QuadLWeight, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("QuadFlexR"), QuadRWeight, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("BreathExpand"), BreathMorph, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("PonytailShow"), PonytailWeight, false);
+    CyclistSkelMesh->SetMorphTarget(TEXT("WinterKitPuff"), WinterPuffWeight, false);
 }

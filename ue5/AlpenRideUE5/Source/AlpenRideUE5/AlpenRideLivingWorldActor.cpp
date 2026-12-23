@@ -933,6 +933,7 @@ void AAlpenRideLivingWorldActor::BeginPlay()
                 HandleRouteLoaded(Bridge->GetActiveRoute());
             }
             HandleProfileUpdated(Bridge->GetLatestProfile());
+            HandleWeatherUpdated(Bridge->GetLatestWeather());
         }
     }
 }
@@ -1058,6 +1059,12 @@ void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherSta
     }
     bSnowShelterActive = bShelterNow;
     bAgriInstancesDirty = true;
+
+    // Sync weather-adaptive apparel across the entire Swiss peloton, pacer & ghost!
+    if (PacerCyclistComp) PacerCyclistComp->SetWeatherState(Weather);
+    if (PelotonRiderAComp) PelotonRiderAComp->SetWeatherState(Weather);
+    if (PelotonRiderBComp) PelotonRiderBComp->SetWeatherState(Weather);
+    if (GhostCyclistComp) GhostCyclistComp->SetWeatherState(Weather);
 }
 
 void AAlpenRideLivingWorldActor::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)

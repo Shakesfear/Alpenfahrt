@@ -1,5 +1,7 @@
 #include "AlpenRideWeatherController.h"
 #include "AlpenRideBridgeSubsystem.h"
+#include "AlpenRideCameraPawn.h"
+#include "AlpenRideCyclistComponent.h"
 #include "AlpenRideMathHelpers.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
@@ -1191,18 +1193,48 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
     {
         BreathTimeSec += DeltaTime;
         const float EffortRate = FMath::Lerp(0.32f, 0.85f, FMath::Clamp(RiderPowerW / 320.0f, 0.0f, 1.0f));
-        const FVector Fwd = PC->GetControlRotation().Vector().GetSafeNormal();
-        const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+        FVector Fwd = PC->GetControlRotation().Vector().GetSafeNormal();
+        FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+
+        // In 3rd-Person Chase / Drone view, anchor cold-air breath vapor directly to the cyclist's exact mouth socket!
+        bool bUse3pMouth = false;
+        FVector MouthRelOrigin = FVector::ZeroVector;
+        if (const AAlpenRideCameraPawn* CamPawn = Cast<AAlpenRideCameraPawn>(PC->GetPawn()))
+        {
+            FVector MouthWorld, RiderFwd;
+            if (CamPawn->CyclistComp && CamPawn->CyclistComp->GetMouthWorldLocation(MouthWorld, RiderFwd))
+            {
+                bUse3pMouth = true;
+                MouthRelOrigin = MouthWorld - GetActorLocation();
+                Fwd = RiderFwd.GetSafeNormal();
+                Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+            }
+        }
+
         TArray<FTransform> BX;
         BX.SetNumUninitialized(6);
         for (int32 i = 0; i < 6; ++i)
         {
             const float Life = FMath::Fmod(BreathTimeSec * EffortRate + static_cast<float>(i) / 6.0f, 1.0f);
-            const float DistFwd = 95.0f + Life * 155.0f;
-            const float LiftZ = -18.0f + Life * 44.0f;
-            const float SideY = FMath::Sin(Life * 5.0f + i) * 8.0f;
-            const float Scale = FMath::Lerp(0.08f, 0.42f, Life) * FMath::Clamp(1.0f - FMath::Max(0.0f, Life - 0.55f) * 2.2f, 0.0f, 1.0f);
-            const FVector LocalPos = Fwd * DistFwd + Right * SideY + FVector(0.0, 0.0, LiftZ);
+            FVector LocalPos;
+            float Scale;
+            if (bUse3pMouth)
+            {
+                // Vapor plume exhales briefly ahead then streams back past the helmet & rises in cold Alpine air!
+                const float DriftBack = 8.0f - Life * (45.0f + FMath::Clamp(RiderSpeedMs * 8.0f, 0.0f, 95.0f));
+                const float LiftZ = 2.0f + Life * 36.0f;
+                const float SideY = FMath::Sin(Life * 6.0f + i) * 7.5f;
+                Scale = FMath::Lerp(0.06f, 0.34f, Life) * FMath::Clamp(1.0f - FMath::Max(0.0f, Life - 0.55f) * 2.2f, 0.0f, 1.0f);
+                LocalPos = MouthRelOrigin + Fwd * DriftBack + Right * SideY + FVector(0.0, 0.0, LiftZ);
+            }
+            else
+            {
+                const float DistFwd = 95.0f + Life * 155.0f;
+                const float LiftZ = -18.0f + Life * 44.0f;
+                const float SideY = FMath::Sin(Life * 5.0f + i) * 8.0f;
+                Scale = FMath::Lerp(0.08f, 0.42f, Life) * FMath::Clamp(1.0f - FMath::Max(0.0f, Life - 0.55f) * 2.2f, 0.0f, 1.0f);
+                LocalPos = Fwd * DistFwd + Right * SideY + FVector(0.0, 0.0, LiftZ);
+            }
             BX[i] = FTransform(Fwd.Rotation(), LocalPos, FVector(FMath::Max(0.005f, Scale)));
         }
         BreathISM->BatchUpdateInstancesTransforms(0, BX, false, true, true);

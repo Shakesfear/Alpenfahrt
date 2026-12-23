@@ -442,6 +442,7 @@ void AAlpenRideCameraPawn::BeginPlay()
             Bridge->OnWeatherUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandleWeatherUpdated);
             Bridge->OnRiderProfileUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandleProfileUpdated);
             HandleProfileUpdated(Bridge->GetLatestProfile());
+            HandleWeatherUpdated(Bridge->GetLatestWeather());
             if (Bridge->HasActiveRoute())
             {
                 HandleRouteLoaded(Bridge->GetActiveRoute());
@@ -509,6 +510,10 @@ void AAlpenRideCameraPawn::HandlePoseUpdated(const FAlpenRideRiderPose& Pose)
 void AAlpenRideCameraPawn::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
+    if (CyclistComp)
+    {
+        CyclistComp->SetWeatherState(Weather);
+    }
 }
 
 void AAlpenRideCameraPawn::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)
@@ -741,6 +746,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
 
     if (CyclistComp)
     {
+        CyclistComp->SetInTunnel(TargetPose.Structure == TEXT("tunnel") || TargetPose.Structure == TEXT("gallery"));
         CyclistComp->SetCyclistVisible(bShow3dCyclist);
         if (bShow3dCyclist)
         {
