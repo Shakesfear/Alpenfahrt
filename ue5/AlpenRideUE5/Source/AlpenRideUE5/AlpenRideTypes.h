@@ -122,6 +122,7 @@ struct FAlpenRideRiderProfile
     UPROPERTY(BlueprintReadOnly) float HeightCm = 178.0f;
     UPROPERTY(BlueprintReadOnly) float BikeWeightKg = 8.2f;
     UPROPERTY(BlueprintReadOnly) float FtpW = 260.0f;
+    UPROPERTY(BlueprintReadOnly) FString Sex = TEXT("male");
 };
 
 inline bool AlpenRideIsWinterPreset(const FString& Preset)

@@ -442,9 +442,12 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
                 LatestProfile.BikeWeightKg = FMath::Clamp(static_cast<float>(Val), 5.5f, 22.0f);
             if ((*PObj)->TryGetNumberField(TEXT("ftpW"), Val))
                 LatestProfile.FtpW = FMath::Clamp(static_cast<float>(Val), 80.0f, 550.0f);
+            FString SexStr;
+            if ((*PObj)->TryGetStringField(TEXT("sex"), SexStr) && !SexStr.IsEmpty())
+                LatestProfile.Sex = SexStr.ToLower();
 
-            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied rider profile: %.1f kg, %.0f cm, bike=%.1f kg, FTP=%.0f W"),
-                LatestProfile.WeightKg, LatestProfile.HeightCm, LatestProfile.BikeWeightKg, LatestProfile.FtpW);
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Applied rider profile: %.1f kg, %.0f cm, sex=%s, bike=%.1f kg, FTP=%.0f W"),
+                LatestProfile.WeightKg, LatestProfile.HeightCm, *LatestProfile.Sex, LatestProfile.BikeWeightKg, LatestProfile.FtpW);
             OnRiderProfileUpdated.Broadcast(LatestProfile);
         }
     }

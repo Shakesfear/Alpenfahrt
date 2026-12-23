@@ -7,6 +7,9 @@
 
 class USceneComponent;
 class UProceduralMeshComponent;
+class USkeletalMeshComponent;
+class USkeletalMesh;
+class UAlpenRideCyclistAnimInstance;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 
@@ -134,6 +137,24 @@ public:
 
 private:
     void EnsureMaterials();
+    void InitializeSkeletalRider();
+    void ApplySkeletalMaterials();
+    void UpdateSkeletalRiderPose(
+        float SafeSpeed,
+        float ActiveFactor,
+        float BreathWave,
+        float DoubleFreqBob,
+        float PedalPushWave,
+        float BikeRockDeg,
+        const FVector& PelvisPos,
+        const FRotator& PelvisRot,
+        float SpineForwardLeanFromVertDeg,
+        float SpinePitchDeg,
+        float SpineTwistYawDeg,
+        float SpineCounterRollDeg,
+        float HeadYawDeg,
+        float HeadRollDeg,
+        const FTransform& SteerXf);
     void RebuildAllMeshes();
     void BuildBikeFrameMesh();
     void BuildWheelMesh(UProceduralMeshComponent* WheelMesh, bool bIsRear);
@@ -189,6 +210,10 @@ private:
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightUpperArmMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> RightForearmMesh;
 
+    // Phase 0: Unified CC0 Skeletal Cyclist Mesh (SK_AlpenCyclist) + Native C++ AnimInstance
+    UPROPERTY() TObjectPtr<USkeletalMeshComponent> CyclistSkelMesh;
+    UPROPERTY() TObjectPtr<USkeletalMesh> LoadedCyclistSkelAsset;
+
     // Materials (reusing cooked PBR assets + dynamic color instances)
     UPROPERTY() TObjectPtr<UMaterialInterface> MatCarbon;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatFrameAccent;
@@ -200,9 +225,47 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> MatWhite;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatSkin;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatVisor;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatGlove;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatSwissCross;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatHair;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatBottle;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatScreen;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatTaillight;
+
+    // Cached RefSkeleton data for exact Ref-Pose Delta Basis IK (zero twist / zero string lookup per frame)
+    bool bUsingSkeletalRider = false;
+    TArray<int32> RefBoneParents;
+    TArray<FTransform> RefBoneLocal;
+    TArray<FTransform> RefBoneCS;
+    TArray<FTransform> WorkPoseCS;
+    TArray<FTransform> WorkPoseLocal;
+
+    int32 IdxRoot = INDEX_NONE;
+    int32 IdxPelvis = INDEX_NONE;
+    int32 IdxSpine1 = INDEX_NONE;
+    int32 IdxSpine2 = INDEX_NONE;
+    int32 IdxSpine3 = INDEX_NONE;
+    int32 IdxNeck = INDEX_NONE;
+    int32 IdxHead = INDEX_NONE;
+    int32 IdxPonytail = INDEX_NONE;
+    int32 IdxClavL = INDEX_NONE;
+    int32 IdxUpArmL = INDEX_NONE;
+    int32 IdxLoArmL = INDEX_NONE;
+    int32 IdxHandL = INDEX_NONE;
+    int32 IdxIndexL = INDEX_NONE;
+    int32 IdxClavR = INDEX_NONE;
+    int32 IdxUpArmR = INDEX_NONE;
+    int32 IdxLoArmR = INDEX_NONE;
+    int32 IdxHandR = INDEX_NONE;
+    int32 IdxIndexR = INDEX_NONE;
+    int32 IdxThighL = INDEX_NONE;
+    int32 IdxCalfL = INDEX_NONE;
+    int32 IdxFootL = INDEX_NONE;
+    int32 IdxToeL = INDEX_NONE;
+    int32 IdxThighR = INDEX_NONE;
+    int32 IdxCalfR = INDEX_NONE;
+    int32 IdxFootR = INDEX_NONE;
+    int32 IdxToeR = INDEX_NONE;
 
     FLinearColor ThemeJerseyColor = FLinearColor(0.84f, 0.05f, 0.08f);
     FLinearColor ThemeFrameColor = FLinearColor(0.84f, 0.05f, 0.08f);

@@ -287,9 +287,10 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
     if (PelotonRiderBComp)
     {
         FAlpenRideRiderProfile ProfB;
-        ProfB.HeightCm = 172.0f;
-        ProfB.WeightKg = 64.0f;
-        ProfB.FtpW = 265.0f;
+        ProfB.HeightCm = 170.0f;
+        ProfB.WeightKg = 60.0f;
+        ProfB.FtpW = 245.0f;
+        ProfB.Sex = TEXT("female");
         PelotonRiderBComp->SetRiderProfile(ProfB);
         PelotonRiderBComp->InitializeVisuals(
             FLinearColor(0.88f, 0.89f, 0.91f),
