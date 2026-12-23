@@ -146,6 +146,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Wildlife")
     TObjectPtr<UInstancedStaticMeshComponent> SheepBlackGrazeISM;
 
+    // Phase 1 Non-Winter: Swiss summer hay bales (Heuballen) & terraced lake-slope vineyard rows (Rebberge)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> HayBalesISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> VineyardRowsISM;
+
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
@@ -196,6 +203,7 @@ private:
     void ClearAllWildlifeInstances();
     void UpdateBirds(float DeltaTime);
     void UpdateAnimals(float DeltaTime);
+    void UpdateAgriculturalProps();
     void UpdatePacerCyclist(float DeltaTime);
     void SetGhostVisible(bool bVisible);
     void UpdatePrGhostCyclist(float DeltaTime);
@@ -237,6 +245,13 @@ private:
     bool bShowPrGhost = false;
     bool bShowCows = true;
     float CurrentSnowDepthM = 0.0f;
+    FString CurrentSeasonPhase = TEXT("summer");
+    TSet<int32> AgriSlotsProbed;
+    TArray<FTransform> HayBaleXforms;
+    TArray<FTransform> VineyardXforms;
+    bool bAgriInstancesDirty = false;
+    bool bPrevHayVisible = true;
+    bool bPrevVineVisible = true;
     double SnowplowDistanceM = 85.0;
     bool bSnowplowSeeded = false;
     bool bSnowShelterActive = false;

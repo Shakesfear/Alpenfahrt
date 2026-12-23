@@ -117,6 +117,16 @@ AAlpenRideWeatherController::AAlpenRideWeatherController()
     RainbowArcMesh->bNeverDistanceCull = true;
     RainbowArcMesh->SetBoundsScale(10000.0f);
     RainbowArcMesh->SetVisibility(false);
+
+    SeasonalParticleISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("AlpineSeasonalParticleISM"));
+    SeasonalParticleISM->SetupAttachment(Root);
+    SeasonalParticleISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    SeasonalParticleISM->SetCastShadow(false);
+    SeasonalParticleISM->bAffectDistanceFieldLighting = false;
+    SeasonalParticleISM->bDisallowNanite = true;
+    SeasonalParticleISM->bNeverDistanceCull = true;
+    SeasonalParticleISM->SetBoundsScale(100.0f);
+    SeasonalParticleISM->SetVisibility(false);
 }
 
 void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
@@ -319,6 +329,32 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
             RainbowArcMesh->SetMaterial(0, ArcMat);
         }
         RainbowArcMesh->SetVisibility(false);
+    }
+
+    AutumnLeafMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_AutumnLeaf.M_AutumnLeaf"));
+    SpringPetalMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SpringPetal.M_SpringPetal"));
+    SunlitPollenMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SunlitPollen.M_SunlitPollen"));
+    if ((PrecipQuad || Sphere) && SeasonalParticleISM)
+    {
+        SeasonalParticleISM->SetStaticMesh(PrecipQuad ? PrecipQuad : Sphere);
+        if (IsValid(AutumnLeafMat)) SeasonalParticleISM->SetMaterial(0, AutumnLeafMat);
+        constexpr int32 NumSeas = 72;
+        SeasonalOffsets.Reserve(NumSeas);
+        SeasonalPhases.Reserve(NumSeas);
+        TArray<FTransform> SX;
+        SX.Reserve(NumSeas);
+        for (int32 i = 0; i < NumSeas; ++i)
+        {
+            uint32 h = static_cast<uint32>(i * 1597334677u ^ 0x45d9f3bu);
+            h ^= h >> 16;
+            const float X = ((static_cast<float>(h & 0x3FFu) / 1023.0f) - 0.15f) * 2600.0f;
+            const float Y = ((static_cast<float>((h >> 10) & 0x3FFu) / 1023.0f) - 0.5f) * 2200.0f;
+            const float Z = ((static_cast<float>((h >> 20) & 0x3FFu) / 1023.0f) - 0.25f) * 900.0f;
+            SeasonalOffsets.Add(FVector(X, Y, Z));
+            SeasonalPhases.Add(static_cast<float>(h & 0xFFu) * 0.0246f);
+            SX.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.10f)));
+        }
+        SeasonalParticleISM->AddInstances(SX, false);
     }
 }
 
@@ -833,10 +869,43 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
             SkyLight->GetLightComponent()->RecaptureSky();
         }
     }
-    // Keep starfield dome, moon, rainbow, lightning & precipitation box centered cleanly around the cyclist!
-    if (bNightStarsVisible || bPrecipActive || bWinterFxActive || bRainbowVisible || bLightningActive)
+    // Keep starfield dome, moon, rainbow, lightning, seasonal particles & precipitation box centered around cyclist!
+    if (bNightStarsVisible || bPrecipActive || bWinterFxActive || bRainbowVisible || bLightningActive || SeasonalParticleMode > 0)
     {
         SetActorLocation(CamPos);
+    }
+
+    if (SeasonalParticleMode > 0 && SeasonalParticleISM && SeasonalOffsets.Num() > 0)
+    {
+        SeasonalTimeSec += DeltaTime;
+        const float WindSpd = FMath::Max(1.6f, FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 22.0f));
+        const float WindRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+        const FVector WindDir(-FMath::Sin(WindRad), FMath::Cos(WindRad), 0.0f);
+        const bool bIsPollen = (SeasonalParticleMode == 3);
+        const bool bIsLeaf = (SeasonalParticleMode == 2);
+        const float FallRate = bIsPollen ? 8.0f : (bIsLeaf ? 74.0f : 42.0f);
+        const float DriftMul = bIsPollen ? 22.0f : (bIsLeaf ? 76.0f : 52.0f);
+
+        TArray<FTransform> SX;
+        SX.SetNumUninitialized(SeasonalOffsets.Num());
+        for (int32 i = 0; i < SeasonalOffsets.Num(); ++i)
+        {
+            FVector& P = SeasonalOffsets[i];
+            const float Ph = SeasonalPhases[i];
+            P.X += (WindDir.X * WindSpd * DriftMul + FMath::Sin(SeasonalTimeSec * 1.4f + Ph) * 48.0f) * DeltaTime;
+            P.Y += (WindDir.Y * WindSpd * DriftMul + FMath::Cos(SeasonalTimeSec * 1.2f + Ph * 1.3f) * 48.0f) * DeltaTime;
+            P.Z += (bIsPollen ? FMath::Sin(SeasonalTimeSec * 0.9f + Ph) * 18.0f : -FallRate * (0.75f + (i % 5) * 0.12f)) * DeltaTime;
+            if (P.Z < -220.0f) P.Z += 900.0f; else if (P.Z > 680.0f) P.Z -= 900.0f;
+            if (P.X > 2000.0f) P.X -= 2600.0f; else if (P.X < -600.0f) P.X += 2600.0f;
+            if (P.Y > 1100.0f) P.Y -= 2200.0f; else if (P.Y < -1100.0f) P.Y += 2200.0f;
+
+            const FRotator Rot = bIsPollen
+                ? FRotator::ZeroRotator
+                : FRotator(SeasonalTimeSec * 75.0f + Ph * 80.0f, SeasonalTimeSec * 95.0f + Ph * 60.0f, FMath::Sin(SeasonalTimeSec * 2.4f + Ph) * 45.0f);
+            const float Sc = bIsPollen ? (0.045f + (i % 4) * 0.014f) : (bIsLeaf ? (0.11f + (i % 4) * 0.03f) : (0.07f + (i % 3) * 0.02f));
+            SX[i] = FTransform(Rot, P, FVector(Sc));
+        }
+        SeasonalParticleISM->BatchUpdateInstancesTransforms(0, SX, false, true, true);
     }
 
     // Phase 0 Non-Winter: Real-time 3D Alpine thunderstorm lightning bolt + sheet sky flash
@@ -1057,6 +1126,25 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     if (BreathISM) BreathISM->SetVisibility(bWinterFxActive && !bIsThaw);
     const bool bIsFoehn = (Weather.Preset == TEXT("foehn"));
     const bool bIsNight = (Weather.Preset == TEXT("alpine_night")) || (Daylight < 0.08f);
+
+    uint8 NextSeasMode = 0;
+    if (!bIsWinterPreset && !bIsStorm && !bIsNight)
+    {
+        if (bIsAutumn || Weather.SeasonPhase == TEXT("autumn")) NextSeasMode = 2;
+        else if (bIsSpring || Weather.SeasonPhase == TEXT("spring")) NextSeasMode = 1;
+        else if (Weather.Preset == TEXT("golden_hour") || Weather.Preset == TEXT("alpine_morning") || bIsRainbowPreset) NextSeasMode = 3;
+    }
+    if (NextSeasMode != SeasonalParticleMode)
+    {
+        SeasonalParticleMode = NextSeasMode;
+        if (SeasonalParticleISM)
+        {
+            if (SeasonalParticleMode == 1 && IsValid(SpringPetalMat)) SeasonalParticleISM->SetMaterial(0, SpringPetalMat);
+            else if (SeasonalParticleMode == 2 && IsValid(AutumnLeafMat)) SeasonalParticleISM->SetMaterial(0, AutumnLeafMat);
+            else if (SeasonalParticleMode == 3 && IsValid(SunlitPollenMat)) SeasonalParticleISM->SetMaterial(0, SunlitPollenMat);
+            SeasonalParticleISM->SetVisibility(SeasonalParticleMode > 0);
+        }
+    }
 
     const bool bNextLightning = !bIsWinterPreset && (bIsStorm || Weather.LightningRate > 0.08f);
     if (bNextLightning && !bLightningActive)

@@ -90,6 +90,8 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     SheepWhiteGrazeISM = MakeWildlifeISM(TEXT("AlpineSheepWhiteGraze"), true, 36000);
     SheepBlackStandISM = MakeWildlifeISM(TEXT("AlpineSheepBlackStand"), true, 36000);
     SheepBlackGrazeISM = MakeWildlifeISM(TEXT("AlpineSheepBlackGraze"), true, 36000);
+    HayBalesISM        = MakeWildlifeISM(TEXT("SwissHayBales"), true, 48000);
+    VineyardRowsISM    = MakeWildlifeISM(TEXT("SwissVineyardRows"), true, 58000);
 
     // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -363,6 +365,21 @@ void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
     OverrideSlots(SheepBlackStandISM, ShpStand, BlackSheepOv);
     OverrideSlots(SheepBlackGrazeISM, ShpGraze, BlackSheepOv);
 
+    if (HayBalesISM)
+    {
+        if (UStaticMesh* HayMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissHayBale.SM_SwissHayBale")))
+        {
+            HayBalesISM->SetStaticMesh(HayMesh);
+        }
+    }
+    if (VineyardRowsISM)
+    {
+        if (UStaticMesh* VineMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissVineyardRow.SM_SwissVineyardRow")))
+        {
+            VineyardRowsISM->SetStaticMesh(VineMesh);
+        }
+    }
+
     UE_LOG(LogTemp, Log, TEXT("[AlpenWildlife] Loaded sculpted cows (stand=%d graze=%d rest=%d) & sheep (stand=%d graze=%d) with Fleckvieh/Holstein/Blacknose breeds!"),
         CowStand ? 1 : 0, CowGraze ? 1 : 0, CowRest ? 1 : 0, ShpStand ? 1 : 0, ShpGraze ? 1 : 0);
 }
@@ -389,6 +406,8 @@ void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
     ClearOne(SheepWhiteGrazeISM);
     ClearOne(SheepBlackStandISM);
     ClearOne(SheepBlackGrazeISM);
+    ClearOne(HayBalesISM);
+    ClearOne(VineyardRowsISM);
 }
 
 void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
@@ -584,6 +603,10 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
             HerdSlotHitCount.Reset();
             HerdSlotRetries.Reset();
             HerdSlotRetryAfterSec.Reset();
+            AgriSlotsProbed.Reset();
+            HayBaleXforms.Reset();
+            VineyardXforms.Reset();
+            bAgriInstancesDirty = true;
             LastHerdSeedSlot = INDEX_NONE;
             ClearAllWildlifeInstances();
         }
@@ -839,6 +862,10 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     HerdSlotHitCount.Reset();
     HerdSlotRetries.Reset();
     HerdSlotRetryAfterSec.Reset();
+    AgriSlotsProbed.Reset();
+    HayBaleXforms.Reset();
+    VineyardXforms.Reset();
+    bAgriInstancesDirty = true;
     bHasTrackedRoadOrigin = false;
     ClearAllWildlifeInstances();
 }
@@ -877,6 +904,10 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
     HerdSlotHitCount.Reset();
     HerdSlotRetries.Reset();
     HerdSlotRetryAfterSec.Reset();
+        AgriSlotsProbed.Reset();
+        HayBaleXforms.Reset();
+        VineyardXforms.Reset();
+        bAgriInstancesDirty = true;
         ClearAllWildlifeInstances();
         PacerDistanceM = FMath::Clamp(RiderDistanceM + 45.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
     }
@@ -885,6 +916,9 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
 void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
+    CurrentSeasonPhase = !Weather.SeasonPhase.IsEmpty()
+        ? Weather.SeasonPhase
+        : (AlpenRideIsWinterPreset(Weather.Preset) ? TEXT("winter") : TEXT("summer"));
     CurrentSnowDepthM = (AlpenRideIsWinterPreset(Weather.Preset) && Weather.SnowDepthM < 0.05f)
         ? AlpenRideDefaultWinterSnowDepthM(Weather.Preset)
         : FMath::Clamp(Weather.SnowDepthM, 0.0f, 5.0f);
@@ -900,6 +934,7 @@ void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherSta
             CurrentSnowDepthM, *Weather.Preset);
     }
     bSnowShelterActive = bShelterNow;
+    bAgriInstancesDirty = true;
 }
 
 void AAlpenRideLivingWorldActor::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)
@@ -975,6 +1010,7 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     UpdateSnowplow(SafeDt);
     UpdateBirds(SafeDt);
     UpdateAnimals(SafeDt);
+    UpdateAgriculturalProps();
     UpdatePacerCyclist(SafeDt);
     UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();
@@ -1441,5 +1477,117 @@ void AAlpenRideLivingWorldActor::UpdateWorkoutArch()
     if (!WorkoutArchRoot->IsVisible())
     {
         WorkoutArchRoot->SetVisibility(true, true);
+    }
+}
+
+void AAlpenRideLivingWorldActor::UpdateAgriculturalProps()
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    UWorld* World = GetWorld();
+    if (!RB || !World || !HayBalesISM || !VineyardRowsISM) return;
+
+    const bool bShowHay = !bSnowShelterActive && CurrentSeasonPhase != TEXT("spring");
+    const bool bShowVines = !bSnowShelterActive;
+    if (bShowHay != bPrevHayVisible || bShowVines != bPrevVineVisible)
+    {
+        bPrevHayVisible = bShowHay;
+        bPrevVineVisible = bShowVines;
+        bAgriInstancesDirty = true;
+    }
+
+    if (RB->IsWaterSettled() && (bShowHay || bShowVines))
+    {
+        const int32 RiderSlot = FMath::FloorToInt(RiderDistanceM / 135.0);
+        const int32 MaxSlot = FMath::FloorToInt(RouteTotalDistanceM / 135.0);
+        int32 Traces = 0;
+        FCollisionQueryParams QP(SCENE_QUERY_STAT(AlpenRideAgriGround), true, this);
+        QP.bReturnPhysicalMaterial = false;
+
+        for (int32 Slot = FMath::Max(1, RiderSlot - 1); Slot <= FMath::Min(MaxSlot - 1, RiderSlot + 4) && Traces < 2; ++Slot)
+        {
+            if (AgriSlotsProbed.Contains(Slot)) continue;
+            if (HayBaleXforms.Num() > 48 && VineyardXforms.Num() > 64) break;
+
+            const double SlotDistM = Slot * 135.0 + ((Slot * 37) % 29);
+            FVector Pos, Fwd, Right;
+            float HalfWCm = 250.0f;
+            FString RoadClass, Surface, Structure;
+            double EleM = 500.0;
+            if (!RB->SampleRouteFrame(SlotDistM, Pos, Fwd, Right, HalfWCm, RoadClass, Surface, Structure, EleM)) continue;
+            if (Structure == TEXT("tunnel") || Structure == TEXT("bridge") || EleM > 1150.0)
+            {
+                AgriSlotsProbed.Add(Slot);
+                continue;
+            }
+
+            const float Side = ((Slot & 1) == 0) ? -1.0f : 1.0f;
+            const float LatM = 13.5f + ((Slot * 17) % 14);
+            const FVector Probe = Pos + Right * (Side * LatM * 100.0f);
+            ++Traces;
+            FHitResult Hit;
+            if (!AlpenRideMath::TraceVisibleTerrain(
+                    World, ACesium3DTileset::StaticClass(),
+                    Probe + FVector(0.0, 0.0, 4500.0), Probe - FVector(0.0, 0.0, 4500.0),
+                    Pos.Z, 1200.0, QP, Hit, true))
+            {
+                continue;
+            }
+            AgriSlotsProbed.Add(Slot);
+            const int32 CenterIdx = RB->FindStationIndexNearDist(SlotDistM);
+            if (RB->IsPointInOrNearWater(Hit.Location, 700.0f) || RB->IsTooCloseToAnyRoad(Hit.Location, CenterIdx, 580.0f))
+            {
+                continue;
+            }
+
+            const FVector Normal = Hit.ImpactNormal.GetSafeNormal();
+            const bool bWantVineyard = (EleM < 760.0) && (Normal.Z >= 0.78f && Normal.Z <= 0.965f) && ((Slot % 3) == 1);
+            if (bWantVineyard && VineyardXforms.Num() < 64)
+            {
+                FVector Contour = FVector::CrossProduct(Normal, FVector::UpVector).GetSafeNormal();
+                if (Contour.SizeSquared() < 0.01f) Contour = Fwd.GetSafeNormal2D();
+                FVector UpSlope = FVector::CrossProduct(Contour, Normal).GetSafeNormal();
+                const FRotator RowRot = Contour.Rotation();
+                for (int32 r = 0; r < 3; ++r)
+                {
+                    for (int32 c = 0; c < 2; ++c)
+                    {
+                        const FVector Pt = Hit.Location + Contour * ((c - 0.5f) * 470.0f) + UpSlope * (r * 270.0f) - FVector(0.0, 0.0, 12.0f);
+                        if (!RB->IsPointInOrNearWater(Pt, 550.0f) && !RB->IsTooCloseToAnyRoad(Pt, CenterIdx, 480.0f))
+                        {
+                            VineyardXforms.Add(FTransform(RowRot, Pt, FVector(1.0f)));
+                        }
+                    }
+                }
+                bAgriInstancesDirty = true;
+            }
+            else if (Normal.Z >= 0.88f && HayBaleXforms.Num() < 48)
+            {
+                const FQuat SlopeQ = FQuat::FindBetweenNormals(FVector::UpVector, FMath::Lerp(FVector::UpVector, Normal, 0.65f).GetSafeNormal());
+                const int32 BaleCount = 2 + (Slot % 2);
+                for (int32 b = 0; b < BaleCount; ++b)
+                {
+                    const uint32 H = static_cast<uint32>(Slot * 2654435761u ^ (b * 19349663u));
+                    const float OffX = ((H & 0xFFu) / 255.0f - 0.5f) * 1400.0f;
+                    const float OffY = (((H >> 8) & 0xFFu) / 255.0f - 0.5f) * 1100.0f;
+                    const float Yaw = ((H >> 16) & 0xFFu) / 255.0f * 360.0f;
+                    const FVector Pt = Hit.Location + Fwd * OffX + Right * (Side * FMath::Abs(OffY) * 0.5f) - FVector(0.0, 0.0, 8.0f);
+                    if (!RB->IsPointInOrNearWater(Pt, 600.0f) && !RB->IsTooCloseToAnyRoad(Pt, CenterIdx, 520.0f))
+                    {
+                        const FQuat FinalQ = SlopeQ * FQuat(FVector::UpVector, FMath::DegreesToRadians(Yaw));
+                        HayBaleXforms.Add(FTransform(FinalQ, Pt, FVector(0.95f + (b % 2) * 0.12f)));
+                    }
+                }
+                bAgriInstancesDirty = true;
+            }
+        }
+    }
+
+    if (bAgriInstancesDirty)
+    {
+        bAgriInstancesDirty = false;
+        HayBalesISM->ClearInstances();
+        if (bShowHay && HayBaleXforms.Num() > 0) HayBalesISM->AddInstances(HayBaleXforms, false);
+        VineyardRowsISM->ClearInstances();
+        if (bShowVines && VineyardXforms.Num() > 0) VineyardRowsISM->AddInstances(VineyardXforms, false);
     }
 }

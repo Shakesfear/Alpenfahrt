@@ -72,6 +72,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UStaticMeshComponent> RainbowArcMesh;
 
+    // Phase 1 Non-Winter: seasonal drifting particles (autumn leaves, spring blossom petals, sunlit golden pollen)
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> SeasonalParticleISM;
+
     void ApplyCurrentWeather();
     void InitGwrStreaming(ACesium3DTileset* BuildingsTileset);
 
@@ -100,6 +104,15 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMaterialInterface> RainStreakMat;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> AutumnLeafMat;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> SpringPetalMat;
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> SunlitPollenMat;
 
     UPROPERTY()
     TObjectPtr<UTexture2D> GwrRuntimeTex;
@@ -158,4 +171,10 @@ private:
     uint32 LightningSeed = 1337u;
     bool bRainbowYawLocked = false;
     float LockedRainbowYawDeg = 0.0f;
+
+    // Phase 1 seasonal drifting particle pool (mode: 0=off, 1=spring petals, 2=autumn leaves, 3=golden pollen)
+    uint8 SeasonalParticleMode = 0;
+    TArray<FVector> SeasonalOffsets;
+    TArray<float> SeasonalPhases;
+    float SeasonalTimeSec = 0.0f;
 };
