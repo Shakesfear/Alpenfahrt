@@ -112,6 +112,8 @@ AAlpenRideRoadBuilderActor::AAlpenRideRoadBuilderActor()
     GritBoxes = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissGritBoxes"), true, 32000);
     AvalancheFences = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissAvalancheFences"), true, 65000);
     IcicleClusters = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissIcicleClusters"), false, 32000);
+    SnowClods = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissSnowClods"), true, 24000);
+    WinterDryGrass = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissWinterDryGrass"), false, 22000);
 
     // Non-Winter Phase 3 Swiss vernacular roadscape & village landmarks
     WanderwegPosts   = AlpenRideMath::MakeFoliageISM(this, Root, TEXT("SwissWanderwegPosts"), true, 38000);
@@ -238,6 +240,8 @@ void AAlpenRideRoadBuilderActor::EnsureAssetsLoaded()
     BindSculpted(GritBoxes,        TEXT("/Game/AlpenRide/Meshes/SM_SwissGritBox.SM_SwissGritBox"));
     BindSculpted(AvalancheFences,  TEXT("/Game/AlpenRide/Meshes/SM_SwissAvalancheFence.SM_SwissAvalancheFence"));
     BindSculpted(IcicleClusters,   TEXT("/Game/AlpenRide/Meshes/SM_SwissIcicles.SM_SwissIcicles"));
+    BindSculpted(SnowClods,        TEXT("/Game/AlpenRide/Meshes/SM_SnowClod.SM_SnowClod"));
+    BindSculpted(WinterDryGrass,   TEXT("/Game/AlpenRide/Meshes/SM_WinterDryGrass.SM_WinterDryGrass"));
     BindSculpted(WanderwegPosts,   TEXT("/Game/AlpenRide/Meshes/SM_SwissWanderwegPost.SM_SwissWanderwegPost"));
     BindSculpted(PostAutoShelters, TEXT("/Game/AlpenRide/Meshes/SM_SwissPostAutoShelter.SM_SwissPostAutoShelter"));
     BindSculpted(VillageFountains, TEXT("/Game/AlpenRide/Meshes/SM_SwissVillageFountain.SM_SwissVillageFountain"));
@@ -1372,40 +1376,31 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
             bool bPrevValid = false;
             int32 PrevRingBase = INDEX_NONE;
 
-            for (int32 k = 0; k < SN; ++k)
+            auto EmitSnowRing = [&](
+                const FVector& C, const FVector& R, float HalfW, float Cam,
+                double DistM, double CumLenCm, float RawHVal, float TVal,
+                bool bUrbanSide, bool bClosedEnd) -> int32
             {
-                const bool bAdjacentActive = (k > 0 && RawH[k - 1] >= 1.0f) || (k + 1 < SN && RawH[k + 1] >= 1.0f);
-                const bool bEmitClosedEnd = (RawH[k] < 1.0f) && bAdjacentActive;
-                if (RawH[k] < 1.0f && !bEmitClosedEnd)
-                {
-                    bPrevValid = false;
-                    PrevRingBase = INDEX_NONE;
-                    continue;
-                }
-
-                const FVector& C = SubCenters[k];
-                const FVector& R = SubRights[k];
-                const float HalfW = SubHalfW[k];
-                const float Cam = SubCamber[k];
-                const uint8 SideLc = (Side < 0.0f) ? SubLandcoverL[k] : SubLandcoverR[k];
-                const bool bUrbanSide = ((SideLc & 0x04) != 0) && (SubEleM[k] <= 1350.0) && (SubSurface[k] != TEXT("cobblestone"));
                 const float CurbCover = bUrbanSide ? 9.5f : 0.0f;
-                const float T = TaperScale[k];
-                const float H = bEmitClosedEnd ? 0.0f : (RawH[k] * T);
-
-                // Organic lateral snowplow throw wiggle (smoothly attenuated to 0 at tapered junction noses)
-                const float LS = (11.0f * FMath::Sin(static_cast<float>(SubDistM[k]) * 0.19f + Side * 1.7f)
-                               + 6.0f  * FMath::Cos(static_cast<float>(SubDistM[k]) * 0.43f - Side * 0.8f)) * T;
-                const float V = static_cast<float>(SubCumLenCm[k] * 0.0025);
+                const float H = bClosedEnd ? 0.0f : (RawHVal * TVal);
+                // Multi-octave organic plow-chunk lateral & vertical crest roughness (eliminates smooth extruded tube look!)
+                const float Df = static_cast<float>(DistM);
+                const float LS = (11.0f * FMath::Sin(Df * 0.19f + Side * 1.7f)
+                               + 6.5f  * FMath::Cos(Df * 0.43f - Side * 0.8f)
+                               + 5.5f  * FMath::Sin(Df * 1.35f + Side * 2.9f)) * TVal;
+                const float ChunkH = (7.2f * FMath::Sin(Df * 1.12f + Side * 3.1f)
+                                   + 4.4f * FMath::Cos(Df * 2.65f - Side * 1.2f)
+                                   + 2.8f * FMath::Sin(Df * 4.90f + Side * 0.7f)) * TVal;
+                const float EdgeChunk = (5.2f * FMath::Cos(Df * 1.75f + Side * 2.2f)) * TVal;
+                const float V = static_cast<float>(CumLenCm * 0.0025);
                 const int32 RingBase = BkVerts.Num();
+                const float CurbLiftHere = bClosedEnd ? -12.0f : (CurbCover * TVal);
 
-                // Rounded 7-point Swiss snowbank cross-section blanketing cleanly over gutter & urban curb to hillside
-                const float CurbLiftHere = bEmitClosedEnd ? -12.0f : (CurbCover * T);
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW - 12.0f + LS * 0.25f), Cam) + FVector(0, 0, bEmitClosedEnd ? -14.0f : -1.5f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 2.0f + LS * 0.60f), Cam) + FVector(0, 0, CurbLiftHere + (bEmitClosedEnd ? 0.0f : 4.0f) + H * 0.44f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 26.0f + LS), Cam) + FVector(0, 0, CurbLiftHere + H * 0.88f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 58.0f + LS), Cam) + FVector(0, 0, CurbLiftHere + H * 1.00f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 104.0f + LS * 0.5f), Cam) + FVector(0, 0, CurbLiftHere + H * 0.72f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW - 12.0f + LS * 0.25f), Cam) + FVector(0, 0, bClosedEnd ? -14.0f : -1.5f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 2.0f + LS * 0.60f + EdgeChunk * 0.5f), Cam) + FVector(0, 0, CurbLiftHere + (bClosedEnd ? 0.0f : 4.0f) + FMath::Max(0.0f, H * 0.44f + ChunkH * 0.45f)));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 26.0f + LS + EdgeChunk), Cam) + FVector(0, 0, CurbLiftHere + FMath::Max(0.0f, H * 0.88f + ChunkH * 0.90f)));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 58.0f + LS - EdgeChunk * 0.5f), Cam) + FVector(0, 0, CurbLiftHere + FMath::Max(0.0f, H * 1.00f + ChunkH)));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 104.0f + LS * 0.5f), Cam) + FVector(0, 0, CurbLiftHere + FMath::Max(0.0f, H * 0.72f + ChunkH * 0.55f)));
                 BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 178.0f), Cam) + FVector(0, 0, H * 0.26f - 14.0f));
                 BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 265.0f), Cam) - FVector(0, 0, 62.0f));
                 BkUVs.Add(FVector2D(0.00f, V));
@@ -1423,6 +1418,47 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
                         AlpenRideMath::AddQuadUpward(BkTris, BkVerts, PrevRingBase + p, RingBase + p, PrevRingBase + p + 1, RingBase + p + 1);
                     }
                 }
+                return RingBase;
+            };
+
+            for (int32 k = 0; k < SN; ++k)
+            {
+                const bool bAdjacentActive = (k > 0 && RawH[k - 1] >= 1.0f) || (k + 1 < SN && RawH[k + 1] >= 1.0f);
+                const bool bEmitClosedEnd = (RawH[k] < 1.0f) && bAdjacentActive;
+                if (RawH[k] < 1.0f && !bEmitClosedEnd)
+                {
+                    bPrevValid = false;
+                    PrevRingBase = INDEX_NONE;
+                    continue;
+                }
+
+                const uint8 SideLc = (Side < 0.0f) ? SubLandcoverL[k] : SubLandcoverR[k];
+                const bool bUrbanSide = ((SideLc & 0x04) != 0) && (SubEleM[k] <= 1350.0) && (SubSurface[k] != TEXT("cobblestone"));
+
+                // Fine ~2.0m intermediate snowbank subdivision between stations k-1 and k so plow chunks look sculpted!
+                if (bPrevValid && k > 0)
+                {
+                    const double SpanM = SubDistM[k] - SubDistM[k - 1];
+                    const int32 SubDivs = FMath::Clamp(FMath::FloorToInt(SpanM / 2.0), 1, 4);
+                    for (int32 s = 1; s < SubDivs; ++s)
+                    {
+                        const float A = static_cast<float>(s) / static_cast<float>(SubDivs);
+                        const FVector IC = FMath::Lerp(SubCenters[k - 1], SubCenters[k], A);
+                        const FVector IR = FMath::Lerp(SubRights[k - 1], SubRights[k], A).GetSafeNormal();
+                        const float IHW = FMath::Lerp(SubHalfW[k - 1], SubHalfW[k], A);
+                        const float ICam = FMath::Lerp(SubCamber[k - 1], SubCamber[k], A);
+                        const double IDist = FMath::Lerp(SubDistM[k - 1], SubDistM[k], static_cast<double>(A));
+                        const double ICum = FMath::Lerp(SubCumLenCm[k - 1], SubCumLenCm[k], static_cast<double>(A));
+                        const float IRawH = FMath::Lerp(RawH[k - 1], RawH[k], A);
+                        const float IT = FMath::Lerp(TaperScale[k - 1], TaperScale[k], A);
+                        PrevRingBase = EmitSnowRing(IC, IR, IHW, ICam, IDist, ICum, IRawH, IT, bUrbanSide, false);
+                    }
+                }
+
+                const int32 RingBase = EmitSnowRing(
+                    SubCenters[k], SubRights[k], SubHalfW[k], SubCamber[k],
+                    SubDistM[k], SubCumLenCm[k], RawH[k], TaperScale[k], bUrbanSide, bEmitClosedEnd);
+
                 // Close outgoing nose at junctions cleanly without bridging across side roads; keep grounded start nose if k+1 resumes immediately
                 if (bEmitClosedEnd && bPrevValid && !(k + 1 < SN && RawH[k + 1] >= 1.0f))
                 {
@@ -1774,6 +1810,8 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     TArray<FTransform> GritBoxXforms;
     TArray<FTransform> AvFenceXforms;
     TArray<FTransform> IcicleXforms;
+    TArray<FTransform> SnowClodXforms;
+    TArray<FTransform> DryGrassXforms;
     TArray<FTransform> WanderwegXforms;
     TArray<FTransform> PostAutoXforms;
     TArray<FTransform> FountainXforms;
@@ -1985,6 +2023,43 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
             }
         }
 
+        // 1f-ultra. Snow Ultra Improvement #2: Scattered crusty plowed snow clods & frost-tipped dry winter grass stalks!
+        if (!bIsBridgeOrTunnel && CurrentSnowDepthM > 0.10f && StDistM >= RiderD - 60.0 && StDistM <= RiderD + 220.0)
+        {
+            const FVector Fwd2D = (i + 1 < N) ? (CachedRoadCenters[i + 1] - C).GetSafeNormal2D() : FVector::ForwardVector;
+            const uint32 H = static_cast<uint32>(i * 2654435761u ^ 0x9e3779b9u);
+            const float BankH = FMath::Clamp(22.0f + CurrentSnowDepthM * 48.0f, 22.0f, 92.0f);
+            for (const float Side : { -1.0f, 1.0f })
+            {
+                const uint32 SH = H ^ (Side > 0.0f ? 0x517cc1b7u : 0x27d4eb2du);
+                const FVector EdgePt = C + R * (Side * HalfW);
+                if (IsCrossJunctionAt(EdgePt, Fwd2D, 110.0f)) continue;
+
+                // Crusty snowplow clods scattered along gutter toe & snowbank shoulder (~every 1-2 stations)
+                if ((SH & 3u) != 0u)
+                {
+                    const float LatOff = HalfW + 6.0f + static_cast<float>((SH >> 4) & 63u) * 1.45f;
+                    const float ZOff = (LatOff < HalfW + 22.0f) ? 4.0f : (BankH * 0.42f);
+                    const float Sc = 0.62f + static_cast<float>((SH >> 12) & 31u) / 31.0f * 0.85f;
+                    const float Yaw = static_cast<float>((SH >> 18) & 255u) * 1.41f;
+                    const FVector ClodPos = C + R * (Side * LatOff) + FVector(0.0, 0.0, ZOff);
+                    SnowClodXforms.Add(FTransform(FRotator(0.0f, Yaw, 0.0f), ClodPos, FVector(Sc, Sc * 0.88f, Sc * 0.72f)));
+                }
+
+                // Dormant frost-tipped dry winter grass poking naturally out of rural snowbank outer flanks!
+                const uint8 SideLc = (Side < 0.0f) ? St.LandcoverLeft : St.LandcoverRight;
+                const bool bUrbanHere = ((SideLc & 0x04) != 0);
+                if (!bUrbanHere && St.ElevationM < 1750.0 && ((SH >> 2) & 3u) == 0u)
+                {
+                    const float LatOff = HalfW + 95.0f + static_cast<float>((SH >> 8) & 63u) * 2.1f;
+                    const float Yaw = static_cast<float>((SH >> 16) & 255u) * 1.41f;
+                    const float Sc = 0.78f + static_cast<float>((SH >> 24) & 15u) / 15.0f * 0.55f;
+                    const FVector GrassPos = C + R * (Side * LatOff) + FVector(0.0, 0.0, BankH * 0.45f - 8.0f);
+                    DryGrassXforms.Add(FTransform(FRotator(0.0f, Yaw, 0.0f), GrassPos, FVector(Sc)));
+                }
+            }
+        }
+
         // 2. Red & White Veloland Schweiz Cycling Signposts every ~1.2 km (#5!)
         if (!bIsBridgeOrTunnel && StDistM >= 150.0)
         {
@@ -2153,6 +2228,8 @@ void AAlpenRideRoadBuilderActor::RebuildRoadsideFurniture()
     ApplyISM(GritBoxes, GritBoxXforms);
     ApplyISM(AvalancheFences, AvFenceXforms);
     ApplyISM(IcicleClusters, IcicleXforms);
+    ApplyISM(SnowClods, SnowClodXforms);
+    ApplyISM(WinterDryGrass, DryGrassXforms);
     ApplyISM(WanderwegPosts, WanderwegXforms);
     ApplyISM(PostAutoShelters, PostAutoXforms);
     ApplyISM(VillageFountains, FountainXforms);

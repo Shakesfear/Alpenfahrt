@@ -65,6 +65,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
     TObjectPtr<UInstancedStaticMeshComponent> BreathISM;
 
+    // Snow Ultra Improvement #6: Wind-shedding snow puffs shaking off heavy spruce boughs in winter gusts!
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Weather")
+    TObjectPtr<UInstancedStaticMeshComponent> TreeShedISM;
+
     // Phase 0 Non-Winter: 3D jagged Alpine lightning bolt & physically oriented dual rainbow arc
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UStaticMeshComponent> LightningBoltMesh;
@@ -164,11 +168,15 @@ private:
     TArray<float> PrecipPhases;
     TArray<FVector> SpindriftOffsets;
     TArray<float> SpindriftPhases;
+    TArray<FVector> TreeShedOffsets;
+    TArray<float> TreeShedPhases;
     float PrecipTimeSec = 0.0f;
     float BreathTimeSec = 0.0f;
     float RiderPowerW = 0.0f;
+    float RiderSpeedMs = 0.0f;
     float CurrentSnowDepthM = 0.0f;
     bool bWinterFxActive = false;
+    bool bTreeShedActive = false;
 
     // Non-winter lightning & rainbow runtime state
     bool bLightningActive = false;

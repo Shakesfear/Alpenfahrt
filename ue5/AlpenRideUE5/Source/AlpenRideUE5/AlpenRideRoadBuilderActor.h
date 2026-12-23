@@ -115,6 +115,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
     TObjectPtr<UInstancedStaticMeshComponent> IcicleClusters;
 
+    // Snow Ultra: scattered crusty plowed snow clods & frost-tipped dry winter grass stalks along snowbanks
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> SnowClods;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> WinterDryGrass;
+
     // Non-Winter Phase 3 authentic Swiss roadscape & village vernacular
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Vernacular")
     TObjectPtr<UInstancedStaticMeshComponent> WanderwegPosts;

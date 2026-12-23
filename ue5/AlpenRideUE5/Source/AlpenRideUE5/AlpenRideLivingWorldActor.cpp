@@ -39,6 +39,8 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     CarBodyWhiteISM = MakeTrafficISM(TEXT("TrafficWhiteVans"), true);
     PostBusYellowISM = MakeTrafficISM(TEXT("TrafficSwissPostBus"), true);
     SnowplowISM = MakeTrafficISM(TEXT("TrafficSwissSnowplow"), true);
+    TireSprayISM = MakeTrafficISM(TEXT("WinterTireSnowSpray"), false);
+    if (TireSprayISM) TireSprayISM->SetCullDistances(0, 32000);
     PostBusStripeRedISM = MakeTrafficISM(TEXT("TrafficPostBusRedStripe"), false);
     VehicleCabinGlassISM = MakeTrafficISM(TEXT("TrafficCabinGlass"), false);
     VehicleWheelISM = MakeTrafficISM(TEXT("TrafficWheels"), false);
@@ -239,6 +241,17 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         if (UStaticMesh* PlowMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSnowplow.SM_SwissSnowplow")))
         {
             SnowplowISM->SetStaticMesh(PlowMesh);
+        }
+    }
+    if (TireSprayISM)
+    {
+        if (UStaticMesh* Quad = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_PrecipQuad.SM_PrecipQuad")))
+        {
+            TireSprayISM->SetStaticMesh(Quad);
+        }
+        if (UMaterialInterface* SprayMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_TireSnowSpray.M_TireSnowSpray")))
+        {
+            TireSprayISM->SetMaterial(0, SprayMat);
         }
     }
 
@@ -1149,6 +1162,7 @@ void AAlpenRideLivingWorldActor::ClearAllTrafficInstances()
     ClearOne(VehicleWheelISM);
     ClearOne(VehicleHeadlightISM);
     ClearOne(VehicleTaillightISM);
+    ClearOne(TireSprayISM);
     if (TrafficHeadlightA) TrafficHeadlightA->SetIntensity(0.0f);
     if (TrafficHeadlightB) TrafficHeadlightB->SetIntensity(0.0f);
 }
@@ -1163,7 +1177,7 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
     AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
     if (!RB || Vehicles.Num() == 0) return;
 
-    TArray<FTransform> SilverX, DarkX, BlueX, WhiteX, BusX, BusStripeX, GlassX, WheelX, HeadX, TailX;
+    TArray<FTransform> SilverX, DarkX, BlueX, WhiteX, BusX, BusStripeX, GlassX, WheelX, HeadX, TailX, SprayX;
     const bool bLightsOnGlobal = (CurrentTimeOfDayHours < 7.0f || CurrentTimeOfDayHours > 19.2f);
     struct FBeamCand { double DistAbs; FVector Pos; FRotator Rot; };
     TArray<FBeamCand> BeamCands;
@@ -1246,6 +1260,25 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
                 FRotator BeamRot = TravelFwd.Rotation();
                 BeamRot.Pitch -= 4.5f;
                 BeamCands.Add({ FMath::Abs(RelDistM), GroundCenter + TravelFwd * NoseOff + FVector(0, 0, BeamZ), BeamRot });
+            }
+
+            // Snow Ultra Improvement #3b: Trailing kicked-up slush & snow powder plumes behind winter traffic wheels!
+            if (CurrentSnowDepthM > 0.10f && Structure != TEXT("tunnel") && FMath::Abs(RelDistM) < 165.0)
+            {
+                const float RearOff = bIsPostBus ? 460.0f : (V.Style == 2 ? 255.0f : 215.0f);
+                const float WheelHalf = bIsPostBus ? 105.0f : 82.0f;
+                for (int32 p = 0; p < 3; ++p)
+                {
+                    const float Phase = FMath::Fmod(WildlifeTimeSec * 2.4f + static_cast<float>(p) * 0.333f + V.SpeedMs * 0.1f, 1.0f);
+                    const float TrailDist = RearOff + Phase * 360.0f;
+                    const float LiftZ = 24.0f + Phase * 95.0f;
+                    const float PuffSc = FMath::Lerp(0.45f, 1.35f, Phase) * (bIsPostBus ? 1.35f : 1.0f);
+                    for (const float SideSign : { -1.0f, 1.0f })
+                    {
+                        const FVector PuffPos = GroundCenter - TravelFwd * TrailDist + TravelRight * (SideSign * (WheelHalf + Phase * 28.0f)) + FVector(0.0, 0.0, LiftZ);
+                        SprayX.Add(FTransform(FRotator(0.0f, VehRot.Yaw + 90.0f, 0.0f), PuffPos, FVector(PuffSc)));
+                    }
+                }
             }
             continue;
         }
@@ -1350,6 +1383,7 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
     ApplyISM(VehicleWheelISM, WheelX);
     ApplyISM(VehicleHeadlightISM, HeadX);
     ApplyISM(VehicleTaillightISM, TailX);
+    ApplyISM(TireSprayISM, SprayX);
 
     // Position the 2 closest real dynamic traffic headlight beams at night / inside tunnels!
     BeamCands.Sort([](const FBeamCand& A, const FBeamCand& B) { return A.DistAbs < B.DistAbs; });

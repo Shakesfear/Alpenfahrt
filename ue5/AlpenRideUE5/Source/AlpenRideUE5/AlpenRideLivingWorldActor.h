@@ -82,6 +82,10 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
     TObjectPtr<UInstancedStaticMeshComponent> SnowplowISM;
 
+    // Snow Ultra Improvement #3b: Kicked-up translucent slush & snow powder plumes behind winter traffic wheels
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Winter")
+    TObjectPtr<UInstancedStaticMeshComponent> TireSprayISM;
+
     // Dynamic vehicle headlight beams for the 2 closest oncoming/nearby vehicles at night & inside tunnels!
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Traffic")
     TObjectPtr<USpotLightComponent> TrafficHeadlightA;

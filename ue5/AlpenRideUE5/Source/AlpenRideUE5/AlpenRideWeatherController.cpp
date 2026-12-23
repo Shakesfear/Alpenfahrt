@@ -144,6 +144,7 @@ AAlpenRideWeatherController::AAlpenRideWeatherController()
     FogDeckISM    = MakeSkyISM(TEXT("HochnebelFogDeckISM"), 2000.0f);
     LenticularISM = MakeSkyISM(TEXT("FoehnLenticularISM"), 10000.0f);
     FireflyISM    = MakeSkyISM(TEXT("SummerFireflyISM"), 200.0f);
+    TreeShedISM   = MakeSkyISM(TEXT("WinterTreeSnowShedISM"), 200.0f);
 }
 
 void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
@@ -451,6 +452,31 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
         }
         FireflyISM->AddInstances(FlX, false);
     }
+
+    if (PrecipQuad && TreeShedISM)
+    {
+        TreeShedISM->SetStaticMesh(PrecipQuad);
+        if (UMaterialInterface* ShedMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_TireSnowSpray.M_TireSnowSpray")))
+        {
+            TreeShedISM->SetMaterial(0, ShedMat);
+        }
+        constexpr int32 NumShed = 24;
+        TreeShedOffsets.Reserve(NumShed);
+        TreeShedPhases.Reserve(NumShed);
+        TArray<FTransform> ShX;
+        ShX.Reserve(NumShed);
+        for (int32 i = 0; i < NumShed; ++i)
+        {
+            const float Side = (i % 2 == 0) ? 1.0f : -1.0f;
+            const float X = 400.0f + static_cast<float>((i * 89) % 100) * 28.0f;
+            const float Y = Side * (620.0f + static_cast<float>((i * 53) % 100) * 18.0f);
+            const float Z = 360.0f + static_cast<float>((i * 37) % 100) * 6.5f;
+            TreeShedOffsets.Add(FVector(X, Y, Z));
+            TreeShedPhases.Add(static_cast<float>(i) * 0.42f);
+            ShX.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(1.4f)));
+        }
+        TreeShedISM->AddInstances(ShX, false);
+    }
 }
 
 void AAlpenRideWeatherController::BeginPlay()
@@ -706,6 +732,7 @@ void AAlpenRideWeatherController::HandlePoseUpdated(const FAlpenRideRiderPose& P
     const double PrevEleM = RiderElevationM;
     RiderElevationM = Pose.ElevationM;
     RiderPowerW = FMath::Max(0.0f, Pose.PowerW);
+    RiderSpeedMs = FMath::Max(0.0f, Pose.SpeedMs);
     MaybeFetchGwrTile(Pose.Latitude, Pose.Longitude);
     // Re-evaluate snowline / rain-vs-snow transition when climbing or descending significantly
     if (FMath::Abs(RiderElevationM - PrevEleM) > 25.0)
@@ -1229,11 +1256,14 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
 
             if (bPrecipIsSnow)
             {
+                // Snow Ultra Improvement #5: Velocity-stretched anisotropic flakes aligned with riding/wind motion!
+                const float VelStretch = FMath::Clamp(1.0f + RiderSpeedMs * 0.085f + FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 22.0f) * 0.045f, 1.0f, 2.35f);
+                const float StreakPitch = FMath::Clamp(RiderSpeedMs * 3.2f, 0.0f, 48.0f);
                 const FRotator TumbleRot(
-                    FMath::Sin(PrecipTimeSec * 1.1f + Phase) * 28.0f,
+                    StreakPitch + FMath::Sin(PrecipTimeSec * 1.1f + Phase) * 18.0f,
                     PrecipTimeSec * 18.0f + Phase * 40.0f,
-                    FMath::Cos(PrecipTimeSec * 0.9f + Phase) * 24.0f);
-                Xforms[i] = FTransform(TumbleRot, P, FVector(TierScale));
+                    FMath::Cos(PrecipTimeSec * 0.9f + Phase) * 18.0f);
+                Xforms[i] = FTransform(TumbleRot, P, FVector(TierScale, TierScale * 0.92f, TierScale * VelStretch));
             }
             else
             {
@@ -1242,6 +1272,27 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
             }
         }
         PrecipISM->BatchUpdateInstancesTransforms(0, Xforms, false, true, true);
+    }
+
+    // Snow Ultra Improvement #6: Wind-shedding snow puffs drifting gently down from snow-laden roadside conifers!
+    if (bTreeShedActive && TreeShedISM && TreeShedOffsets.Num() > 0)
+    {
+        const float CamYaw = PC->GetControlRotation().Yaw;
+        const FRotator FaceRot(0.0f, CamYaw + 90.0f, 0.0f);
+        const float WindSpd = FMath::Max(2.2f, FMath::Clamp(CachedWeather.WindSpeedMs, 0.0f, 22.0f));
+        const float WindRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+        const FVector WindDir(-FMath::Sin(WindRad), FMath::Cos(WindRad), 0.0f);
+        TArray<FTransform> ShX;
+        ShX.SetNumUninitialized(TreeShedOffsets.Num());
+        for (int32 i = 0; i < TreeShedOffsets.Num(); ++i)
+        {
+            const float Life = FMath::Fmod(SkyFxTimeSec * (0.14f + (i % 4) * 0.03f) + TreeShedPhases[i], 1.0f);
+            const FVector& Base = TreeShedOffsets[i];
+            const FVector Pos = Base + WindDir * (Life * WindSpd * 95.0f) - FVector(0.0, 0.0, Life * Life * 480.0f);
+            const float Sc = FMath::Lerp(0.65f, 2.25f, Life) * FMath::Clamp((1.0f - Life) * 2.5f, 0.05f, 1.0f);
+            ShX[i] = FTransform(FaceRot, Pos, FVector(Sc));
+        }
+        TreeShedISM->BatchUpdateInstancesTransforms(0, ShX, false, true, true);
     }
 }
 
@@ -1276,6 +1327,8 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
     bWinterFxActive = (CurrentSnowDepthM > 0.12f) || bIsWinterPreset;
     if (SpindriftISM) SpindriftISM->SetVisibility(bWinterFxActive && !bIsThaw);
     if (BreathISM) BreathISM->SetVisibility(bWinterFxActive && !bIsThaw);
+    bTreeShedActive = bWinterFxActive && !bIsThaw && (CurrentSnowDepthM > 0.25f) && (Weather.WindSpeedMs >= 2.2f);
+    if (TreeShedISM) TreeShedISM->SetVisibility(bTreeShedActive);
     const bool bIsFoehn = (Weather.Preset == TEXT("foehn"));
     const bool bIsNight = (Weather.Preset == TEXT("alpine_night")) || (Daylight < 0.08f);
 
