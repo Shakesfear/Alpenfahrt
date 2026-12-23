@@ -11,6 +11,8 @@ class USceneComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 class UProceduralMeshComponent;
+class USkeletalMeshComponent;
+class USkeletalMesh;
 class UCanvasRenderTarget2D;
 class UCanvas;
 class UMaterialInstanceDynamic;
@@ -47,6 +49,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
     TObjectPtr<UProceduralMeshComponent> GpsScreenMesh;
 
+    // Phase 2: 1st-Person Gloved Hands & Forearms mounted on SM_AeroCockpit with live shifting fingers
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Cockpit")
+    TObjectPtr<USkeletalMeshComponent> CockpitHandsMesh;
+
+    UPROPERTY(Transient)
+    TObjectPtr<USkeletalMesh> LoadedCockpitHandsAsset;
+
     UPROPERTY(Transient)
     TObjectPtr<UCanvasRenderTarget2D> HeadUnitCanvas;
 
@@ -63,6 +72,9 @@ protected:
 
 private:
     void BuildCockpitAndCyclistMeshes();
+    void InitializeCockpitHands();
+    void SyncCockpitHandsMaterials();
+    void UpdateCockpitHandsAnimation(float DeltaTime);
     void BuildHeadUnitScreen();
     UFUNCTION()
     void HandleHeadUnitCanvasUpdate(UCanvas* Canvas, int32 Width, int32 Height);
@@ -99,6 +111,32 @@ private:
     float CurrentTimeOfDayHours = 9.0f;
     float RiderFtpW = 260.0f;
     float LastHudRefreshSec = -1.0f;
+    // Phase 2 1st-Person Hands RefSkeleton & Live Shifting Finger State
+    bool bCockpitHandsReady = false;
+    TArray<int32> HandsRefParents;
+    TArray<FTransform> HandsRefLocal;
+    TArray<FTransform> HandsRefCS;
+    TArray<FTransform> HandsWorkCS;
+    TArray<FTransform> HandsWorkLocal;
+    int32 HIdxForearmL = INDEX_NONE;
+    int32 HIdxHandL = INDEX_NONE;
+    int32 HIdxIndexL = INDEX_NONE;
+    int32 HIdxMiddleL = INDEX_NONE;
+    int32 HIdxThumbL = INDEX_NONE;
+    int32 HIdxForearmR = INDEX_NONE;
+    int32 HIdxHandR = INDEX_NONE;
+    int32 HIdxIndexR = INDEX_NONE;
+    int32 HIdxMiddleR = INDEX_NONE;
+    int32 HIdxThumbR = INDEX_NONE;
+    FString LastObservedGearLabel;
+    int32 LastFrontGearTeeth = 50;
+    int32 LastRearGearTeeth = 21;
+    float LeftShiftFlickTimer = 0.0f;
+    float RightShiftFlickTimer = 0.0f;
+    float SmoothCockpitDropsW = 0.0f;
+    float SmoothCockpitTopsW = 0.0f;
+    float SmoothCockpitStandW = 0.0f;
+    float CockpitCrankPhaseRad = 0.0f;
     FVector SmoothPos = FVector(65.0f, 0.0f, 150.0f);
     FRotator SmoothRot = FRotator(-2.0f, -90.0f, 0.0f);
     TWeakObjectPtr<AAlpenRideRoadBuilderActor> CachedRoadBuilder;

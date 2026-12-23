@@ -52,6 +52,7 @@ MAT_SPECS = [
     ("MatLegLower",    (0.76, 0.54, 0.42, 1.0), 0.52, 0.0),
     ("MatNeckBuff",    (0.76, 0.54, 0.42, 1.0), 0.52, 0.0),
     ("MatShoeUpper",   (0.92, 0.93, 0.95, 1.0), 0.24, 0.0),
+    ("MatSock",        (0.92, 0.93, 0.95, 1.0), 0.65, 0.0),
 ]
 MAT_IDX = {name: i for i, (name, _, _, _) in enumerate(MAT_SPECS)}
 
@@ -437,10 +438,10 @@ def build_base_cyclist_mesh():
             (0.305,  0.003, 0.104, 0.044, 0.058, 0.050, 0.048, "calf_low",  MAT_IDX["MatLegLower"]),
             (0.252,  0.002, 0.104, 0.041, 0.049, 0.044, 0.043, "ankle",     MAT_IDX["MatLegLower"]),
             (0.236,  0.001, 0.105, 0.0415, 0.048, 0.044, 0.043, "ankle",    MAT_IDX["MatFrameAccent"]),
-            (0.190,  0.000, 0.105, 0.039, 0.043, 0.039, 0.038, "ankle",     MAT_IDX["MatWhite"]),
-            (0.135,  0.000, 0.105, 0.038, 0.041, 0.037, 0.036, "ankle",     MAT_IDX["MatWhite"]),
-            (0.088,  0.000, 0.105, 0.040, 0.042, 0.039, 0.038, "ankle",     MAT_IDX["MatWhite"]),
-            (0.052,  0.004, 0.105, 0.038, 0.040, 0.036, 0.036, "ankle",     MAT_IDX["MatWhite"]),
+            (0.190,  0.000, 0.105, 0.039, 0.043, 0.039, 0.038, "ankle",     MAT_IDX["MatSock"]),
+            (0.135,  0.000, 0.105, 0.038, 0.041, 0.037, 0.036, "ankle",     MAT_IDX["MatSock"]),
+            (0.088,  0.000, 0.105, 0.040, 0.042, 0.039, 0.038, "ankle",     MAT_IDX["MatSock"]),
+            (0.052,  0.004, 0.105, 0.038, 0.040, 0.036, 0.036, "ankle",     MAT_IDX["MatSock"]),
         ]
 
         leg_rings = [root_loop]
@@ -487,7 +488,7 @@ def build_base_cyclist_mesh():
         for c in range(N_LEG):
             cn = (c + 1) % N_LEG
             f = bm.faces.new([last_r[cn], last_r[c], cap_v])
-            f.material_index = MAT_IDX["MatWhite"]
+            f.material_index = MAT_IDX["MatSock"]
             f.smooth = True
 
     build_leg( 1.0, left_leg_root)

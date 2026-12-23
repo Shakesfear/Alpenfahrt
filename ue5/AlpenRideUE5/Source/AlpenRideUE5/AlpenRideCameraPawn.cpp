@@ -2,13 +2,16 @@
 #include "AlpenRideBridgeSubsystem.h"
 #include "AlpenRideRoadBuilderActor.h"
 #include "AlpenRideCyclistComponent.h"
+#include "AlpenRideCyclistAnimInstance.h"
 #include "AlpenRideMathHelpers.h"
 #include "CesiumGeoreference.h"
 #include "Cesium3DTileset.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/TextRenderComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "ProceduralMeshComponent.h"
 #include "Engine/CanvasRenderTarget2D.h"
 #include "Engine/Canvas.h"
@@ -66,6 +69,19 @@ AAlpenRideCameraPawn::AAlpenRideCameraPawn()
     GpsHudText->SetTextRenderColor(FColor(115, 240, 255, 255));
     GpsHudText->SetText(FText::FromString(TEXT("240 W  Z3\n0.0 km/h | 0 rpm\n+0.0% | 1175 m")));
     GpsHudText->SetVisibility(false);
+
+    // Phase 2: 1st-Person Gloved Hands & Forearms mounted directly on CockpitRoot (synced to SM_AeroCockpit hoods!)
+    CockpitHandsMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CockpitHandsMesh"));
+    CockpitHandsMesh->SetupAttachment(CockpitRoot);
+    CockpitHandsMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    CockpitHandsMesh->SetCastShadow(true);
+    CockpitHandsMesh->bVisibleInRayTracing = false;
+    CockpitHandsMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
+    CockpitHandsMesh->bEnableUpdateRateOptimizations = false;
+    CockpitHandsMesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+    CockpitHandsMesh->SetAnimInstanceClass(UAlpenRideCyclistAnimInstance::StaticClass());
+    CockpitHandsMesh->AddTickPrerequisiteActor(this);
+    CockpitHandsMesh->SetVisibility(false);
 
     // 3rd-Person Anthropometric Road Bike + Biomechanical 2-Bone IK Swiss Cyclist Component
     CyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PlayerCyclistComp"));
@@ -163,7 +179,199 @@ void AAlpenRideCameraPawn::BuildCockpitAndCyclistMeshes()
         CyclistComp->SetCyclistVisible(false);
     }
 
+    // === 3. 1ST-PERSON GLOVED HANDS & WEATHER-SYNCED FOREARMS ON HANDLEBAR ===
+    InitializeCockpitHands();
+
     CockpitRoot->SetVisibility(false, true);
+}
+
+void AAlpenRideCameraPawn::InitializeCockpitHands()
+{
+    if (!CockpitHandsMesh) return;
+    LoadedCockpitHandsAsset = LoadObject<USkeletalMesh>(
+        nullptr, TEXT("/Game/AlpenRide/Meshes/SK_CockpitHands.SK_CockpitHands"));
+    if (!LoadedCockpitHandsAsset)
+    {
+        CockpitHandsMesh->SetHiddenInGame(true);
+        UE_LOG(LogTemp, Warning, TEXT("[AlpenRideUE5] SK_CockpitHands not found; 1st-person hands disabled."));
+        return;
+    }
+
+    CockpitHandsMesh->SetSkeletalMesh(LoadedCockpitHandsAsset);
+    CockpitHandsMesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+    CockpitHandsMesh->SetAnimInstanceClass(UAlpenRideCyclistAnimInstance::StaticClass());
+    CockpitHandsMesh->InitAnim(true);
+    CockpitHandsMesh->SetRelativeLocationAndRotation(FVector::ZeroVector, FRotator::ZeroRotator);
+    CockpitHandsMesh->SetRelativeScale3D(FVector(1.0f));
+    CockpitHandsMesh->SetHiddenInGame(false);
+
+    const FReferenceSkeleton& RefSkel = LoadedCockpitHandsAsset->GetRefSkeleton();
+    const int32 N = RefSkel.GetNum();
+    HandsRefParents.SetNum(N);
+    HandsRefLocal.SetNum(N);
+    HandsRefCS.SetNum(N);
+    HandsWorkCS.SetNum(N);
+    HandsWorkLocal.SetNum(N);
+
+    const TArray<FTransform>& RefPoses = RefSkel.GetRefBonePose();
+    for (int32 i = 0; i < N; ++i)
+    {
+        HandsRefParents[i] = RefSkel.GetParentIndex(i);
+        HandsRefLocal[i] = RefPoses[i];
+        HandsRefCS[i] = (HandsRefParents[i] == INDEX_NONE)
+            ? HandsRefLocal[i]
+            : (HandsRefLocal[i] * HandsRefCS[HandsRefParents[i]]);
+        HandsWorkCS[i] = HandsRefCS[i];
+        HandsWorkLocal[i] = HandsRefLocal[i];
+    }
+
+    auto FindIdx = [&](const TCHAR* Name) -> int32 { return RefSkel.FindBoneIndex(FName(Name)); };
+    HIdxForearmL = FindIdx(TEXT("forearm_l"));
+    HIdxHandL    = FindIdx(TEXT("hand_l"));
+    HIdxIndexL   = FindIdx(TEXT("index_l"));
+    HIdxMiddleL  = FindIdx(TEXT("middle_l"));
+    HIdxThumbL   = FindIdx(TEXT("thumb_l"));
+    HIdxForearmR = FindIdx(TEXT("forearm_r"));
+    HIdxHandR    = FindIdx(TEXT("hand_r"));
+    HIdxIndexR   = FindIdx(TEXT("index_r"));
+    HIdxMiddleR  = FindIdx(TEXT("middle_r"));
+    HIdxThumbR   = FindIdx(TEXT("thumb_r"));
+
+    bCockpitHandsReady = (HIdxHandL != INDEX_NONE && HIdxHandR != INDEX_NONE);
+    SyncCockpitHandsMaterials();
+    UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Mounted 1st-Person SK_CockpitHands (%d bones, live gear-shift finger flicks active)."), N);
+}
+
+void AAlpenRideCameraPawn::SyncCockpitHandsMaterials()
+{
+    if (!CockpitHandsMesh || !bCockpitHandsReady || !CyclistComp) return;
+
+    auto BindSlot = [&](const FName& SlotName, UMaterialInterface* Mat)
+    {
+        if (!Mat) return;
+        const int32 Idx = CockpitHandsMesh->GetMaterialIndex(SlotName);
+        if (Idx != INDEX_NONE)
+        {
+            CockpitHandsMesh->SetMaterial(Idx, Mat);
+        }
+    };
+
+    BindSlot(TEXT("MatArmLower"), CyclistComp->GetActiveSleeveMaterial());
+    BindSlot(TEXT("MatGlove"), CyclistComp->GetGloveMaterial());
+    BindSlot(TEXT("MatGloveAccent"), CyclistComp->GetJerseyMaterial());
+}
+
+void AAlpenRideCameraPawn::UpdateCockpitHandsAnimation(float DeltaTime)
+{
+    if (!bCockpitHandsReady || !CockpitHandsMesh) return;
+    UAlpenRideCyclistAnimInstance* AnimInst = Cast<UAlpenRideCyclistAnimInstance>(CockpitHandsMesh->GetAnimInstance());
+    if (!AnimInst || HandsRefCS.Num() == 0) return;
+
+    const float Dt = FMath::Clamp(DeltaTime, 0.001f, 0.1f);
+
+    // 1. Detect front/rear gear-shift events from TargetPose.GearLabel ("50x21" -> "50x19")!
+    if (!TargetPose.GearLabel.IsEmpty() && TargetPose.GearLabel != LastObservedGearLabel)
+    {
+        int32 SepIdx = INDEX_NONE;
+        if (TargetPose.GearLabel.FindChar(TEXT('x'), SepIdx) || TargetPose.GearLabel.FindChar(TEXT('X'), SepIdx))
+        {
+            const int32 Front = FCString::Atoi(*TargetPose.GearLabel.Left(SepIdx));
+            const int32 Rear = FCString::Atoi(*TargetPose.GearLabel.Mid(SepIdx + 1));
+            if (!LastObservedGearLabel.IsEmpty())
+            {
+                if (Rear != LastRearGearTeeth && Rear > 0)
+                {
+                    RightShiftFlickTimer = 0.28f;
+                }
+                if (Front != LastFrontGearTeeth && Front > 0)
+                {
+                    LeftShiftFlickTimer = 0.30f;
+                }
+            }
+            if (Front > 0) LastFrontGearTeeth = Front;
+            if (Rear > 0) LastRearGearTeeth = Rear;
+        }
+        LastObservedGearLabel = TargetPose.GearLabel;
+    }
+
+    LeftShiftFlickTimer = FMath::Max(0.0f, LeftShiftFlickTimer - Dt);
+    RightShiftFlickTimer = FMath::Max(0.0f, RightShiftFlickTimer - Dt);
+
+    // 2. Smooth grip zone blending (Hoods <-> Aero Drops <-> Relaxed Climbing Tops) & out-of-saddle bar sway!
+    const bool bWantsDrops = (TargetPose.Posture == TEXT("drops") || TargetPose.Posture == TEXT("aero_tuck") || TargetPose.SpeedMs > 11.8f);
+    const bool bWantsStand = (TargetPose.CadenceRpm > 30.0f && TargetPose.Grade > 0.068f && TargetPose.SpeedMs < 7.0f);
+    const bool bWantsTops = (!bWantsDrops && !bWantsStand && TargetPose.Grade > 0.045f && TargetPose.PowerW < RiderFtpW * 0.68f);
+
+    const float Alpha = 1.0f - FMath::Exp(-Dt * 4.0f);
+    SmoothCockpitDropsW += ((bWantsDrops ? 1.0f : 0.0f) - SmoothCockpitDropsW) * Alpha;
+    SmoothCockpitTopsW += ((bWantsTops ? 1.0f : 0.0f) - SmoothCockpitTopsW) * Alpha;
+    SmoothCockpitStandW += ((bWantsStand ? 1.0f : 0.0f) - SmoothCockpitStandW) * Alpha;
+
+    if (TargetPose.CadenceRpm > 5.0f)
+    {
+        CockpitCrankPhaseRad = FMath::Fmod(CockpitCrankPhaseRad + (TargetPose.CadenceRpm / 60.0f) * 2.0f * PI * Dt, 2.0f * PI);
+    }
+
+    const int32 N = HandsRefCS.Num();
+    for (int32 i = 0; i < N; ++i)
+    {
+        HandsWorkCS[i] = HandsRefCS[i];
+    }
+
+    auto PoseHandSide = [&](float Side, int32 IdxArm, int32 IdxHand, int32 IdxIdx, int32 IdxMid, int32 IdxThumb, float FlickTimer)
+    {
+        if (IdxArm == INDEX_NONE || IdxHand == INDEX_NONE) return;
+
+        const FVector DropsOff(-2.6, Side * 0.4, -10.5);
+        const FVector TopsOff(-6.8, -Side * 7.2, -1.6);
+        const float ClimbPull = FMath::Sin(CockpitCrankPhaseRad + (Side > 0.0f ? 0.0f : PI)) * 0.85f * SmoothCockpitStandW;
+        const FVector HandDeltaPos = DropsOff * SmoothCockpitDropsW + TopsOff * SmoothCockpitTopsW + FVector(ClimbPull, 0.0, 0.0);
+
+        const FRotator ArmDeltaRot(
+            SmoothCockpitDropsW * -14.0f + SmoothCockpitTopsW * 6.0f,
+            SmoothCockpitTopsW * (-Side * 18.0f),
+            SmoothCockpitDropsW * (Side * 8.0f));
+        const FQuat ArmDeltaQ(ArmDeltaRot);
+
+        const FVector NewArmPos = HandsRefCS[IdxArm].GetLocation() + HandDeltaPos * 0.45;
+        HandsWorkCS[IdxArm] = FTransform(ArmDeltaQ * HandsRefCS[IdxArm].GetRotation(), NewArmPos, HandsRefCS[IdxArm].GetScale3D());
+
+        const FVector NewHandPos = HandsRefCS[IdxHand].GetLocation() + HandDeltaPos;
+        const FRotator HandDeltaRot(
+            SmoothCockpitDropsW * -18.0f + SmoothCockpitTopsW * -10.0f,
+            SmoothCockpitTopsW * (-Side * 28.0f),
+            SmoothCockpitDropsW * (Side * 10.0f));
+        const FQuat HandDeltaQ(HandDeltaRot);
+        HandsWorkCS[IdxHand] = FTransform(HandDeltaQ * HandsRefCS[IdxHand].GetRotation(), NewHandPos, HandsRefCS[IdxHand].GetScale3D());
+
+        const float FlickPhase = (FlickTimer > 0.0f) ? FMath::Sin(FMath::Clamp(FlickTimer / 0.28f, 0.0f, 1.0f) * PI) : 0.0f;
+        const FQuat IndexFlickQ(FRotator(-FlickPhase * 15.0f, -Side * FlickPhase * 22.0f, 0.0f));
+        const FQuat MidFlickQ(FRotator(-FlickPhase * 12.0f, -Side * FlickPhase * 18.0f, 0.0f));
+
+        auto ChainFinger = [&](int32 FingerIdx, const FQuat& ExtraQ)
+        {
+            if (FingerIdx == INDEX_NONE) return;
+            const FVector RefOff = HandsRefCS[FingerIdx].GetLocation() - HandsRefCS[IdxHand].GetLocation();
+            const FVector NewFPos = HandsWorkCS[IdxHand].GetLocation() + HandDeltaQ.RotateVector(RefOff);
+            const FQuat FinalQ = HandDeltaQ * ExtraQ;
+            HandsWorkCS[FingerIdx] = FTransform(FinalQ * HandsRefCS[FingerIdx].GetRotation(), NewFPos, HandsRefCS[FingerIdx].GetScale3D());
+        };
+
+        ChainFinger(IdxIdx, IndexFlickQ);
+        ChainFinger(IdxMid, MidFlickQ);
+        ChainFinger(IdxThumb, FQuat::Identity);
+    };
+
+    PoseHandSide(-1.0f, HIdxForearmL, HIdxHandL, HIdxIndexL, HIdxMiddleL, HIdxThumbL, LeftShiftFlickTimer);
+    PoseHandSide( 1.0f, HIdxForearmR, HIdxHandR, HIdxIndexR, HIdxMiddleR, HIdxThumbR, RightShiftFlickTimer);
+
+    for (int32 i = 0; i < N; ++i)
+    {
+        const int32 P = HandsRefParents[i];
+        HandsWorkLocal[i] = (P == INDEX_NONE) ? HandsWorkCS[i] : HandsWorkCS[i].GetRelativeTransform(HandsWorkCS[P]);
+        HandsWorkLocal[i].NormalizeRotation();
+    }
+    AnimInst->SetTargetLocalBoneTransforms(HandsWorkLocal);
 }
 
 void AAlpenRideCameraPawn::BuildHeadUnitScreen()
@@ -514,6 +722,7 @@ void AAlpenRideCameraPawn::HandleWeatherUpdated(const FAlpenRideWeatherState& We
     {
         CyclistComp->SetWeatherState(Weather);
     }
+    SyncCockpitHandsMaterials();
 }
 
 void AAlpenRideCameraPawn::HandleProfileUpdated(const FAlpenRideRiderProfile& Profile)
@@ -696,8 +905,10 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
             const float VibZ = VibAmpCm * SpeedFac * FMath::Sin(VibTimeSec * 62.0f);
             const float VibY = VibAmpCm * 0.5f * SpeedFac * FMath::Cos(VibTimeSec * 47.0f);
             const float EffortBreath = FMath::Clamp(TargetPose.PowerW / 320.0f, 0.15f, 1.0f) * 0.18f * FMath::Sin(VibTimeSec * 2.1f);
+            const float ClimbBarRockDeg = FMath::Sin(CockpitCrankPhaseRad) * 3.2f * SmoothCockpitStandW;
             CockpitRoot->SetRelativeLocation(FVector(42.0f, VibY, -18.5f + VibZ + EffortBreath));
-            CockpitRoot->SetRelativeRotation(FRotator(0.0f, 0.0f, LeanRoll));
+            CockpitRoot->SetRelativeRotation(FRotator(0.0f, 0.0f, LeanRoll + ClimbBarRockDeg));
+            UpdateCockpitHandsAnimation(DeltaTime);
             const float RefreshInterval = HeadUnitCanvas ? 0.25f : 0.10f;
             if (LastHudRefreshSec < 0.0f || (VibTimeSec - LastHudRefreshSec) >= RefreshInterval)
             {
@@ -747,6 +958,7 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     if (CyclistComp)
     {
         CyclistComp->SetInTunnel(TargetPose.Structure == TEXT("tunnel") || TargetPose.Structure == TEXT("gallery"));
+        CyclistComp->SetGearLabel(TargetPose.GearLabel);
         CyclistComp->SetCyclistVisible(bShow3dCyclist);
         if (bShow3dCyclist)
         {

@@ -2,8 +2,10 @@
 #include "AlpenRideCyclistAnimInstance.h"
 #include "AlpenRideMathHelpers.h"
 #include "ProceduralMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
@@ -531,6 +533,7 @@ void UAlpenRideCyclistComponent::CreateSubobjects(AActor* Owner, USceneComponent
     RearWheelPivot = MakePivot(TEXT("RearWheelPivot"), BikeRigPivot);
     FrontWheelPivot = MakePivot(TEXT("FrontWheelPivot"), SteerPivot);
     CrankPivot = MakePivot(TEXT("CrankPivot"), BikeRigPivot);
+    DerailleurPivot = MakePivot(TEXT("DerailleurPivot"), BikeRigPivot);
 
     PelvisPivot = MakePivot(TEXT("PelvisPivot"), BikeRigPivot);
     SpinePivot = MakePivot(TEXT("SpinePivot"), PelvisPivot);
@@ -540,8 +543,22 @@ void UAlpenRideCyclistComponent::CreateSubobjects(AActor* Owner, USceneComponent
     FrameMesh = MakeProcMesh(TEXT("FrameMesh"), BikeRigPivot);
     RearWheelMesh = MakeProcMesh(TEXT("RearWheelMesh"), RearWheelPivot);
     FrontWheelMesh = MakeProcMesh(TEXT("FrontWheelMesh"), FrontWheelPivot);
+    RearSpokeBlurMesh = MakeProcMesh(TEXT("RearSpokeBlurMesh"), RearWheelPivot);
+    RearSpokeBlurMesh->SetCastShadow(false);
+    FrontSpokeBlurMesh = MakeProcMesh(TEXT("FrontSpokeBlurMesh"), FrontWheelPivot);
+    FrontSpokeBlurMesh->SetCastShadow(false);
+    DerailleurMesh = MakeProcMesh(TEXT("DerailleurMesh"), DerailleurPivot);
     CranksetMesh = MakeProcMesh(TEXT("CranksetMesh"), CrankPivot);
     SteerMesh = MakeProcMesh(TEXT("SteerMesh"), SteerPivot);
+
+    // Phase 2: Rear-wheel wet/slush spray rooster-tail ISM
+    RearSprayISM = Owner->CreateDefaultSubobject<UInstancedStaticMeshComponent>(
+        *FString::Printf(TEXT("%s_RearSprayISM"), *NamePrefix));
+    RearSprayISM->SetupAttachment(BikeRigPivot);
+    RearSprayISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    RearSprayISM->SetCastShadow(false);
+    RearSprayISM->bVisibleInRayTracing = false;
+    RearSprayISM->SetVisibility(false);
 
     PelvisMesh = MakeProcMesh(TEXT("PelvisMesh"), PelvisPivot);
     TorsoMesh = MakeProcMesh(TEXT("TorsoMesh"), RibcagePivot);
@@ -649,8 +666,44 @@ void UAlpenRideCyclistComponent::EnsureMaterials()
 
     MatBottle = MakeParamPbr(TEXT("/Game/AlpenRide/Materials/M_HelmetGloss.M_HelmetGloss"), FLinearColor(0.86f, 0.89f, 0.93f));
     MatScreen = MakeMat(FLinearColor(0.04f, 0.34f, 0.52f));
-    MatTaillight = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehTaillight.M_VehTaillight"));
+
+    // Phase 2 Mechanical Drivetrain, Wheel Motion-Blur, Radar Taillight & Tan-Wall Gravel Tire Materials
+    MatTanWallTire = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_BikeTanWallTire.M_BikeTanWallTire"));
+    if (!MatTanWallTire) MatTanWallTire = MatTire;
+
+    if (UMaterialInterface* ChainMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_BikeChainAnimated.M_BikeChainAnimated")))
+    {
+        ChainDynMat = UMaterialInstanceDynamic::Create(ChainMaster, this);
+        MatChain = ChainDynMat;
+    }
+    if (!MatChain) MatChain = MatMetal;
+
+    if (UMaterialInterface* BlurMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_WheelSpokeBlur.M_WheelSpokeBlur")))
+    {
+        SpokeBlurDynMat = UMaterialInstanceDynamic::Create(BlurMaster, this);
+        if (SpokeBlurDynMat) SpokeBlurDynMat->SetScalarParameterValue(TEXT("BlurOpacity"), 0.0f);
+        MatSpokeBlur = SpokeBlurDynMat;
+    }
+
+    if (UMaterialInterface* TailMaster = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_BikeTaillightPulse.M_BikeTaillightPulse")))
+    {
+        TaillightDynMat = UMaterialInstanceDynamic::Create(TailMaster, this);
+        if (TaillightDynMat) TaillightDynMat->SetScalarParameterValue(TEXT("PulseIntensity"), 1.0f);
+        MatTaillight = TaillightDynMat;
+    }
+    if (!MatTaillight) MatTaillight = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_VehTaillight.M_VehTaillight"));
     if (!MatTaillight) MatTaillight = MakeMat(FLinearColor(1.0f, 0.04f, 0.03f));
+}
+
+UMaterialInterface* UAlpenRideCyclistComponent::GetActiveSleeveMaterial() const
+{
+    switch (ActiveApparelTier)
+    {
+    case ECyclistApparelTier::CoolSpringAutumn: return MatWarmer ? MatWarmer : MatBib;
+    case ECyclistApparelTier::RainShell:        return MatRainShell ? MatRainShell : MatWhite;
+    case ECyclistApparelTier::WinterThermal:    return MatWinterThermal ? MatWinterThermal : MatJersey;
+    default:                                    return MatSkin;
+    }
 }
 
 void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
@@ -673,6 +726,7 @@ void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
     UMaterialInterface* ActiveLegLower = MatSkin;
     UMaterialInterface* ActiveNeckBuff = MatSkin;
     UMaterialInterface* ActiveShoeUpper = MatWhite;
+    UMaterialInterface* ActiveSock = MatWhite;
     UMaterialInterface* ActiveCross = bThemeSwissCross ? MatWhite : MatJersey;
 
     switch (ActiveApparelTier)
@@ -693,6 +747,7 @@ void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
         ActiveTorso = MatWinterThermal;
         ActiveArmLower = MatWinterThermal;
         ActiveLegLower = MatWarmer; // Fleece full-length thermal bib tights
+        ActiveSock = MatWarmer;     // Seamless full-length winter tights right into overshoes!
         ActiveNeckBuff = MatWarmer; // Dark fleece neck gaiter (Buff)
         ActiveShoeUpper = MatWinterOvershoe; // Neoprene winter Überschuhe
         ActiveCross = bThemeSwissCross ? MatWhite : MatWinterThermal;
@@ -713,6 +768,7 @@ void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
     BindSlot(TEXT("MatLegLower"), ActiveLegLower);
     BindSlot(TEXT("MatNeckBuff"), ActiveNeckBuff);
     BindSlot(TEXT("MatShoeUpper"), ActiveShoeUpper);
+    BindSlot(TEXT("MatSock"), ActiveSock);
 
     if (VisorDynMat)
     {
@@ -724,6 +780,9 @@ void UAlpenRideCyclistComponent::SetWeatherState(const FAlpenRideWeatherState& W
 {
     CurrentTempC = Weather.TemperatureC;
     CurrentWindSpeedMs = FMath::Clamp(Weather.WindSpeedMs, 0.0f, 30.0f);
+    CurrentWetness = FMath::Clamp(
+        FMath::Max(Weather.Wetness, Weather.PrecipitationMmH > 0.3f ? 0.72f : (Weather.RoadClearState == TEXT("slush") ? 0.65f : 0.0f)),
+        0.0f, 1.0f);
 
     const bool bWinter = AlpenRideIsWinterPreset(Weather.Preset)
         || Weather.SnowDepthM > 0.08f
@@ -911,6 +970,29 @@ void UAlpenRideCyclistComponent::SetRiderProfile(const FAlpenRideRiderProfile& P
     }
 }
 
+void UAlpenRideCyclistComponent::SetBikeArchetype(EBikeArchetype InArchetype)
+{
+    if (BikeArchetype == InArchetype && bInitialized) return;
+    BikeArchetype = InArchetype;
+    if (bInitialized)
+    {
+        RebuildAllMeshes();
+    }
+}
+
+void UAlpenRideCyclistComponent::SetGearLabel(const FString& InGearLabel)
+{
+    int32 SepIdx = INDEX_NONE;
+    if (!InGearLabel.FindChar(TEXT('x'), SepIdx) && !InGearLabel.FindChar(TEXT('X'), SepIdx))
+    {
+        return;
+    }
+    const int32 Front = FCString::Atoi(*InGearLabel.Left(SepIdx));
+    const int32 Rear = FCString::Atoi(*InGearLabel.Mid(SepIdx + 1));
+    if (Front >= 28 && Front <= 58) FrontChainringTeeth = Front;
+    if (Rear >= 10 && Rear <= 42) RearCassetteTeeth = Rear;
+}
+
 void UAlpenRideCyclistComponent::SetCyclistVisible(bool bVisible)
 {
     if (!RootPivot) return;
@@ -926,9 +1008,13 @@ void UAlpenRideCyclistComponent::RebuildAllMeshes()
     if (!RootPivot) return;
     EnsureMaterials();
 
-    // Update wheel, crank, and steering pivot locations to exact bike-fit geometry
+    // Update wheel, crank, derailleur, and steering pivot locations to exact bike-fit geometry
     if (RearWheelPivot) RearWheelPivot->SetRelativeLocation(FVector(Anthro.RearAxleX, 0.0f, Anthro.WheelRadiusCm));
     if (CrankPivot) CrankPivot->SetRelativeLocation(Anthro.BottomBracket);
+    if (DerailleurPivot)
+    {
+        DerailleurPivot->SetRelativeLocation(FVector(Anthro.RearAxleX, 3.8f, Anthro.WheelRadiusCm - 2.0f));
+    }
     if (SteerPivot)
     {
         // SteerPivot origin sits at HeadTubeTop so pure yaw rotates cleanly around the head tube!
@@ -943,9 +1029,13 @@ void UAlpenRideCyclistComponent::RebuildAllMeshes()
 
     BuildWheelMesh(RearWheelMesh, true);
     BuildWheelMesh(FrontWheelMesh, false);
+    BuildWheelBlurDisc(RearSpokeBlurMesh);
+    BuildWheelBlurDisc(FrontSpokeBlurMesh);
     BuildBikeFrameMesh();
+    BuildDerailleurMesh();
     BuildCranksetMesh();
     BuildSteerCockpitMesh();
+    InitializeRearSpray();
 
     if (bUsingSkeletalRider && CyclistSkelMesh)
     {
@@ -980,25 +1070,43 @@ void UAlpenRideCyclistComponent::BuildWheelMesh(UProceduralMeshComponent* WheelM
     const double R = Anthro.WheelRadiusCm;
     FMeshSectionBuf TireBuf, RimBuf, MetalBuf;
 
-    // 1. Hollow 700x28c rubber road tire (outer edge touches Z = -R => ground Z = 0!)
-    TireBuf.AddWheelTorus(FVector::ZeroVector, R - 1.45, 1.45, 1.42, 36, 12);
+    // Adapt tire profile, rim depth & TT solid rear carbon disc wheel to active BikeArchetype!
+    const bool bIsGravel = (BikeArchetype == EBikeArchetype::SwissGravel);
+    const bool bIsClimber = (BikeArchetype == EBikeArchetype::AlpineClimber);
+    const bool bIsTT = (BikeArchetype == EBikeArchetype::TimeTrial);
 
-    // 2. Deep-section 48mm aero carbon rim
-    RimBuf.AddWheelTorus(FVector::ZeroVector, R - 4.4, 2.2, 1.32, 36, 10);
+    const double TireRad = bIsGravel ? 1.95 : (bIsClimber ? 1.32 : 1.48);
+    const double TireWidth = bIsGravel ? 1.90 : (bIsClimber ? 1.28 : 1.42);
+    const double RimMinorR = bIsTT ? 3.1 : (bIsClimber ? 1.45 : (bIsGravel ? 1.65 : 2.55));
+    const double RimCenterR = R - TireRad * 2.0 - RimMinorR * 0.85;
+
+    // 1. Hollow 700c rubber road / gravel tire (outer edge touches Z = -R => ground Z = 0!)
+    TireBuf.AddWheelTorus(FVector::ZeroVector, R - TireRad, TireRad, TireWidth, 36, 12);
+
+    // 2. Carbon rim (or solid aero TT rear disc wheel!)
+    RimBuf.AddWheelTorus(FVector::ZeroVector, RimCenterR, RimMinorR, bIsGravel ? 1.50 : 1.32, 36, 10);
+    if (bIsTT && bIsRear)
+    {
+        // Solid lenticular carbon aero TT rear disc!
+        RimBuf.AddWheelDisc(FVector::ZeroVector, RimCenterR - RimMinorR * 0.4, 0.95, 32);
+    }
 
     // 3. Machined aluminum hub + flanges + 16 bladed radial/crossed spokes
     MetalBuf.AddTubeBetween(FVector(0.0, -5.2, 0.0), FVector(0.0, 5.2, 0.0), 1.65, 12, true);
     MetalBuf.AddWheelDisc(FVector(0.0, -3.4, 0.0), 2.9, 0.35, 16);
     MetalBuf.AddWheelDisc(FVector(0.0, 3.4, 0.0), 2.9, 0.35, 16);
 
-    const int32 NumSpokes = 16;
-    for (int32 i = 0; i < NumSpokes; ++i)
+    if (!(bIsTT && bIsRear))
     {
-        const double Ang = 2.0 * PI * static_cast<double>(i) / static_cast<double>(NumSpokes);
-        const double FlangeY = (i % 2 == 0) ? 3.2 : -3.2;
-        const FVector HubPt(FMath::Cos(Ang) * 2.4, FlangeY, FMath::Sin(Ang) * 2.4);
-        const FVector RimPt(FMath::Cos(Ang + 0.14) * (R - 6.0), 0.0, FMath::Sin(Ang + 0.14) * (R - 6.0));
-        MetalBuf.AddTubeBetween(HubPt, RimPt, 0.16, 6, false);
+        const int32 NumSpokes = 16;
+        for (int32 i = 0; i < NumSpokes; ++i)
+        {
+            const double Ang = 2.0 * PI * static_cast<double>(i) / static_cast<double>(NumSpokes);
+            const double FlangeY = (i % 2 == 0) ? 3.2 : -3.2;
+            const FVector HubPt(FMath::Cos(Ang) * 2.4, FlangeY, FMath::Sin(Ang) * 2.4);
+            const FVector RimPt(FMath::Cos(Ang + 0.14) * (RimCenterR - RimMinorR * 0.65), 0.0, FMath::Sin(Ang + 0.14) * (RimCenterR - RimMinorR * 0.65));
+            MetalBuf.AddTubeBetween(HubPt, RimPt, 0.16, 6, false);
+        }
     }
 
     // 4. Slotted disc brake rotor on left side (-Y)
@@ -1007,17 +1115,75 @@ void UAlpenRideCyclistComponent::BuildWheelMesh(UProceduralMeshComponent* WheelM
     // 5. Stepped 12-speed rear cassette on drive side (+Y)
     if (bIsRear)
     {
-        for (int32 cog = 0; cog < 5; ++cog)
+        for (int32 cog = 0; cog < 6; ++cog)
         {
-            const double CogR = 6.2 - cog * 0.85;
-            const double CogY = 2.5 + cog * 0.42;
+            const double CogR = (bIsGravel ? 7.2 : 6.4) - cog * 0.80;
+            const double CogY = 2.4 + cog * 0.44;
             MetalBuf.AddWheelDisc(FVector(0.0, CogY, 0.0), CogR, 0.12, 18);
         }
     }
 
-    TireBuf.CommitTo(WheelMesh, 0, MatTire);
+    TireBuf.CommitTo(WheelMesh, 0, bIsGravel ? MatTanWallTire : MatTire);
     RimBuf.CommitTo(WheelMesh, 1, MatCarbon);
     MetalBuf.CommitTo(WheelMesh, 2, MatMetal);
+}
+
+void UAlpenRideCyclistComponent::BuildWheelBlurDisc(UProceduralMeshComponent* BlurMesh)
+{
+    if (!BlurMesh) return;
+    BlurMesh->ClearAllMeshSections();
+    if (!MatSpokeBlur) return;
+
+    const double R = Anthro.WheelRadiusCm - 4.2;
+    TArray<FVector> Verts = {
+        FVector(-R, 0.0, -R),
+        FVector( R, 0.0, -R),
+        FVector( R, 0.0,  R),
+        FVector(-R, 0.0,  R),
+    };
+    TArray<int32> Tris = { 0, 1, 2, 0, 2, 3 };
+    TArray<FVector> Normals = { FVector(0, 1, 0), FVector(0, 1, 0), FVector(0, 1, 0), FVector(0, 1, 0) };
+    TArray<FVector2D> UVs = { FVector2D(0, 0), FVector2D(1, 0), FVector2D(1, 1), FVector2D(0, 1) };
+    TArray<FLinearColor> Colors;
+    TArray<FProcMeshTangent> Tangents;
+    BlurMesh->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UVs, Colors, Tangents, false);
+    BlurMesh->SetMaterial(0, MatSpokeBlur);
+}
+
+void UAlpenRideCyclistComponent::BuildDerailleurMesh()
+{
+    if (!DerailleurMesh) return;
+    DerailleurMesh->ClearAllMeshSections();
+
+    FMeshSectionBuf CarbonBuf, MetalBuf;
+    // Sleek Di2 / eTap rear derailleur body + long pulley cage + twin 12T jockey wheels
+    CarbonBuf.AddBox(FVector(-0.4, 0.4, -1.6), FVector(1.3, 0.75, 1.8), FRotator(14.0f, 0.0f, 0.0f));
+    CarbonBuf.AddTubeBetween(FVector(-0.8, 0.4, -2.5), FVector(-2.0, 0.4, -8.2), 0.75, 0.45, 0.65, 0.45, 8, true);
+    MetalBuf.AddWheelDisc(FVector(-0.9, 0.4, -3.4), 1.65, 0.25, 14);
+    MetalBuf.AddWheelDisc(FVector(-1.8, 0.4, -7.8), 1.85, 0.25, 14);
+
+    CarbonBuf.CommitTo(DerailleurMesh, 0, MatCarbon);
+    MetalBuf.CommitTo(DerailleurMesh, 1, MatMetal);
+}
+
+void UAlpenRideCyclistComponent::InitializeRearSpray()
+{
+    if (bRearSprayReady || !RearSprayISM) return;
+    UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    UMaterialInterface* SprayMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_TireSnowSpray.M_TireSnowSpray"));
+    if (!Sphere || !SprayMat) return;
+
+    RearSprayISM->SetStaticMesh(Sphere);
+    RearSprayISM->SetMaterial(0, SprayMat);
+    RearSprayISM->ClearInstances();
+    TArray<FTransform> InitX;
+    InitX.Reserve(8);
+    for (int32 i = 0; i < 8; ++i)
+    {
+        InitX.Add(FTransform(FRotator::ZeroRotator, FVector(Anthro.RearAxleX - 30.0, 0.0, 10.0), FVector(0.01f)));
+    }
+    RearSprayISM->AddInstances(InitX, false);
+    bRearSprayReady = true;
 }
 
 void UAlpenRideCyclistComponent::BuildBikeFrameMesh()
@@ -1036,13 +1202,23 @@ void UAlpenRideCyclistComponent::BuildBikeFrameMesh()
     const FVector SeatCluster = Saddle - SeatDir * 14.5;
     const FVector SeatStayJoin = SeatCluster - SeatDir * 7.5; // Modern dropped aero seatstays!
 
-    FMeshSectionBuf AccentBuf, CarbonBuf, MetalBuf, BottleBuf, LightBuf;
+    FMeshSectionBuf AccentBuf, CarbonBuf, MetalBuf, BottleBuf, LightBuf, ChainBuf;
 
-    // Painted carbon aero main triangle (Kamm-tail flattened oval tubes)
-    AccentBuf.AddTubeBetween(BB, HTBot + FVector(0.0, 0.0, 2.0), 2.5, 1.9, 2.6, 2.0, 12, true);        // Aero downtube
-    AccentBuf.AddTubeBetween(SeatCluster, HTTop - FVector(0.0, 0.0, 2.0), 1.6, 1.8, 2.2, 2.0, 12, true); // Sloping top tube
-    AccentBuf.AddTubeBetween(HTBot, HTTop, 2.35, 2.35, 2.25, 2.25, 14, true);                         // Tapered head tube
-    AccentBuf.AddTubeBetween(BB, SeatCluster, 2.1, 1.8, 1.75, 1.65, 12, true);                        // Seat tube
+    // Archetype-tuned main triangle tube profiles (ultralight round climber vs deep Kamm aero / TT!)
+    const double TubeScale = (BikeArchetype == EBikeArchetype::AlpineClimber) ? 0.78
+                           : ((BikeArchetype == EBikeArchetype::TimeTrial) ? 1.24 : 1.0);
+    AccentBuf.AddTubeBetween(BB, HTBot + FVector(0.0, 0.0, 2.0), 2.5 * TubeScale, 1.9, 2.6 * TubeScale, 2.0, 12, true);
+    AccentBuf.AddTubeBetween(SeatCluster, HTTop - FVector(0.0, 0.0, 2.0), 1.6 * TubeScale, 1.8, 2.2 * TubeScale, 2.0, 12, true);
+    AccentBuf.AddTubeBetween(HTBot, HTTop, 2.35, 2.35, 2.25, 2.25, 14, true);
+    AccentBuf.AddTubeBetween(BB, SeatCluster, 2.1 * TubeScale, 1.8, 1.75 * TubeScale, 1.65, 12, true);
+
+    // Swiss Gravel / Tremola bikepacking half-frame bag nestled cleanly underneath top tube!
+    if (BikeArchetype == EBikeArchetype::SwissGravel)
+    {
+        const FVector BagA = FMath::Lerp(SeatCluster, HTTop, 0.16) + FVector(0.0, 0.0, -5.8);
+        const FVector BagB = FMath::Lerp(SeatCluster, HTTop, 0.84) + FVector(0.0, 0.0, -4.6);
+        CarbonBuf.AddTubeBetween(BagA, BagB, 4.6, 2.6, 3.8, 2.5, 10, true);
+    }
 
     // Raw carbon rear triangle, BB shell, seatpost & sculpted racing saddle
     CarbonBuf.AddTubeBetween(BB - FVector(0.0, 4.2, 0.0), BB + FVector(0.0, 4.2, 0.0), 2.4, 14, true);
@@ -1084,16 +1260,15 @@ void UAlpenRideCyclistComponent::BuildBikeFrameMesh()
     BottleBuf.AddTubeBetween(Bot2A, Bot2B, 3.3, 3.3, 3.1, 3.1, 12, true);
     CarbonBuf.AddTubeBetween(Bot2B, Bot2B + SeatDir * 2.6, 2.8, 2.8, 1.5, 1.5, 10, true);
 
-    // Tensioned drivetrain chain (upper & lower runs) + rear derailleur cage on drive side (+Y)
+    // Animated UV-scrolling tensioned drivetrain chain (upper & lower runs) on drive side (+Y)
     const FVector ChainringTop = BB + FVector(0.0, 4.6, 9.8);
     const FVector ChainringBot = BB + FVector(0.0, 4.6, -9.8);
-    const FVector CassetteTop = RearAxle + FVector(0.0, 4.4, 4.2);
-    const FVector DerailleurBot = RearAxle + FVector(-1.5, 4.6, -6.5);
-    MetalBuf.AddTubeBetween(CassetteTop, ChainringTop, 0.35, 6, false);
-    MetalBuf.AddTubeBetween(DerailleurBot, ChainringBot, 0.35, 6, false);
-    CarbonBuf.AddTubeBetween(RearAxle + FVector(0.0, 4.8, -1.0), DerailleurBot, 0.9, 0.5, 0.7, 0.5, 8, true);
+    const FVector CassetteTop = RearAxle + FVector(0.0, 4.2, 4.4);
+    const FVector DerailleurBot = RearAxle + FVector(-1.8, 4.2, -9.6);
+    ChainBuf.AddTubeBetween(CassetteTop, ChainringTop, 0.42, 0.30, 0.42, 0.30, 6, false);
+    ChainBuf.AddTubeBetween(ChainringBot, DerailleurBot, 0.42, 0.30, 0.42, 0.30, 6, false);
 
-    // Seatpost rear blinking safety taillight
+    // Seatpost rear blinking radar safety taillight
     const FVector LightPos = SeatCluster + SeatDir * 4.5 + FVector(-2.1, 0.0, 0.0);
     LightBuf.AddBox(LightPos, FVector(0.8, 1.1, 2.2), FRotator(-16.0f, 0.0f, 0.0f));
 
@@ -1102,6 +1277,7 @@ void UAlpenRideCyclistComponent::BuildBikeFrameMesh()
     MetalBuf.CommitTo(FrameMesh, 2, MatMetal);
     BottleBuf.CommitTo(FrameMesh, 3, MatBottle);
     LightBuf.CommitTo(FrameMesh, 4, MatTaillight);
+    ChainBuf.CommitTo(FrameMesh, 5, MatChain);
 }
 
 void UAlpenRideCyclistComponent::BuildCranksetMesh()
@@ -1172,28 +1348,39 @@ void UAlpenRideCyclistComponent::BuildSteerCockpitMesh()
     CarbonBuf.AddBox(GpsPos, FVector(4.2, 2.8, 0.75), FRotator(16.0f, 0.0f, 0.0f));
     ScreenBuf.AddBox(GpsPos + FVector(-0.15, 0.0, 0.72), FVector(3.4, 2.2, 0.18), FRotator(16.0f, 0.0f, 0.0f));
 
-    // Flat-top aero drop handlebar + smooth curved C-shaped drops + ergonomic dual-control hoods & brake levers
+    // Flat-top aero drop handlebar + smooth curved C-shaped drops (or flared gravel drops / TT aero extensions!)
+    const double GravelFlare = (BikeArchetype == EBikeArchetype::SwissGravel) ? 3.5 : 0.0;
     TapeBuf.AddTubeBetween(BarC + FVector(0.0, -HalfW, 0.0), BarC + FVector(0.0, HalfW, 0.0), 1.45, 1.15, 1.45, 1.15, 12, true);
     for (const double Side : { -1.0, 1.0 })
     {
-        // Smooth 5-segment forward reach -> rounded C-drop curve
         const FVector P0 = BarC + FVector(0.0, Side * HalfW, 0.0);
         const FVector P1 = BarC + FVector(6.5, Side * HalfW, 0.3);
-        const FVector P2 = BarC + FVector(10.8, Side * HalfW, -2.5);
-        const FVector P3 = BarC + FVector(10.6, Side * HalfW, -9.2);
-        const FVector P4 = BarC + FVector(5.2, Side * HalfW, -13.2);
-        const FVector P5 = BarC + FVector(-1.8, Side * HalfW, -13.4);
+        const FVector P2 = BarC + FVector(10.8, Side * (HalfW + GravelFlare * 0.3), -2.5);
+        const FVector P3 = BarC + FVector(10.6, Side * (HalfW + GravelFlare * 0.7), -9.2);
+        const FVector P4 = BarC + FVector(5.2, Side * (HalfW + GravelFlare), -13.2);
+        const FVector P5 = BarC + FVector(-1.8, Side * (HalfW + GravelFlare), -13.4);
         TapeBuf.AddTubeBetween(P0, P1, 1.32, 10, true);
         TapeBuf.AddTubeBetween(P1, P2, 1.30, 10, true);
         TapeBuf.AddTubeBetween(P2, P3, 1.28, 10, true);
         TapeBuf.AddTubeBetween(P3, P4, 1.26, 10, true);
         TapeBuf.AddTubeBetween(P4, P5, 1.25, 10, true);
 
-        // Ergonomic rubber brake/shift hood horn + curved silver brake lever
         const FVector HoodBase = BarC + FVector(9.2, Side * HalfW, 1.8);
         const FVector HoodPeak = BarC + FVector(12.2, Side * HalfW, 6.2);
         CarbonBuf.AddTubeBetween(HoodBase, HoodPeak, 2.0, 1.65, 1.5, 1.4, 10, true);
         MetalBuf.AddTubeBetween(HoodPeak + FVector(1.5, 0.0, -2.0), BarC + FVector(12.8, Side * (HalfW - 0.5), -8.8), 0.55, 0.38, 0.45, 0.32, 8, true);
+
+        // Aero TT Clip-On Extensions + Elbow Armrest Pads for TimeTrial archetype!
+        if (BikeArchetype == EBikeArchetype::TimeTrial)
+        {
+            const FVector PadPos = BarC + FVector(-1.0, Side * 9.5, 3.2);
+            CarbonBuf.AddBox(PadPos, FVector(4.5, 3.2, 0.9), FRotator(6.0f, 0.0f, 0.0f));
+            const FVector ExtA = BarC + FVector(0.0, Side * 8.2, 2.2);
+            const FVector ExtB = BarC + FVector(16.0, Side * 7.6, 4.0);
+            const FVector ExtC = BarC + FVector(24.5, Side * 6.8, 9.2);
+            CarbonBuf.AddTubeBetween(ExtA, ExtB, 1.15, 10, true);
+            TapeBuf.AddTubeBetween(ExtB, ExtC, 1.12, 10, true);
+        }
     }
 
     CarbonBuf.CommitTo(SteerMesh, 0, MatCarbon);
@@ -1685,6 +1872,9 @@ void UAlpenRideCyclistComponent::UpdateKinematics(
     const FQuat HeadAxisSteerQ(FVector(-0.29237, 0.0, 0.95630).GetSafeNormal(), FMath::DegreesToRadians(SteerYawDeg));
     if (SteerPivot) SteerPivot->SetRelativeRotation(HeadAxisSteerQ.Rotator());
 
+    // Phase 2: Drive animated scrolling roller chain, 12-speed lateral derailleur, spoke blur, radar pulse & rear spray!
+    UpdateDrivetrainAndEffects(Dt, SafeSpeed, SafeCadence, bCoasting);
+
     // 5. Pelvis, Multi-Segment Spine, Breathing Ribcage & Vestibular-Stabilized Head
     // Seated pelvis sits naturally over SaddleTop; standing moves pelvis +13.5 cm forward over BB and only +2.4 cm up
     // so bottom leg reaches a strong ~19° standing extension without ever hyperextending!
@@ -2045,11 +2235,22 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
 
         AlignBoneCS(IdxClav, RefBoneCS[IdxUpArm].GetLocation(), FVector(1.0, 0.0, 0.0), ClavStartCS, ShoulderCS, DeltaS3.RotateVector(FVector(1.0, 0.0, 0.0)));
 
-        // Exact steered hood / drop palm target in BikeRig space
+        // Exact steered hood / drop (or TT aero extension!) palm target in BikeRig space
         const FVector ShoulderBike = ShoulderCS * static_cast<double>(ScaleH);
-        const FVector LocalHood = LocalBarC + FVector(10.8, Side * Anthro.BarHalfWCm, 4.6);
-        const FVector LocalDrop = LocalBarC + FVector(7.8, Side * Anthro.BarHalfWCm, -11.2);
-        const FVector PalmTargetBike = SteerXf.TransformPosition(FMath::Lerp(LocalHood, LocalDrop, static_cast<double>(State.DropsWeight)));
+        FVector LocalTarget;
+        if (BikeArchetype == EBikeArchetype::TimeTrial && State.StandWeight < 0.35f)
+        {
+            // Gripping TT carbon aero extension shifters with tucked forearms!
+            LocalTarget = LocalBarC + FVector(23.5, Side * 7.0, 8.8);
+        }
+        else
+        {
+            const FVector LocalHood = LocalBarC + FVector(10.8, Side * Anthro.BarHalfWCm, 4.6);
+            const double GravelFlare = (BikeArchetype == EBikeArchetype::SwissGravel) ? 3.5 : 0.0;
+            const FVector LocalDrop = LocalBarC + FVector(7.8, Side * (Anthro.BarHalfWCm + GravelFlare), -11.2);
+            LocalTarget = FMath::Lerp(LocalHood, LocalDrop, static_cast<double>(State.DropsWeight));
+        }
+        const FVector PalmTargetBike = SteerXf.TransformPosition(LocalTarget);
 
         // Wrist sits ~5.2 cm back along grip line from palm center so gloved hand wraps squarely around hood/drop!
         const FVector GripFwdDir = SteerXf.TransformVector(FVector(1.0, 0.0, State.DropsWeight > 0.5f ? -0.15 : 0.35)).GetSafeNormal();
@@ -2117,4 +2318,85 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
     CyclistSkelMesh->SetMorphTarget(TEXT("BreathExpand"), BreathMorph, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("PonytailShow"), PonytailWeight, false);
     CyclistSkelMesh->SetMorphTarget(TEXT("WinterKitPuff"), WinterPuffWeight, false);
+}
+
+void UAlpenRideCyclistComponent::UpdateDrivetrainAndEffects(float Dt, float SafeSpeed, float SafeCadence, bool bCoasting)
+{
+    // 1. UV-Scrolling Linked Roller Chain (advances strictly at crank RPM x front chainring teeth; stops when coasting!)
+    if (!bCoasting && SafeCadence > 0.5f)
+    {
+        const float LinksPerSec = (SafeCadence / 60.0f) * (static_cast<float>(FrontChainringTeeth) / 36.0f) * 1.85f;
+        ChainScrollPhase = FMath::Fmod(ChainScrollPhase + LinksPerSec * Dt, 100.0f);
+    }
+    if (ChainDynMat)
+    {
+        ChainDynMat->SetScalarParameterValue(TEXT("ChainPhase"), ChainScrollPhase);
+    }
+
+    // 2. Live 12-Speed Shifting Rear Derailleur (translates laterally across 11T..34T cassette cogs + tilts cage!)
+    const float TargetCogNorm = FMath::Clamp((static_cast<float>(RearCassetteTeeth) - 11.0f) / 23.0f, 0.0f, 1.0f);
+    SmoothDerailleurNorm += (TargetCogNorm - SmoothDerailleurNorm) * (1.0f - FMath::Exp(-Dt * 12.0f));
+    if (DerailleurPivot)
+    {
+        // 11T outer small cog sits at Y = +5.0 cm; 34T inner climbing cog sits at Y = +2.3 cm
+        const float CageY = FMath::Lerp(5.0f, 2.3f, SmoothDerailleurNorm);
+        const float CagePitchDeg = FMath::Lerp(-14.0f, 12.0f, SmoothDerailleurNorm);
+        DerailleurPivot->SetRelativeLocationAndRotation(
+            FVector(Anthro.RearAxleX, CageY, Anthro.WheelRadiusCm - 2.0f),
+            FRotator(CagePitchDeg, 0.0f, 0.0f));
+    }
+
+    // 3. High-Speed Motion-Blurred Wheel Spoke Disc (smooth cross-fade above 18-32 km/h to eliminate video strobing!)
+    if (SpokeBlurDynMat)
+    {
+        const float BlurOp = FMath::Clamp((SafeSpeed - 4.8f) / 5.5f, 0.0f, 1.0f);
+        SpokeBlurDynMat->SetScalarParameterValue(TEXT("BlurOpacity"), BlurOp);
+        SpokeBlurDynMat->SetScalarParameterValue(TEXT("SpinPhase"), State.ElapsedSec * (6.0f + SafeSpeed * 1.4f));
+    }
+    const bool bShowBlur = (SafeSpeed > 4.6f) && bIsVisible;
+    if (RearSpokeBlurMesh)
+    {
+        const bool bRearBlur = bShowBlur && (BikeArchetype != EBikeArchetype::TimeTrial);
+        if (RearSpokeBlurMesh->IsVisible() != bRearBlur) RearSpokeBlurMesh->SetVisibility(bRearBlur);
+    }
+    if (FrontSpokeBlurMesh && FrontSpokeBlurMesh->IsVisible() != bShowBlur)
+    {
+        FrontSpokeBlurMesh->SetVisibility(bShowBlur);
+    }
+
+    // 4. Dual-Mode 3D Rear Radar / Taillight Pulse (calm 1.2 Hz cruise -> rapid 4.5 Hz radar traffic alert!)
+    if (TaillightDynMat)
+    {
+        const float PulseHz = bTrafficApproaching ? 4.5f : (bWeatherWantsClearLens ? 1.8f : 1.15f);
+        const float Wave = 0.5f + 0.5f * FMath::Sin(State.ElapsedSec * PulseHz * 2.0f * PI);
+        const float Pulse = bTrafficApproaching ? (0.35f + 0.95f * FMath::Pow(Wave, 2.0f)) : (0.45f + 0.55f * Wave);
+        TaillightDynMat->SetScalarParameterValue(TEXT("PulseIntensity"), Pulse);
+    }
+
+    // 5. Dynamic Rear-Wheel Wet/Slush Spray Rooster-Tail (active on wet/rainy/slushy asphalt > 14 km/h!)
+    const bool bSprayActive = bRearSprayReady && RearSprayISM && bIsVisible && (CurrentWetness > 0.28f) && (SafeSpeed > 3.8f);
+    if (RearSprayISM)
+    {
+        if (RearSprayISM->IsVisible() != bSprayActive)
+        {
+            RearSprayISM->SetVisibility(bSprayActive);
+        }
+        if (bSprayActive)
+        {
+            RearSprayTimeSec += Dt * (1.2f + SafeSpeed * 0.14f);
+            const float Intensity = FMath::Clamp(CurrentWetness * ((SafeSpeed - 3.5f) / 10.0f), 0.15f, 1.0f);
+            TArray<FTransform> SX;
+            SX.SetNumUninitialized(8);
+            for (int32 i = 0; i < 8; ++i)
+            {
+                const float Life = FMath::Fmod(RearSprayTimeSec + static_cast<float>(i) / 8.0f, 1.0f);
+                const float BackX = Anthro.RearAxleX - Anthro.WheelRadiusCm - 4.0f - Life * (32.0f + SafeSpeed * 4.5f);
+                const float LiftZ = 14.0f + Life * (44.0f * Intensity) - Life * Life * 18.0f;
+                const float SpreadY = FMath::Sin(Life * 14.0f + i * 2.1f) * (2.5f + Life * 8.0f);
+                const float Sc = FMath::Lerp(0.05f, 0.28f * Intensity, Life) * FMath::Clamp((1.0f - Life) * 2.5f, 0.0f, 1.0f);
+                SX[i] = FTransform(FRotator::ZeroRotator, FVector(BackX, SpreadY, FMath::Max(4.0f, LiftZ)), FVector(FMath::Max(0.005f, Sc)));
+            }
+            RearSprayISM->BatchUpdateInstancesTransforms(0, SX, false, true, true);
+        }
+    }
 }

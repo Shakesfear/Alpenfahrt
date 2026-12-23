@@ -7,11 +7,20 @@
 
 class USceneComponent;
 class UProceduralMeshComponent;
+class UInstancedStaticMeshComponent;
 class USkeletalMeshComponent;
 class USkeletalMesh;
 class UAlpenRideCyclistAnimInstance;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
+
+enum class EBikeArchetype : uint8
+{
+    AeroRoad = 0,
+    AlpineClimber = 1,
+    SwissGravel = 2,
+    TimeTrial = 3,
+};
 
 /**
  * Scientifically calibrated anthropometric & bike-fit parameters derived from rider HeightCm & WeightKg
@@ -126,6 +135,21 @@ public:
     /** Updates rider height/weight and rebuilds custom-fitted bike frame & anatomical limb meshes when changed. */
     void SetRiderProfile(const FAlpenRideRiderProfile& Profile);
 
+    /** Selects one of the 4 Swiss bike archetypes (AeroRoad, AlpineClimber, SwissGravel, TimeTrial) and rebuilds bike meshes. */
+    void SetBikeArchetype(EBikeArchetype InArchetype);
+    EBikeArchetype GetBikeArchetype() const { return BikeArchetype; }
+
+    /** Updates live gearing (e.g. "50x21") to translate the 12-speed rear derailleur & scale animated chain velocity. */
+    void SetGearLabel(const FString& InGearLabel);
+
+    /** Switches rear radar taillight into fast-pulse alert mode when traffic approaches from behind. */
+    void SetTrafficApproaching(bool bApproaching) { bTrafficApproaching = bApproaching; }
+
+    /** Helper exposing the active sleeve/glove/accent materials so 1st-person cockpit hands stay 100% weather-synced! */
+    UMaterialInterface* GetActiveSleeveMaterial() const;
+    UMaterialInterface* GetGloveMaterial() const { return MatGlove; }
+    UMaterialInterface* GetJerseyMaterial() const { return MatJersey; }
+
     /** Automatically adapts cyclist apparel tier (Summer / Cool Warmers / Rain Shell / Winter Thermal) & eyewear tint to live weather. */
     void SetWeatherState(const FAlpenRideWeatherState& Weather);
 
@@ -182,6 +206,10 @@ private:
     void BuildWheelMesh(UProceduralMeshComponent* WheelMesh, bool bIsRear);
     void BuildCranksetMesh();
     void BuildSteerCockpitMesh();
+    void BuildDerailleurMesh();
+    void BuildWheelBlurDisc(UProceduralMeshComponent* BlurMesh);
+    void InitializeRearSpray();
+    void UpdateDrivetrainAndEffects(float Dt, float SafeSpeed, float SafeCadence, bool bCoasting);
     void BuildPelvisMesh();
     void BuildTorsoMesh();
     void BuildHeadHelmetMesh();
@@ -205,6 +233,7 @@ private:
     UPROPERTY() TObjectPtr<USceneComponent> RearWheelPivot;
     UPROPERTY() TObjectPtr<USceneComponent> FrontWheelPivot;
     UPROPERTY() TObjectPtr<USceneComponent> CrankPivot;        // Rotates 52T chainring + left/right forged crank arms
+    UPROPERTY() TObjectPtr<USceneComponent> DerailleurPivot;   // Translates laterally across 12-speed cassette cogs!
     UPROPERTY() TObjectPtr<USceneComponent> PelvisPivot;       // Seated/standing pelvis center
     UPROPERTY() TObjectPtr<USceneComponent> SpinePivot;        // Lumbar flexion, counter-twist, counter-roll
     UPROPERTY() TObjectPtr<USceneComponent> RibcagePivot;      // Breathing expansion + chest/shoulders
@@ -214,8 +243,12 @@ private:
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> FrameMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> RearWheelMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> FrontWheelMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> RearSpokeBlurMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> FrontSpokeBlurMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> DerailleurMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> CranksetMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> SteerMesh;
+    UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> RearSprayISM;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> PelvisMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> TorsoMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> HeadHelmetMesh;
@@ -257,20 +290,37 @@ private:
     UPROPERTY() TObjectPtr<UMaterialInterface> MatBottle;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatScreen;
     UPROPERTY() TObjectPtr<UMaterialInterface> MatTaillight;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatTanWallTire;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatChain;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatSpokeBlur;
 
-    // UPROPERTY-rooted MIDs for live zero-alloc Phase 1 physiology/wind/eyewear shader updates
+    // UPROPERTY-rooted MIDs for live zero-alloc Phase 1/2 physiology/wind/eyewear/drivetrain updates
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SkinDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> JerseyDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WarmerDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> RainShellDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> WinterThermalDynMat;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> VisorDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> ChainDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SpokeBlurDynMat;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> TaillightDynMat;
 
     ECyclistApparelTier ActiveApparelTier = ECyclistApparelTier::Summer;
+    EBikeArchetype BikeArchetype = EBikeArchetype::AeroRoad;
     float CurrentTempC = 18.0f;
     float CurrentWindSpeedMs = 2.0f;
+    float CurrentWetness = 0.0f;
     bool bWeatherWantsClearLens = false;
     bool bInTunnel = false;
+    bool bTrafficApproaching = false;
+
+    // Live 12-speed drivetrain state
+    int32 FrontChainringTeeth = 50;
+    int32 RearCassetteTeeth = 21;
+    float SmoothDerailleurNorm = 0.45f; // 0 = 11T outer small cog, 1 = 34T inner climbing cog
+    float ChainScrollPhase = 0.0f;
+    float RearSprayTimeSec = 0.0f;
+    bool bRearSprayReady = false;
 
     // Cached RefSkeleton data for exact Ref-Pose Delta Basis IK (zero twist / zero string lookup per frame)
     bool bUsingSkeletalRider = false;

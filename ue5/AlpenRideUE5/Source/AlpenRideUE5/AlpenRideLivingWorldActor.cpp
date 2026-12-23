@@ -263,6 +263,7 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         PacerProfile.WeightKg = 68.0f;
         PacerProfile.FtpW = 285.0f;
         PacerCyclistComp->SetRiderProfile(PacerProfile);
+        PacerCyclistComp->SetBikeArchetype(EBikeArchetype::AlpineClimber);
         PacerCyclistComp->InitializeVisuals(
             FLinearColor(0.05f, 0.28f, 0.78f),
             FLinearColor(0.05f, 0.28f, 0.78f),
@@ -278,6 +279,7 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         ProfA.WeightKg = 72.0f;
         ProfA.FtpW = 295.0f;
         PelotonRiderAComp->SetRiderProfile(ProfA);
+        PelotonRiderAComp->SetBikeArchetype(EBikeArchetype::AeroRoad);
         PelotonRiderAComp->InitializeVisuals(
             FLinearColor(0.04f, 0.44f, 0.24f),
             FLinearColor(0.95f, 0.78f, 0.12f),
@@ -292,6 +294,7 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
         ProfB.FtpW = 245.0f;
         ProfB.Sex = TEXT("female");
         PelotonRiderBComp->SetRiderProfile(ProfB);
+        PelotonRiderBComp->SetBikeArchetype(EBikeArchetype::SwissGravel);
         PelotonRiderBComp->InitializeVisuals(
             FLinearColor(0.88f, 0.89f, 0.91f),
             FLinearColor(0.82f, 0.08f, 0.10f),
