@@ -127,6 +127,23 @@ AAlpenRideWeatherController::AAlpenRideWeatherController()
     SeasonalParticleISM->bNeverDistanceCull = true;
     SeasonalParticleISM->SetBoundsScale(100.0f);
     SeasonalParticleISM->SetVisibility(false);
+
+    auto MakeSkyISM = [&](const TCHAR* Name, float BoundsSc) -> UInstancedStaticMeshComponent*
+    {
+        UInstancedStaticMeshComponent* C = CreateDefaultSubobject<UInstancedStaticMeshComponent>(Name);
+        C->SetupAttachment(Root);
+        C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        C->SetCastShadow(false);
+        C->bAffectDistanceFieldLighting = false;
+        C->bDisallowNanite = true;
+        C->bNeverDistanceCull = true;
+        C->SetBoundsScale(BoundsSc);
+        C->SetVisibility(false);
+        return C;
+    };
+    FogDeckISM    = MakeSkyISM(TEXT("HochnebelFogDeckISM"), 2000.0f);
+    LenticularISM = MakeSkyISM(TEXT("FoehnLenticularISM"), 10000.0f);
+    FireflyISM    = MakeSkyISM(TEXT("SummerFireflyISM"), 200.0f);
 }
 
 void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
@@ -355,6 +372,84 @@ void AAlpenRideWeatherController::BuildStarfieldAndPrecip()
             SX.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.10f)));
         }
         SeasonalParticleISM->AddInstances(SX, false);
+    }
+
+    // Phase 4: Hochnebel cloud-sea wisps, Foehn lenticular lenses & summer-night meadow fireflies
+    if (PrecipQuad && FogDeckISM)
+    {
+        FogDeckISM->SetStaticMesh(PrecipQuad);
+        if (UMaterialInterface* FogMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_HochnebelCloudBank.M_HochnebelCloudBank")))
+        {
+            FogDeckISM->SetMaterial(0, FogMat);
+        }
+        constexpr int32 NumFog = 36;
+        FogDeckOffsets.Reserve(NumFog);
+        FogDeckScales.Reserve(NumFog);
+        TArray<FTransform> FX;
+        FX.Reserve(NumFog);
+        for (int32 i = 0; i < NumFog; ++i)
+        {
+            const float Ang = (static_cast<float>(i) / static_cast<float>(NumFog)) * 2.0f * PI + (i % 3) * 0.19f;
+            const float DistCm = 16000.0f + static_cast<float>((i * 73) % 100) * 820.0f;
+            const float ZOff = -1200.0f + static_cast<float>((i * 41) % 100) * 65.0f;
+            const FVector Pos(FMath::Cos(Ang) * DistCm, FMath::Sin(Ang) * DistCm, ZOff);
+            const float Sc = 85.0f + static_cast<float>((i * 29) % 70);
+            FogDeckOffsets.Add(Pos);
+            FogDeckScales.Add(Sc);
+            FX.Add(FTransform(FRotator::ZeroRotator, Pos, FVector(Sc, Sc, Sc * 0.34f)));
+        }
+        FogDeckISM->AddInstances(FX, false);
+    }
+
+    if (LenticularISM)
+    {
+        if (UStaticMesh* LenMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_FoehnLenticular.SM_FoehnLenticular")))
+        {
+            LenticularISM->SetStaticMesh(LenMesh);
+        }
+        constexpr int32 NumLen = 10;
+        LenticularOffsets.Reserve(NumLen);
+        LenticularScales.Reserve(NumLen);
+        TArray<FTransform> LX;
+        LX.Reserve(NumLen);
+        for (int32 i = 0; i < NumLen; ++i)
+        {
+            const float Ang = (static_cast<float>(i) / static_cast<float>(NumLen)) * 2.0f * PI + 0.25f;
+            const float DistCm = 185000.0f + static_cast<float>((i * 37) % 100) * 2400.0f; // 1.85 .. 4.25 km
+            const float AltCm = 52000.0f + static_cast<float>((i * 53) % 100) * 680.0f;    // 520 .. 1,200 m above rider
+            const FVector Pos(FMath::Cos(Ang) * DistCm, FMath::Sin(Ang) * DistCm, AltCm);
+            const FVector Sc(16.0f + (i % 4) * 4.5f, 13.0f + (i % 3) * 3.5f, 9.0f + (i % 3) * 2.5f);
+            LenticularOffsets.Add(Pos);
+            LenticularScales.Add(Sc);
+            LX.Add(FTransform(FRotator(0.0f, FMath::RadiansToDegrees(Ang) + 72.0f, 0.0f), Pos, Sc));
+        }
+        LenticularISM->AddInstances(LX, false);
+    }
+
+    if (PrecipQuad && FireflyISM)
+    {
+        FireflyISM->SetStaticMesh(PrecipQuad);
+        if (UMaterialInterface* FlyMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_SummerFirefly.M_SummerFirefly")))
+        {
+            FireflyISM->SetMaterial(0, FlyMat);
+        }
+        constexpr int32 NumFlies = 64;
+        FireflyOffsets.Reserve(NumFlies);
+        FireflyPhases.Reserve(NumFlies);
+        TArray<FTransform> FlX;
+        FlX.Reserve(NumFlies);
+        for (int32 i = 0; i < NumFlies; ++i)
+        {
+            uint32 h = static_cast<uint32>(i * 2246822519u ^ 0x32664899u);
+            h ^= h >> 15;
+            const float X = ((static_cast<float>(h & 0x3FFu) / 1023.0f) - 0.15f) * 3800.0f;
+            const float Y = ((static_cast<float>((h >> 10) & 0x3FFu) / 1023.0f) - 0.5f) * 3600.0f;
+            const float Z = -125.0f + static_cast<float>((h >> 20) & 0xFFu) / 255.0f * 320.0f;
+            FireflyOffsets.Add(FVector(X, Y, Z));
+            FireflyPhases.Add(static_cast<float>(h & 0xFFu) * 0.0246f);
+            FlX.Add(FTransform(FRotator::ZeroRotator, FVector(X, Y, Z), FVector(0.095f)));
+        }
+        FireflyISM->AddInstances(FlX, false);
     }
 }
 
@@ -869,10 +964,67 @@ void AAlpenRideWeatherController::Tick(float DeltaTime)
             SkyLight->GetLightComponent()->RecaptureSky();
         }
     }
-    // Keep starfield dome, moon, rainbow, lightning, seasonal particles & precipitation box centered around cyclist!
-    if (bNightStarsVisible || bPrecipActive || bWinterFxActive || bRainbowVisible || bLightningActive || SeasonalParticleMode > 0)
+    // Keep starfield dome, moon, rainbow, lightning, seasonal particles, sky decks, fireflies & precipitation centered around cyclist!
+    if (bNightStarsVisible || bPrecipActive || bWinterFxActive || bRainbowVisible || bLightningActive || SeasonalParticleMode > 0
+        || bFogDeckActive || bLenticularActive || bFirefliesActive)
     {
         SetActorLocation(CamPos);
+    }
+
+    SkyFxTimeSec += DeltaTime;
+    if (bFogDeckActive && FogDeckISM && FogDeckOffsets.Num() > 0)
+    {
+        const float CamYaw = PC->GetControlRotation().Yaw;
+        const float DeckDeltaCm = bFogDeckIsMorningMist
+            ? -220.0f
+            : FMath::Clamp(static_cast<float>((CachedWeather.FogTopElevationM - RiderElevationM) * 100.0), -18000.0f, 18000.0f);
+        TArray<FTransform> FX;
+        FX.SetNumUninitialized(FogDeckOffsets.Num());
+        for (int32 i = 0; i < FogDeckOffsets.Num(); ++i)
+        {
+            const FVector& Base = FogDeckOffsets[i];
+            const float DriftX = FMath::Sin(SkyFxTimeSec * 0.06f + i * 0.7f) * 1600.0f;
+            const float DriftY = FMath::Cos(SkyFxTimeSec * 0.05f + i * 0.9f) * 1600.0f;
+            const float Z = DeckDeltaCm + (bFogDeckIsMorningMist ? (Base.Z * 0.14f) : (Base.Z * 0.45f));
+            const float Sc = FogDeckScales[i] * (bFogDeckIsMorningMist ? 0.55f : 1.0f);
+            FX[i] = FTransform(FRotator(0.0f, CamYaw + 90.0f, 0.0f), FVector(Base.X + DriftX, Base.Y + DriftY, Z), FVector(Sc, Sc, Sc * 0.34f));
+        }
+        FogDeckISM->BatchUpdateInstancesTransforms(0, FX, false, true, true);
+    }
+
+    if (bLenticularActive && LenticularISM && LenticularOffsets.Num() > 0)
+    {
+        const float WindRad = FMath::DegreesToRadians(CachedWeather.WindFromDeg);
+        const float DriftYaw = FMath::RadiansToDegrees(WindRad) + 90.0f;
+        TArray<FTransform> LX;
+        LX.SetNumUninitialized(LenticularOffsets.Num());
+        for (int32 i = 0; i < LenticularOffsets.Num(); ++i)
+        {
+            const FVector& Base = LenticularOffsets[i];
+            const float Sway = FMath::Sin(SkyFxTimeSec * 0.035f + i * 1.1f) * 4200.0f;
+            LX[i] = FTransform(FRotator(0.0f, DriftYaw + (i % 3) * 14.0f, 0.0f), Base + FVector(Sway, -Sway * 0.4f, 0.0f), LenticularScales[i]);
+        }
+        LenticularISM->BatchUpdateInstancesTransforms(0, LX, false, true, true);
+    }
+
+    if (bFirefliesActive && FireflyISM && FireflyOffsets.Num() > 0)
+    {
+        const float CamYaw = PC->GetControlRotation().Yaw;
+        const FRotator FaceRot(0.0f, CamYaw + 90.0f, 0.0f);
+        TArray<FTransform> FlX;
+        FlX.SetNumUninitialized(FireflyOffsets.Num());
+        for (int32 i = 0; i < FireflyOffsets.Num(); ++i)
+        {
+            const FVector& Base = FireflyOffsets[i];
+            const float Ph = FireflyPhases[i];
+            const FVector Hover(
+                FMath::Sin(SkyFxTimeSec * 0.72f + Ph) * 165.0f,
+                FMath::Cos(SkyFxTimeSec * 0.61f + Ph * 1.3f) * 165.0f,
+                FMath::Sin(SkyFxTimeSec * 1.15f + Ph * 1.7f) * 58.0f);
+            const float Sc = 0.080f + (i % 4) * 0.018f;
+            FlX[i] = FTransform(FaceRot, Base + Hover, FVector(Sc));
+        }
+        FireflyISM->BatchUpdateInstancesTransforms(0, FlX, false, true, true);
     }
 
     if (SeasonalParticleMode > 0 && SeasonalParticleISM && SeasonalOffsets.Num() > 0)
@@ -1159,6 +1311,17 @@ void AAlpenRideWeatherController::ApplyWeather(const FAlpenRideWeatherState& Wea
         LightningFlashStrength = 0.0f;
         if (LightningBoltMesh) LightningBoltMesh->SetVisibility(false);
     }
+
+    // Phase 4 Non-Winter sky & night-meadow systems
+    bFogDeckActive = !bIsWinterPreset && (bIsFog || Weather.Preset == TEXT("alpine_morning"));
+    bFogDeckIsMorningMist = !bIsFog;
+    if (FogDeckISM) FogDeckISM->SetVisibility(bFogDeckActive);
+
+    bLenticularActive = !bIsWinterPreset && !bIsNight && (bIsFoehn || Weather.Preset == TEXT("golden_hour"));
+    if (LenticularISM) LenticularISM->SetVisibility(bLenticularActive);
+
+    bFirefliesActive = !bIsWinterPreset && bIsNight && (RiderElevationM < 1300.0) && (Weather.TemperatureC >= 4.0f);
+    if (FireflyISM) FireflyISM->SetVisibility(bFirefliesActive);
 
     const float RainbowStrength = (!bIsWinterPreset && (bIsRainbowPreset || Weather.RainbowIntensity > 0.05f))
         ? FMath::Max(bIsRainbowPreset ? 0.92f : 0.0f, FMath::Clamp(Weather.RainbowIntensity, 0.0f, 1.0f))

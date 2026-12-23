@@ -76,6 +76,16 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UInstancedStaticMeshComponent> SeasonalParticleISM;
 
+    // Phase 4 Non-Winter: Hochnebel valley cloud-sea wisps, Foehn lenticular cloud lenses & summer-night meadow fireflies
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> FogDeckISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> LenticularISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> FireflyISM;
+
     void ApplyCurrentWeather();
     void InitGwrStreaming(ACesium3DTileset* BuildingsTileset);
 
@@ -177,4 +187,17 @@ private:
     TArray<FVector> SeasonalOffsets;
     TArray<float> SeasonalPhases;
     float SeasonalTimeSec = 0.0f;
+
+    // Phase 4 atmospheric sky & night-meadow state
+    bool bFogDeckActive = false;
+    bool bFogDeckIsMorningMist = false;
+    bool bLenticularActive = false;
+    bool bFirefliesActive = false;
+    TArray<FVector> FogDeckOffsets;
+    TArray<float> FogDeckScales;
+    TArray<FVector> LenticularOffsets;
+    TArray<FVector> LenticularScales;
+    TArray<FVector> FireflyOffsets;
+    TArray<float> FireflyPhases;
+    float SkyFxTimeSec = 0.0f;
 };

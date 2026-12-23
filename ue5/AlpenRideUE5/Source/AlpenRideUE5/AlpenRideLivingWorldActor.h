@@ -164,6 +164,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UInstancedStaticMeshComponent> MaiensassBarnsISM;
 
+    // Phase 4 Non-Winter: colourful thermaling Swiss Alpine paragliders
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> ParaglidersRedISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> ParaglidersBlueISM;
+
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
@@ -216,6 +223,7 @@ private:
     void UpdateAnimals(float DeltaTime);
     void UpdateAgriculturalProps();
     void UpdateLakeWatercraft(float DeltaTime);
+    void UpdateParagliders(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
     void SetGhostVisible(bool bVisible);
     void UpdatePrGhostCyclist(float DeltaTime);
@@ -268,6 +276,8 @@ private:
     float CurrentWindSpeedMs = 2.0f;
     float CurrentWindFromDeg = 220.0f;
     bool bStormShelterActive = false;
+    bool bFogShelterActive = false;
+    float ParagliderUpdateAccumSec = 0.0f;
     struct FLakeBoat
     {
         FVector AnchorPos = FVector::ZeroVector;

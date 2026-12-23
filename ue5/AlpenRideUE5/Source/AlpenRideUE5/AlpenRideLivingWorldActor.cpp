@@ -95,6 +95,8 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     SailboatsISM       = MakeWildlifeISM(TEXT("SwissLakeSailboats"), true, 260000);
     LakeSteamersISM    = MakeWildlifeISM(TEXT("SwissLakeSteamers"), true, 360000);
     MaiensassBarnsISM  = MakeWildlifeISM(TEXT("SwissMaiensassBarns"), true, 95000);
+    ParaglidersRedISM  = MakeWildlifeISM(TEXT("AlpineParaglidersRed"), false, 240000);
+    ParaglidersBlueISM = MakeWildlifeISM(TEXT("AlpineParaglidersBlue"), false, 240000);
 
     // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -403,6 +405,25 @@ void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
             MaiensassBarnsISM->SetStaticMesh(BarnMesh);
         }
     }
+    if (UStaticMesh* PgMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_AlpineParaglider.SM_AlpineParaglider")))
+    {
+        if (ParaglidersRedISM) ParaglidersRedISM->SetStaticMesh(PgMesh);
+        if (ParaglidersBlueISM)
+        {
+            ParaglidersBlueISM->SetStaticMesh(PgMesh);
+            if (UMaterialInterface* BlueWing = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_ParagliderBlue.M_ParagliderBlue")))
+            {
+                const TArray<FStaticMaterial>& Mats = PgMesh->GetStaticMaterials();
+                for (int32 idx = 0; idx < Mats.Num(); ++idx)
+                {
+                    if (Mats[idx].MaterialSlotName.ToString().Contains(TEXT("PGWingMain")))
+                    {
+                        ParaglidersBlueISM->SetMaterial(idx, BlueWing);
+                    }
+                }
+            }
+        }
+    }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenWildlife] Loaded sculpted cows (stand=%d graze=%d rest=%d) & sheep (stand=%d graze=%d) with Fleckvieh/Holstein/Blacknose breeds!"),
         CowStand ? 1 : 0, CowGraze ? 1 : 0, CowRest ? 1 : 0, ShpStand ? 1 : 0, ShpGraze ? 1 : 0);
@@ -435,6 +456,8 @@ void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
     ClearOne(SailboatsISM);
     ClearOne(LakeSteamersISM);
     ClearOne(MaiensassBarnsISM);
+    ClearOne(ParaglidersRedISM);
+    ClearOne(ParaglidersBlueISM);
 }
 
 void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
@@ -951,6 +974,7 @@ void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherSta
     CurrentWindSpeedMs = FMath::Clamp(Weather.WindSpeedMs, 0.0f, 25.0f);
     CurrentWindFromDeg = Weather.WindFromDeg;
     bStormShelterActive = (Weather.Preset == TEXT("thunderstorm")) || (Weather.PrecipitationMmH > 6.0f);
+    bFogShelterActive = (Weather.Preset == TEXT("valley_fog")) || (Weather.FogDensity > 0.45f);
     CurrentSeasonPhase = !Weather.SeasonPhase.IsEmpty()
         ? Weather.SeasonPhase
         : (AlpenRideIsWinterPreset(Weather.Preset) ? TEXT("winter") : TEXT("summer"));
@@ -1047,6 +1071,7 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     UpdateAnimals(SafeDt);
     UpdateAgriculturalProps();
     UpdateLakeWatercraft(SafeDt);
+    UpdateParagliders(SafeDt);
     UpdatePacerCyclist(SafeDt);
     UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();
@@ -1732,4 +1757,59 @@ void AAlpenRideLivingWorldActor::UpdateLakeWatercraft(float DeltaTime)
     };
     SyncBoatISM(SailboatsISM, SailX);
     SyncBoatISM(LakeSteamersISM, SteamerX);
+}
+
+void AAlpenRideLivingWorldActor::UpdateParagliders(float DeltaTime)
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !ParaglidersRedISM || !ParaglidersBlueISM) return;
+
+    const bool bGoodThermalDay = !bSnowShelterActive && !bStormShelterActive && !bFogShelterActive
+        && CurrentTimeOfDayHours >= 8.0f && CurrentTimeOfDayHours <= 19.8f;
+    if (!bGoodThermalDay)
+    {
+        if (ParaglidersRedISM->GetInstanceCount() > 0) ParaglidersRedISM->ClearInstances();
+        if (ParaglidersBlueISM->GetInstanceCount() > 0) ParaglidersBlueISM->ClearInstances();
+        return;
+    }
+
+    ParagliderUpdateAccumSec += DeltaTime;
+    if (ParagliderUpdateAccumSec < 0.04f && ParaglidersRedISM->GetInstanceCount() > 0) return;
+    ParagliderUpdateAccumSec = 0.0f;
+
+    FVector RiderPos, RiderFwd, RiderRight;
+    float HalfWCm = 250.0f;
+    FString RC, Surf, Str;
+    double EleM = 500.0;
+    if (!RB->SampleRouteFrame(RiderDistanceM, RiderPos, RiderFwd, RiderRight, HalfWCm, RC, Surf, Str, EleM)) return;
+
+    const FVector Fwd2D = RiderFwd.GetSafeNormal2D();
+    const FVector Right2D = RiderRight.GetSafeNormal2D();
+    TArray<FTransform> RedX, BlueX;
+    for (int32 i = 0; i < 8; ++i)
+    {
+        const float Side = (i % 2 == 0) ? 1.0f : -1.0f;
+        const float AheadCm = 22000.0f + (i % 4) * 14500.0f;   // 220 .. 655 m ahead in view!
+        const float LatCm = Side * (9500.0f + (i % 3) * 11500.0f);
+        const float AltCm = 6800.0f + (i % 4) * 3200.0f + FMath::Sin(WildlifeTimeSec * 0.22f + i * 1.4f) * 1200.0f;
+        const float OrbitR = 5200.0f + (i % 3) * 2400.0f;
+        const float Dir = (i % 2 == 0) ? 1.0f : -1.0f;
+        const float Ang = i * 1.05f + WildlifeTimeSec * (0.14f + (i % 3) * 0.03f) * Dir;
+
+        const FVector Center = RiderPos + Fwd2D * AheadCm + Right2D * LatCm + FVector(0.0, 0.0, AltCm);
+        const FVector OrbitPos = Center + FVector(FMath::Cos(Ang) * OrbitR, FMath::Sin(Ang) * OrbitR, 0.0);
+        const float TanYaw = FMath::RadiansToDegrees(Ang + (Dir > 0.0f ? PI * 0.5f : -PI * 0.5f));
+        const float BankRoll = Dir * 18.0f;
+        const FTransform Xf(FRotator(-3.0f, TanYaw, BankRoll), OrbitPos, FVector(1.25f));
+        if ((i & 1) == 0) RedX.Add(Xf);
+        else BlueX.Add(Xf);
+    }
+
+    auto SyncPG = [](UInstancedStaticMeshComponent* Comp, const TArray<FTransform>& Xf)
+    {
+        if (Comp->GetInstanceCount() == Xf.Num()) Comp->BatchUpdateInstancesTransforms(0, Xf, false, true, true);
+        else { Comp->ClearInstances(); Comp->AddInstances(Xf, false); }
+    };
+    SyncPG(ParaglidersRedISM, RedX);
+    SyncPG(ParaglidersBlueISM, BlueX);
 }
