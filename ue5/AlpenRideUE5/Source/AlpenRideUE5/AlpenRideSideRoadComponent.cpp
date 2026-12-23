@@ -353,8 +353,8 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
     QueryParams.bReturnPhysicalMaterial = false;
 
     const double SideMaxDevCm = 2000.0;
-    int32 TraceBudget = 160;
-    auto GroundPoint = [&](const FVector& ApproxPt, float DeckLiftCm, FVector& OutPt) -> bool
+    int32 TraceBudget = 280;
+    auto GroundPoint = [&](const FVector& ApproxPt, float DeckLiftCm, FVector& OutPt, FVector& OutNormal) -> bool
     {
         if (TraceBudget <= 0) return false;
         --TraceBudget;
@@ -367,6 +367,8 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
             return false;
         }
         OutPt = FVector(ApproxPt.X, ApproxPt.Y, BestHit.Location.Z + DeckLiftCm);
+        OutNormal = BestHit.ImpactNormal.GetSafeNormal();
+        if (OutNormal.Z < 0.35f) OutNormal = FVector::UpVector;
         return true;
     };
 
@@ -374,41 +376,130 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
     TArray<int32> TrisA, TrisG;
     TArray<FVector2D> UVsA, UVsG;
 
-    auto EmitRoadQuadWithSkirts = [](
+    struct FSideRoadNode
+    {
+        FVector Pos = FVector::ZeroVector;
+        FVector Normal = FVector::UpVector;
+        float CumDist = 0.0f;
+        bool bEmit = false;
+    };
+
+    // Emit a continuous mitered, terrain-conforming 4-point cross-section ribbon (LeftSkirt -> LeftEdge -> RightEdge -> RightSkirt)
+    // with smoothly grounded end tapers so adjacent segments share vertices cleanly (zero sawtooth gaps or dark floating walls!).
+    auto EmitStitchedChain = [&](
         TArray<FVector>& Verts,
         TArray<int32>& Tris,
         TArray<FVector2D>& UVs,
-        const FVector& PrevG,
-        const FVector& CurG,
-        const FVector& Right,
-        float HalfW,
-        float V0,
-        float V1)
+        const TArray<FSideRoadNode>& Chain,
+        float HalfW)
     {
-        const int32 Base = Verts.Num();
-        const FVector PL = PrevG - Right * HalfW;
-        const FVector PR = PrevG + Right * HalfW;
-        const FVector CL = CurG - Right * HalfW;
-        const FVector CR = CurG + Right * HalfW;
-        // Deck top (4 verts)
-        Verts.Add(PL); Verts.Add(PR); Verts.Add(CL); Verts.Add(CR);
-        UVs.Add(FVector2D(0.0f, V0)); UVs.Add(FVector2D(1.0f, V0));
-        UVs.Add(FVector2D(0.0f, V1)); UVs.Add(FVector2D(1.0f, V1));
-        AlpenRideMath::AddQuadUpward(Tris, Verts, Base + 0, Base + 2, Base + 1, Base + 3);
+        const int32 CN = Chain.Num();
+        if (CN < 2) return;
 
-        // Crisp embankment edge skirts (-65cm down, +/-28cm out) so parallel roads never appear paper-thin or buried!
-        const FVector PLSk = PL - Right * 28.0f - FVector(0.0, 0.0, 65.0);
-        const FVector CLSk = CL - Right * 28.0f - FVector(0.0, 0.0, 65.0);
-        const FVector PRSk = PR + Right * 28.0f - FVector(0.0, 0.0, 65.0);
-        const FVector CRSk = CR + Right * 28.0f - FVector(0.0, 0.0, 65.0);
+        // Precompute smooth mitered horizontal Right vectors & terrain-matched cross-slope at every vertex
+        TArray<FVector> MiterRights;
+        TArray<float> CrossSlopes;
+        MiterRights.SetNum(CN);
+        CrossSlopes.SetNum(CN);
 
-        Verts.Add(PLSk); Verts.Add(CLSk);
-        UVs.Add(FVector2D(-0.12f, V0)); UVs.Add(FVector2D(-0.12f, V1));
-        AlpenRideMath::AddOrientedQuad(Tris, Verts, Base + 4, Base + 5, Base + 0, Base + 2, (-Right + FVector::UpVector * 0.4f).GetSafeNormal());
+        for (int32 k = 0; k < CN; ++k)
+        {
+            FVector FwdPrev = FVector::ZeroVector;
+            FVector FwdNext = FVector::ZeroVector;
+            if (k > 0)
+            {
+                const FVector D = Chain[k].Pos - Chain[k - 1].Pos;
+                FwdPrev = FVector(D.X, D.Y, 0.0).GetSafeNormal();
+            }
+            if (k + 1 < CN)
+            {
+                const FVector D = Chain[k + 1].Pos - Chain[k].Pos;
+                FwdNext = FVector(D.X, D.Y, 0.0).GetSafeNormal();
+            }
+            FVector Tangent = (FwdPrev + FwdNext).GetSafeNormal();
+            if (Tangent.IsNearlyZero())
+            {
+                Tangent = !FwdNext.IsNearlyZero() ? FwdNext : (!FwdPrev.IsNearlyZero() ? FwdPrev : FVector::ForwardVector);
+            }
+            const FVector Right2D = FVector::CrossProduct(FVector::UpVector, Tangent).GetSafeNormal();
 
-        Verts.Add(PRSk); Verts.Add(CRSk);
-        UVs.Add(FVector2D(1.12f, V0)); UVs.Add(FVector2D(1.12f, V1));
-        AlpenRideMath::AddOrientedQuad(Tris, Verts, Base + 1, Base + 3, Base + 6, Base + 7, (Right + FVector::UpVector * 0.4f).GetSafeNormal());
+            // Clamp miter expansion on tight hairpins to avoid spiky self-intersections
+            float MiterScale = 1.0f;
+            if (!FwdPrev.IsNearlyZero() && !FwdNext.IsNearlyZero())
+            {
+                const FVector RPrev = FVector::CrossProduct(FVector::UpVector, FwdPrev).GetSafeNormal();
+                const float CosHalf = FMath::Abs(FVector::DotProduct(Right2D, RPrev));
+                MiterScale = FMath::Clamp(1.0f / FMath::Max(CosHalf, 0.58f), 1.0f, 1.45f);
+            }
+            MiterRights[k] = Right2D * MiterScale;
+
+            // Match natural hillside cross-slope from terrain impact normal (clamped +-28%) so edges never float or clip
+            const FVector& Nrm = Chain[k].Normal;
+            const float Slope = -(Nrm.X * Right2D.X + Nrm.Y * Right2D.Y) / FMath::Max(0.45f, static_cast<float>(Nrm.Z));
+            CrossSlopes[k] = FMath::Clamp(Slope, -0.28f, 0.28f);
+        }
+
+        // Smooth cross-slope along chain so transitions never step abruptly
+        TArray<float> SmoothSlopes = CrossSlopes;
+        for (int32 k = 1; k < CN - 1; ++k)
+        {
+            SmoothSlopes[k] = CrossSlopes[k - 1] * 0.25f + CrossSlopes[k] * 0.50f + CrossSlopes[k + 1] * 0.25f;
+        }
+
+        // Split into contiguous runs of valid segments and emit smoothly stitched rings (4 verts per ring)
+        int32 RunStart = 0;
+        while (RunStart < CN - 1)
+        {
+            if (!Chain[RunStart].bEmit)
+            {
+                ++RunStart;
+                continue;
+            }
+            int32 RunEnd = RunStart;
+            while (RunEnd + 1 < CN && Chain[RunEnd].bEmit)
+            {
+                ++RunEnd;
+            }
+            if (RunEnd > RunStart)
+            {
+                int32 PrevRing = INDEX_NONE;
+                for (int32 k = RunStart; k <= RunEnd; ++k)
+                {
+                    const bool bIsCap = (k == RunStart || k == RunEnd);
+                    // Gently tuck run start/end caps into ground (-10cm) so ends never show dark step ledges
+                    const float EndSink = bIsCap ? -10.0f : 0.0f;
+                    const FVector& P = Chain[k].Pos;
+                    const FVector& R = MiterRights[k];
+                    const float Cam = SmoothSlopes[k];
+                    const float V = Chain[k].CumDist * 0.0025f;
+
+                    const FVector LEdge = P - R * HalfW + FVector(0.0, 0.0, -HalfW * Cam + EndSink);
+                    const FVector REdge = P + R * HalfW + FVector(0.0, 0.0, +HalfW * Cam + EndSink);
+                    // Gentle grounded verge apron (+46cm out, -22cm down) instead of harsh -65cm cliff wall!
+                    const FVector LSkirt = P - R * (HalfW + 46.0f) + FVector(0.0, 0.0, -(HalfW + 46.0f) * Cam - 22.0f + EndSink);
+                    const FVector RSkirt = P + R * (HalfW + 46.0f) + FVector(0.0, 0.0, +(HalfW + 46.0f) * Cam - 22.0f + EndSink);
+
+                    const int32 Ring = Verts.Num();
+                    Verts.Add(LSkirt); // 0
+                    Verts.Add(LEdge);  // 1
+                    Verts.Add(REdge);  // 2
+                    Verts.Add(RSkirt); // 3
+                    UVs.Add(FVector2D(-0.15f, V));
+                    UVs.Add(FVector2D(0.00f, V));
+                    UVs.Add(FVector2D(1.00f, V));
+                    UVs.Add(FVector2D(1.15f, V));
+
+                    if (PrevRing != INDEX_NONE)
+                    {
+                        AlpenRideMath::AddQuadUpward(Tris, Verts, PrevRing + 0, Ring + 0, PrevRing + 1, Ring + 1);
+                        AlpenRideMath::AddQuadUpward(Tris, Verts, PrevRing + 1, Ring + 1, PrevRing + 2, Ring + 2);
+                        AlpenRideMath::AddQuadUpward(Tris, Verts, PrevRing + 2, Ring + 2, PrevRing + 3, Ring + 3);
+                    }
+                    PrevRing = Ring;
+                }
+            }
+            RunStart = RunEnd + 1;
+        }
     };
 
     const AAlpenRideRoadBuilderActor* OwnerRB = Cast<AAlpenRideRoadBuilderActor>(GetOwner());
@@ -418,75 +509,81 @@ void UAlpenRideSideRoadComponent::BuildGeometry(
         const FPendingSideRoad& SR = PendingSideRoads[AR.Index];
         const int32 M = SR.CachedUnrealPts.Num();
         const float HalfW = FMath::Max(150.0f, SR.WidthM * 50.0f);
-        // Paved asphalt sits at +12cm (clearly above Cesium ground, well below main cycleway's +36cm deck).
-        const float DeckLiftCm = SR.bIsGravel ? 10.0f : 12.0f;
-        const float StepCm = (AR.DistSq < 14000.0 * 14000.0) ? 1200.0f : 2400.0f;
+        // Sit snugly above Cesium terrain (+8cm asphalt / +6cm gravel) while staying cleanly below main road (+36cm)
+        const float DeckLiftCm = SR.bIsGravel ? 6.0f : 8.0f;
+        const float StepCm = (AR.DistSq < 16000.0 * 16000.0) ? 850.0f : 1800.0f;
 
         TArray<FVector>& Verts = SR.bIsGravel ? VertsG : VertsA;
         TArray<int32>& Tris = SR.bIsGravel ? TrisG : TrisA;
         TArray<FVector2D>& UVs = SR.bIsGravel ? UVsG : UVsA;
 
+        TArray<FSideRoadNode> Chain;
+        Chain.Reserve(M * 3);
         float DistAcc = 0.0f;
+
+        auto FlushChain = [&]()
+        {
+            if (Chain.Num() >= 2)
+            {
+                // Mark which segments are valid & clear of the main cycleway
+                for (int32 k = 0; k < Chain.Num() - 1; ++k)
+                {
+                    const FVector D = Chain[k + 1].Pos - Chain[k].Pos;
+                    const float SegLen = FVector2D(D.X, D.Y).Size();
+                    const float Slope = FMath::Abs(D.Z) / FMath::Max(SegLen, 1.0f);
+                    const FVector MidPt = 0.5 * (Chain[k].Pos + Chain[k + 1].Pos);
+                    Chain[k].bEmit = (SegLen >= 40.0f && Slope <= 0.28f)
+                        && (!OwnerRB || !OwnerRB->IsTooCloseToMainRoad(MidPt, 40.0f));
+                }
+                Chain.Last().bEmit = false;
+                EmitStitchedChain(Verts, Tris, UVs, Chain, HalfW);
+            }
+            Chain.Reset();
+        };
+
         for (int32 i = 0; i < M - 1 && TraceBudget > 0; ++i)
         {
             const FVector A = SR.CachedUnrealPts[i];
             const FVector B = SR.CachedUnrealPts[i + 1];
-            // Skip far-away sub-segments of long cross-tile roads so TraceBudget focuses on the rider's view!
             if (AlpenRideMath::DistSqPointToSegment2D(Ref2D, FVector2D(A.X, A.Y), FVector2D(B.X, B.Y)) > SegCullSq)
             {
+                FlushChain();
                 continue;
             }
             const float Span2D = FVector::Dist2D(A, B);
-            if (Span2D < 60.0f) continue;
+            if (Span2D < 50.0f) continue;
 
             const int32 SubSteps = FMath::Clamp(FMath::CeilToInt(Span2D / StepCm), 1, 14);
-            FVector PrevG = FVector::ZeroVector;
-            bool bHasPrev = false;
+            // Avoid duplicating the shared vertex A when continuing directly from the previous segment!
+            const int32 StartStep = (Chain.Num() > 0 && FVector::DistSquared2D(Chain.Last().Pos, A) < 80.0 * 80.0) ? 1 : 0;
 
-            for (int32 s = 0; s <= SubSteps; ++s)
+            for (int32 s = StartStep; s <= SubSteps; ++s)
             {
                 const float Alpha = static_cast<float>(s) / static_cast<float>(SubSteps);
                 const FVector SampleApprox = FMath::Lerp(A, B, Alpha);
                 if (FVector::DistSquared2D(SampleApprox, RefPos) > SegCullSq)
                 {
-                    bHasPrev = false;
+                    FlushChain();
                     continue;
                 }
-                FVector CurG;
-                if (!GroundPoint(SampleApprox, DeckLiftCm, CurG))
+                FVector CurG, CurN;
+                if (!GroundPoint(SampleApprox, DeckLiftCm, CurG, CurN))
                 {
-                    bHasPrev = false;
+                    FlushChain();
                     continue;
                 }
-
-                if (bHasPrev)
+                if (Chain.Num() > 0)
                 {
-                    const FVector Fwd = FVector(CurG.X - PrevG.X, CurG.Y - PrevG.Y, 0.0f);
-                    const float SegLen = Fwd.Size();
-                    const float Slope = FMath::Abs(CurG.Z - PrevG.Z) / FMath::Max(SegLen, 1.0f);
-                    if (SegLen >= 50.0f && Slope <= 0.24f)
-                    {
-                        const FVector MidPt = 0.5 * (PrevG + CurG);
-                        // Skip quads buried inside the main cycleway so junction overlaps don't poke through or throw skirts across the road!
-                        if (!OwnerRB || !OwnerRB->IsTooCloseToMainRoad(MidPt, -25.0f))
-                        {
-                            const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd / SegLen).GetSafeNormal();
-                            const float V0 = DistAcc * 0.0025f;
-                            DistAcc += SegLen;
-                            const float V1 = DistAcc * 0.0025f;
-                            EmitRoadQuadWithSkirts(Verts, Tris, UVs, PrevG, CurG, Right, HalfW, V0, V1);
-                        }
-                        else
-                        {
-                            DistAcc += SegLen;
-                        }
-                    }
+                    DistAcc += FVector::Dist2D(Chain.Last().Pos, CurG);
                 }
-
-                PrevG = CurG;
-                bHasPrev = true;
+                FSideRoadNode Node;
+                Node.Pos = CurG;
+                Node.Normal = CurN;
+                Node.CumDist = DistAcc;
+                Chain.Add(Node);
             }
         }
+        FlushChain();
     }
 
     const int32 TotalVerts = VertsA.Num() + VertsG.Num();

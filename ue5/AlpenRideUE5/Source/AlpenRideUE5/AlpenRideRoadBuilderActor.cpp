@@ -1316,7 +1316,7 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
         const float BaseBankH = FMath::Clamp(22.0f + CurrentSnowDepthM * 48.0f, 22.0f, 92.0f);
         auto SampleBankH = [&](double DistM, float Side, const FVector& EdgePt, const FVector& Fwd2D) -> float
         {
-            if (IsCrossJunctionAt(EdgePt, Fwd2D, 35.0f)) return 0.0f;
+            if (IsCrossJunctionAt(EdgePt, Fwd2D, 85.0f)) return 0.0f;
             const float Wave = 0.72f
                 + 0.28f * FMath::Sin(static_cast<float>(DistM) * 0.085f + Side * 2.1f)
                 + 0.18f * FMath::Cos(static_cast<float>(DistM) * 0.23f - Side * 1.4f)
@@ -1327,9 +1327,9 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
         constexpr int32 ProfN = 7;
         for (const float Side : { -1.0f, 1.0f })
         {
-            bool bPrevValid = false;
-            int32 PrevRingBase = INDEX_NONE;
-
+            // Precompute raw heights & smoothly round/taper noses down to 0cm over 6.5m at every junction, bridge, or tunnel!
+            TArray<float> RawH;
+            RawH.SetNumUninitialized(SN);
             for (int32 k = 0; k < SN; ++k)
             {
                 const bool bBlocked = (SubStructure[k] == TEXT("bridge") || SubStructure[k] == TEXT("tunnel"));
@@ -1338,29 +1338,74 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
                 const FVector Fwd2D = (k + 1 < SN)
                     ? (SubCenters[k + 1] - C).GetSafeNormal2D()
                     : ((k > 0) ? (C - SubCenters[k - 1]).GetSafeNormal2D() : FVector::ForwardVector);
-                const float HalfW = SubHalfW[k];
-                const float Cam = SubCamber[k];
-                const FVector EdgePt = OffsetRoadPt(C, R, Side * HalfW, Cam);
-                const float H = bBlocked ? 0.0f : SampleBankH(SubDistM[k], Side, EdgePt, Fwd2D);
-                if (H < 4.0f)
+                const FVector EdgePt = OffsetRoadPt(C, R, Side * SubHalfW[k], SubCamber[k]);
+                RawH[k] = bBlocked ? 0.0f : SampleBankH(SubDistM[k], Side, EdgePt, Fwd2D);
+            }
+
+            TArray<float> TaperScale;
+            TaperScale.SetNumUninitialized(SN);
+            for (int32 k = 0; k < SN; ++k)
+            {
+                if (RawH[k] < 1.0f)
+                {
+                    TaperScale[k] = 0.0f;
+                    continue;
+                }
+                double MinDistToZeroM = 1e6;
+                for (int32 j = k - 1; j >= 0; --j)
+                {
+                    const double D = SubDistM[k] - SubDistM[j];
+                    if (D > 8.0) break;
+                    if (RawH[j] < 1.0f) { MinDistToZeroM = FMath::Min(MinDistToZeroM, D); break; }
+                }
+                for (int32 j = k + 1; j < SN; ++j)
+                {
+                    const double D = SubDistM[j] - SubDistM[k];
+                    if (D > 8.0) break;
+                    if (RawH[j] < 1.0f) { MinDistToZeroM = FMath::Min(MinDistToZeroM, D); break; }
+                }
+                TaperScale[k] = (MinDistToZeroM < 7.0)
+                    ? FMath::SmoothStep(0.0f, 6.5f, static_cast<float>(MinDistToZeroM))
+                    : 1.0f;
+            }
+
+            bool bPrevValid = false;
+            int32 PrevRingBase = INDEX_NONE;
+
+            for (int32 k = 0; k < SN; ++k)
+            {
+                const bool bAdjacentActive = (k > 0 && RawH[k - 1] >= 1.0f) || (k + 1 < SN && RawH[k + 1] >= 1.0f);
+                const bool bEmitClosedEnd = (RawH[k] < 1.0f) && bAdjacentActive;
+                if (RawH[k] < 1.0f && !bEmitClosedEnd)
                 {
                     bPrevValid = false;
                     PrevRingBase = INDEX_NONE;
                     continue;
                 }
 
-                // Organic lateral snowplow throw wiggle (never ruler-straight jersey barriers!)
-                const float LS = 11.0f * FMath::Sin(static_cast<float>(SubDistM[k]) * 0.19f + Side * 1.7f)
-                               + 6.0f  * FMath::Cos(static_cast<float>(SubDistM[k]) * 0.43f - Side * 0.8f);
+                const FVector& C = SubCenters[k];
+                const FVector& R = SubRights[k];
+                const float HalfW = SubHalfW[k];
+                const float Cam = SubCamber[k];
+                const uint8 SideLc = (Side < 0.0f) ? SubLandcoverL[k] : SubLandcoverR[k];
+                const bool bUrbanSide = ((SideLc & 0x04) != 0) && (SubEleM[k] <= 1350.0) && (SubSurface[k] != TEXT("cobblestone"));
+                const float CurbCover = bUrbanSide ? 9.5f : 0.0f;
+                const float T = TaperScale[k];
+                const float H = bEmitClosedEnd ? 0.0f : (RawH[k] * T);
+
+                // Organic lateral snowplow throw wiggle (smoothly attenuated to 0 at tapered junction noses)
+                const float LS = (11.0f * FMath::Sin(static_cast<float>(SubDistM[k]) * 0.19f + Side * 1.7f)
+                               + 6.0f  * FMath::Cos(static_cast<float>(SubDistM[k]) * 0.43f - Side * 0.8f)) * T;
                 const float V = static_cast<float>(SubCumLenCm[k] * 0.0025);
                 const int32 RingBase = BkVerts.Num();
 
-                // Rounded 7-point Swiss snowbank cross-section tucked tightly from road gutter to hillside
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW - 4.0f + LS * 0.25f), Cam) - FVector(0, 0, 2.0f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 10.0f + LS * 0.65f), Cam) + FVector(0, 0, H * 0.46f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 28.0f + LS), Cam) + FVector(0, 0, H * 0.86f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 58.0f + LS), Cam) + FVector(0, 0, H * 1.00f));
-                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 104.0f + LS * 0.5f), Cam) + FVector(0, 0, H * 0.72f));
+                // Rounded 7-point Swiss snowbank cross-section blanketing cleanly over gutter & urban curb to hillside
+                const float CurbLiftHere = bEmitClosedEnd ? -12.0f : (CurbCover * T);
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW - 12.0f + LS * 0.25f), Cam) + FVector(0, 0, bEmitClosedEnd ? -14.0f : -1.5f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 2.0f + LS * 0.60f), Cam) + FVector(0, 0, CurbLiftHere + (bEmitClosedEnd ? 0.0f : 4.0f) + H * 0.44f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 26.0f + LS), Cam) + FVector(0, 0, CurbLiftHere + H * 0.88f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 58.0f + LS), Cam) + FVector(0, 0, CurbLiftHere + H * 1.00f));
+                BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 104.0f + LS * 0.5f), Cam) + FVector(0, 0, CurbLiftHere + H * 0.72f));
                 BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 178.0f), Cam) + FVector(0, 0, H * 0.26f - 14.0f));
                 BkVerts.Add(OffsetRoadPt(C, R, Side * (HalfW + 265.0f), Cam) - FVector(0, 0, 62.0f));
                 BkUVs.Add(FVector2D(0.00f, V));
@@ -1378,8 +1423,17 @@ void AAlpenRideRoadBuilderActor::BuildRoadChunkGeometry(FRoadChunkSlot& Slot, in
                         AlpenRideMath::AddQuadUpward(BkTris, BkVerts, PrevRingBase + p, RingBase + p, PrevRingBase + p + 1, RingBase + p + 1);
                     }
                 }
-                bPrevValid = true;
-                PrevRingBase = RingBase;
+                // Close outgoing nose at junctions cleanly without bridging across side roads; keep grounded start nose if k+1 resumes immediately
+                if (bEmitClosedEnd && bPrevValid && !(k + 1 < SN && RawH[k + 1] >= 1.0f))
+                {
+                    bPrevValid = false;
+                    PrevRingBase = INDEX_NONE;
+                }
+                else
+                {
+                    bPrevValid = true;
+                    PrevRingBase = RingBase;
+                }
             }
         }
 
