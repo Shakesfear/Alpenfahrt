@@ -1,5 +1,23 @@
 namespace AlpenRide.Core;
 
+public sealed class RiderAppearanceDto
+{
+    public string KitPreset { get; set; } = "swiss_national";
+    public string JerseyHex { get; set; } = "#d6141a";
+    public string AccentHex { get; set; } = "#d6141a";
+    public bool ShowSwissCross { get; set; } = true;
+    public string SkinToneHex { get; set; } = "#d6a488";
+    public string HairColorHex { get; set; } = "#3b281c";
+    public string HairStyle { get; set; } = "auto";
+    public string HelmetHex { get; set; } = "#f0f2f5";
+    public string EyewearTint { get; set; } = "auto";
+    public string BikeArchetype { get; set; } = "aero_road";
+    public string BikePaintHex { get; set; } = "#d6141a";
+    public string WheelDepthMm { get; set; } = "auto";
+    public string TireSidewall { get; set; } = "auto";
+    public string WeatherKitMode { get; set; } = "auto";
+}
+
 public sealed class AthleteProfile
 {
     public double WeightKg { get; set; } = 75.0;
@@ -11,6 +29,7 @@ public sealed class AthleteProfile
     public int RestingHrBpm { get; set; } = 55;
     public int? MaxHrBpm { get; set; }
     public int? LthrBpm { get; set; }
+    public RiderAppearanceDto? Appearance { get; set; }
     public long UpdatedAtUnixMs { get; set; }
 
     public int EffectiveMaxHrBpm() =>

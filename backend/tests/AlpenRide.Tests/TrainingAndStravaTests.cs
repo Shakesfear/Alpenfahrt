@@ -620,6 +620,55 @@ public sealed class TrainingAndStravaTests
         }
     }
 
+    [Fact]
+    public void AthleteProfile_PersistsSwissRiderStudioAppearanceInSqlite()
+    {
+        var db = CreateTempDb(out var dbPath);
+        try
+        {
+            var profile = new AthleteProfile
+            {
+                WeightKg = 68.5,
+                HeightCm = 174,
+                BikeWeightKg = 7.4,
+                FtpW = 285,
+                Sex = "female",
+                Appearance = new RiderAppearanceDto
+                {
+                    KitPreset = "graubunden_pine",
+                    JerseyHex = "#0d6e42",
+                    AccentHex = "#f5c518",
+                    ShowSwissCross = false,
+                    SkinToneHex = "#d6a488",
+                    HairColorHex = "#6e4528",
+                    HairStyle = "ponytail",
+                    HelmetHex = "#f0f2f5",
+                    EyewearTint = "gold",
+                    BikeArchetype = "swiss_gravel",
+                    BikePaintHex = "#0e7445",
+                    WheelDepthMm = "32",
+                    TireSidewall = "tan_wall",
+                    WeatherKitMode = "auto",
+                },
+            };
+
+            db.SaveAthleteProfile(profile);
+            var reloaded = db.GetAthleteProfile();
+            Assert.Equal("female", reloaded.Sex);
+            Assert.NotNull(reloaded.Appearance);
+            Assert.Equal("graubunden_pine", reloaded.Appearance!.KitPreset);
+            Assert.Equal("#0d6e42", reloaded.Appearance.JerseyHex);
+            Assert.Equal("gold", reloaded.Appearance.EyewearTint);
+            Assert.Equal("swiss_gravel", reloaded.Appearance.BikeArchetype);
+            Assert.Equal("32", reloaded.Appearance.WheelDepthMm);
+            Assert.Equal("tan_wall", reloaded.Appearance.TireSidewall);
+        }
+        finally
+        {
+            CleanupDb(db, dbPath);
+        }
+    }
+
     private static HttpResponseMessage JsonResp(string json) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(json, Encoding.UTF8, "application/json"),

@@ -474,8 +474,14 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
                     LatestProfile.bShowSwissCross = bCross;
                 if ((*AppObj)->TryGetStringField(TEXT("hairStyle"), S) && !S.IsEmpty())
                     LatestProfile.HairStyle = S.ToLower();
+                if ((*AppObj)->TryGetStringField(TEXT("eyewearTint"), S) && !S.IsEmpty())
+                    LatestProfile.EyewearTint = S.ToLower();
                 if ((*AppObj)->TryGetStringField(TEXT("bikeArchetype"), S) && !S.IsEmpty())
                     LatestProfile.BikeArchetype = S.ToLower();
+                if ((*AppObj)->TryGetStringField(TEXT("wheelDepthMm"), S) && !S.IsEmpty())
+                    LatestProfile.WheelDepthMm = S.ToLower();
+                if ((*AppObj)->TryGetStringField(TEXT("tireSidewall"), S) && !S.IsEmpty())
+                    LatestProfile.TireSidewall = S.ToLower();
                 if ((*AppObj)->TryGetStringField(TEXT("weatherKitMode"), S) && !S.IsEmpty())
                     LatestProfile.WeatherKitMode = S.ToLower();
             }

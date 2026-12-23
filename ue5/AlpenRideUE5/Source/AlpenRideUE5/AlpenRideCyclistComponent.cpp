@@ -789,7 +789,33 @@ void UAlpenRideCyclistComponent::ApplySkeletalMaterials()
 
     if (VisorDynMat)
     {
-        VisorDynMat->SetScalarParameterValue(TEXT("ClearLens"), (bWeatherWantsClearLens || bInTunnel) ? 1.0f : 0.0f);
+        FLinearColor VisorTint(0.04f, 0.14f, 0.32f);
+        bool bForceClear = (bWeatherWantsClearLens || bInTunnel);
+        if (CurrentProfile.bHasCustomAppearance)
+        {
+            if (CurrentProfile.EyewearTint == TEXT("blue_mirror"))
+            {
+                VisorTint = FLinearColor(0.04f, 0.18f, 0.48f);
+                bForceClear = bInTunnel;
+            }
+            else if (CurrentProfile.EyewearTint == TEXT("ruby"))
+            {
+                VisorTint = FLinearColor(0.58f, 0.04f, 0.09f);
+                bForceClear = bInTunnel;
+            }
+            else if (CurrentProfile.EyewearTint == TEXT("gold"))
+            {
+                VisorTint = FLinearColor(0.76f, 0.48f, 0.06f);
+                bForceClear = bInTunnel;
+            }
+            else if (CurrentProfile.EyewearTint == TEXT("clear"))
+            {
+                VisorTint = FLinearColor(0.72f, 0.84f, 0.96f);
+                bForceClear = true;
+            }
+        }
+        VisorDynMat->SetVectorParameterValue(TEXT("Color"), VisorTint);
+        VisorDynMat->SetScalarParameterValue(TEXT("ClearLens"), bForceClear ? 1.0f : 0.0f);
     }
 }
 
@@ -876,7 +902,33 @@ void UAlpenRideCyclistComponent::SetInTunnel(bool bTunnel)
     bInTunnel = bTunnel;
     if (VisorDynMat)
     {
-        VisorDynMat->SetScalarParameterValue(TEXT("ClearLens"), (bWeatherWantsClearLens || bInTunnel) ? 1.0f : 0.0f);
+        FLinearColor VisorTint(0.04f, 0.14f, 0.32f);
+        bool bForceClear = (bWeatherWantsClearLens || bInTunnel);
+        if (CurrentProfile.bHasCustomAppearance)
+        {
+            if (CurrentProfile.EyewearTint == TEXT("blue_mirror"))
+            {
+                VisorTint = FLinearColor(0.04f, 0.18f, 0.48f);
+                bForceClear = bInTunnel;
+            }
+            else if (CurrentProfile.EyewearTint == TEXT("ruby"))
+            {
+                VisorTint = FLinearColor(0.58f, 0.04f, 0.09f);
+                bForceClear = bInTunnel;
+            }
+            else if (CurrentProfile.EyewearTint == TEXT("gold"))
+            {
+                VisorTint = FLinearColor(0.76f, 0.48f, 0.06f);
+                bForceClear = bInTunnel;
+            }
+            else if (CurrentProfile.EyewearTint == TEXT("clear"))
+            {
+                VisorTint = FLinearColor(0.72f, 0.84f, 0.96f);
+                bForceClear = true;
+            }
+        }
+        VisorDynMat->SetVectorParameterValue(TEXT("Color"), VisorTint);
+        VisorDynMat->SetScalarParameterValue(TEXT("ClearLens"), bForceClear ? 1.0f : 0.0f);
     }
 }
 
@@ -1019,12 +1071,14 @@ void UAlpenRideCyclistComponent::SetRiderProfile(const FAlpenRideRiderProfile& P
         ThemeFrameColor = Profile.FrameColor;
         bThemeSwissCross = Profile.bShowSwissCross;
 
-        // Parse Bike Archetype from Swiss Bike Garage
+        // Parse Bike Archetype & Wheel/Tire options from Swiss Bike Garage
         EBikeArchetype NextBike = EBikeArchetype::AeroRoad;
         if (Profile.BikeArchetype == TEXT("alpine_climber")) NextBike = EBikeArchetype::AlpineClimber;
         else if (Profile.BikeArchetype == TEXT("swiss_gravel")) NextBike = EBikeArchetype::SwissGravel;
         else if (Profile.BikeArchetype == TEXT("time_trial")) NextBike = EBikeArchetype::TimeTrial;
-        const bool bBikeChanged = (NextBike != BikeArchetype);
+        const bool bWheelChanged = (Profile.WheelDepthMm != CurrentProfile.WheelDepthMm)
+            || (Profile.TireSidewall != CurrentProfile.TireSidewall);
+        const bool bBikeChanged = (NextBike != BikeArchetype) || bWheelChanged;
         BikeArchetype = NextBike;
 
         // Resolve Weather Apparel Override
@@ -1204,7 +1258,13 @@ void UAlpenRideCyclistComponent::BuildWheelMesh(UProceduralMeshComponent* WheelM
 
     const double TireRad = bIsGravel ? 1.95 : (bIsClimber ? 1.32 : 1.48);
     const double TireWidth = bIsGravel ? 1.90 : (bIsClimber ? 1.28 : 1.42);
-    const double RimMinorR = bIsTT ? 3.1 : (bIsClimber ? 1.45 : (bIsGravel ? 1.65 : 2.55));
+    double RimMinorR = bIsTT ? 3.1 : (bIsClimber ? 1.45 : (bIsGravel ? 1.65 : 2.55));
+    if (CurrentProfile.bHasCustomAppearance)
+    {
+        if (CurrentProfile.WheelDepthMm == TEXT("32")) RimMinorR = 1.45;
+        else if (CurrentProfile.WheelDepthMm == TEXT("50")) RimMinorR = 2.55;
+        else if (CurrentProfile.WheelDepthMm == TEXT("65")) RimMinorR = 3.25;
+    }
     const double RimCenterR = R - TireRad * 2.0 - RimMinorR * 0.85;
 
     // 1. Hollow 700c rubber road / gravel tire (outer edge touches Z = -R => ground Z = 0!)
@@ -1250,7 +1310,13 @@ void UAlpenRideCyclistComponent::BuildWheelMesh(UProceduralMeshComponent* WheelM
         }
     }
 
-    TireBuf.CommitTo(WheelMesh, 0, bIsGravel ? MatTanWallTire : MatTire);
+    bool bUseTanWall = bIsGravel;
+    if (CurrentProfile.bHasCustomAppearance)
+    {
+        if (CurrentProfile.TireSidewall == TEXT("tan_wall")) bUseTanWall = true;
+        else if (CurrentProfile.TireSidewall == TEXT("black")) bUseTanWall = false;
+    }
+    TireBuf.CommitTo(WheelMesh, 0, bUseTanWall ? MatTanWallTire : MatTire);
     RimBuf.CommitTo(WheelMesh, 1, MatCarbon);
     MetalBuf.CommitTo(WheelMesh, 2, MatMetal);
 }
@@ -2269,15 +2335,15 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         WorkPoseCS[i] = RefBoneCS[i];
     }
 
-    // Helper: align any bone segment (Parent -> Child) from its exact Ref-Pose direction+hint to Target direction+hint.
-    // Guarantees zero axis/roll mismatch regardless of Blender/FBX internal bone roll!
-    auto AlignBoneCS = [&](
+    // Helper: align any bone segment (Parent -> Child) using exact MakeFromXY(BoneDir, HingeNormal).
+    // Sharing the exact anatomical HingeNormal across parent & child guarantees 0.000 deg axial twist at knees & elbows!
+    auto AlignBoneCS_XY = [&](
         int32 BoneIdx,
         const FVector& RefEndCS,
-        const FVector& RestHint,
+        const FVector& RestYHint,
         const FVector& TargetStartCS,
         const FVector& TargetEndCS,
-        const FVector& TargetHint) -> FQuat
+        const FVector& TargetYHint) -> FQuat
     {
         const FVector RestDir = (RefEndCS - RefBoneCS[BoneIdx].GetLocation()).GetSafeNormal();
         const FVector TargetDir = (TargetEndCS - TargetStartCS).GetSafeNormal();
@@ -2286,8 +2352,8 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
             WorkPoseCS[BoneIdx] = FTransform(RefBoneCS[BoneIdx].GetRotation(), TargetStartCS, RefBoneCS[BoneIdx].GetScale3D());
             return FQuat::Identity;
         }
-        const FQuat RestBasis = FRotationMatrix::MakeFromXZ(RestDir, RestHint).ToQuat();
-        const FQuat TargetBasis = FRotationMatrix::MakeFromXZ(TargetDir, TargetHint).ToQuat();
+        const FQuat RestBasis = FRotationMatrix::MakeFromXY(RestDir, RestYHint).ToQuat();
+        const FQuat TargetBasis = FRotationMatrix::MakeFromXY(TargetDir, TargetYHint).ToQuat();
         const FQuat DeltaQ = TargetBasis * RestBasis.Inverse();
         WorkPoseCS[BoneIdx] = FTransform(DeltaQ * RefBoneCS[BoneIdx].GetRotation(), TargetStartCS, RefBoneCS[BoneIdx].GetScale3D());
         return DeltaQ;
@@ -2303,24 +2369,29 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         return NewDeltaQ;
     };
 
-    // Smooth expressive celebration & standstill spine weights
+    // Smooth expressive celebration, TT aero & standstill spine weights
     const float CelebBlend = (State.CelebrateElapsedSec >= 0.0f)
         ? (FMath::SmoothStep(0.0f, 0.55f, State.CelebrateElapsedSec) * (1.0f - FMath::SmoothStep(2.95f, 3.60f, State.CelebrateElapsedSec)))
         : 0.0f;
+    const float TTBlend = (BikeArchetype == EBikeArchetype::TimeTrial)
+        ? FMath::Clamp(1.0f - FMath::Max3(State.StandWeight * 2.2f, State.StandstillWeight * 2.5f, CelebBlend * 3.0f), 0.0f, 1.0f)
+        : 0.0f;
 
-    // 1. Pelvis on Saddle with Authentic Cycling Anterior Pelvic Tilt, Standstill Top-Tube Straddle & Super-Tuck Slide!
+    // 1. Pelvis on Saddle with Authentic Cycling Anterior Pelvic Tilt, TT Forward Nose Slide, Standstill Straddle & Super-Tuck!
     const float BikeRockRad = FMath::DegreesToRadians(BikeRockDeg);
-    const FVector SeatedPelvisBike = Anthro.SaddleTop + FVector(1.8 * ScaleH, 0.0, 9.2 * ScaleH);
+    const FVector SeatedPelvisBike = Anthro.SaddleTop + FVector(2.8 * ScaleH, 0.0, 8.6 * ScaleH);
     const FVector SkelPelvisBike(
         SeatedPelvisBike.X
+            + TTBlend * 7.2 * ScaleH
             + State.StandWeight * 14.0 * ScaleH
-            + State.DropsWeight * 2.2 * ScaleH
+            + State.DropsWeight * 2.4 * ScaleH
             + State.SuperTuckWeight * 9.5 * ScaleH
             + State.StandstillWeight * 11.5 * ScaleH,
         -FMath::Sin(BikeRockRad) * 58.0 * (1.0 - State.StandstillWeight * 0.82)
             + PedalPushWave * 1.4 * State.StandWeight * ActiveFactor
             - State.StandstillWeight * 6.5 * ScaleH,
         SeatedPelvisBike.Z
+            - TTBlend * 1.2 * ScaleH
             + State.StandWeight * 2.4 * ScaleH
             - State.DropsWeight * 1.4 * ScaleH
             - State.SuperTuckWeight * 4.5 * ScaleH
@@ -2328,8 +2399,8 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
             + DoubleFreqBob * (0.45 + State.StandWeight * 1.55) * ActiveFactor);
 
     float SkelPelvisPitchDeg =
-        -20.0f - State.DropsWeight * 10.0f - State.SuperTuckWeight * 14.0f
-        + State.StandWeight * 8.0f + State.TopsWeight * 5.0f
+        -24.0f - State.DropsWeight * 10.0f - State.SuperTuckWeight * 14.0f - TTBlend * 14.0f
+        + State.StandWeight * 9.0f + State.TopsWeight * 6.0f
         + PelvisRot.Pitch * 0.25f;
     SkelPelvisPitchDeg = FMath::Lerp(SkelPelvisPitchDeg, -8.0f, State.StandstillWeight);
     SkelPelvisPitchDeg = FMath::Lerp(SkelPelvisPitchDeg, -5.0f, CelebBlend);
@@ -2342,10 +2413,11 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         SkelPelvisBike * InvS,
         RefBoneCS[IdxPelvis].GetScale3D());
 
-    // 2. Smooth 3-Segment Anatomical S-Curve Spine (5-State Posture + Standstill Relax + Celebration Upright!)
+    // 2. Smooth 3-Segment Anatomical S-Curve Spine (Road 38-45 deg, Drops 28 deg, True Flat TT Aero 18 deg!)
     float TargetSpinePitchDeg = SpinePitchDeg
         + State.TopsWeight * 10.5f
         - State.SuperTuckWeight * 22.0f;
+    TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -72.0f, TTBlend);
     TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -26.0f, State.StandstillWeight);
     TargetSpinePitchDeg = FMath::Lerp(TargetSpinePitchDeg, -11.0f, CelebBlend);
 
@@ -2376,9 +2448,10 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
     const float TotalHeadYawDeg = HeadYawDeg + IdleLookYawDeg + State.ShoulderCheckSide * ShoulderGlanceAlpha * 46.0f;
 
     const float NeckLiftDeg = TotalTorsoPitchDeg * 0.42f + DrinkTiltBack * 0.35f + CelebBlend * 5.0f;
-    const float HeadLiftDeg = TotalTorsoPitchDeg * 0.58f - 7.5f
+    const float HeadLiftDeg = TotalTorsoPitchDeg * 0.58f - 6.5f
         - State.DropsWeight * 3.5f
         - State.SuperTuckWeight * 4.5f
+        - TTBlend * 4.0f
         - State.FatigueLevel * 6.5f
         + DrinkTiltBack * 0.65f
         + CelebBlend * 11.0f
@@ -2393,8 +2466,8 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         FQuat(FRotator(HeadLiftDeg, TotalHeadYawDeg * 0.64f, HeadRollDeg * 0.65f)));
 
     // Compute exact Rider Mouth World/BikeRig position for Bidon Hydration Target!
-    const FVector MouthBike = (WorkPoseCS[IdxHead].GetLocation() + DeltaHead.RotateVector(FVector(12.0, 0.0, 6.5))) * static_cast<double>(ScaleH);
-    const FVector BrowBike  = (WorkPoseCS[IdxHead].GetLocation() + DeltaHead.RotateVector(FVector(11.0, 2.5, 13.5))) * static_cast<double>(ScaleH);
+    const FVector MouthBike = (WorkPoseCS[IdxHead].GetLocation() + DeltaHead.RotateVector(FVector(14.5, 0.0, 2.5))) * static_cast<double>(ScaleH);
+    const FVector BrowBike  = (WorkPoseCS[IdxHead].GetLocation() + DeltaHead.RotateVector(FVector(13.5, 2.5, 9.5))) * static_cast<double>(ScaleH);
 
     if (IdxPonytail != INDEX_NONE)
     {
@@ -2404,12 +2477,12 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         ChainBoneCS(IdxPonytail, IdxHead, DeltaHead, FQuat(FRotator(WindLiftDeg, WindSwayDeg, 0.0f)));
     }
 
-    // 4. Exact 2-Bone Leg IK + Zero-Drift Cleat Lock + 360° Biomechanical Ankling!
+    // 4. Exact 3D 2-Bone Leg IK + ZERO-TWIST Knee Hinge Alignment + Millimeter-Locked Cleat!
     const double CrankR = Anthro.CrankLenCm;
     const double BBX = Anthro.BottomBracket.X;
     const double BBZ = Anthro.BottomBracket.Z;
-    // Exact ankle-to-cleat vector in SK_AlpenCyclist (ankle=(0,±10.5,8.8), cleat=(10.7,±10.5,1.4) -> (+10.7, 0, -7.4))
-    const FVector CleatOffsetBike = FVector(10.7, 0.0, -7.4) * static_cast<double>(ScaleH);
+    // Exact ankle-to-cleat vector in MakeHuman hm08 cycling shoe (ankle=(0.8,±21.9,7.5), cleat=(11.8,±21.9,0.0))
+    const FVector CleatOffsetBike = FVector(11.0, 0.0, -7.5) * static_cast<double>(ScaleH);
 
     auto SolveSkelLeg = [&](
         float Side,
@@ -2421,9 +2494,12 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
     {
         if (IdxThigh == INDEX_NONE || IdxCalf == INDEX_NONE || IdxFoot == INDEX_NONE) return;
 
-        // Anatomical anterior-inferior acetabulum under pelvic tilt
-        const FVector HipOffCS = (RefBoneCS[IdxThigh].GetLocation() - RefBoneCS[IdxPelvis].GetLocation())
-            + FVector(2.8, 0.0, -3.2);
+        // Exact skeletal bone lengths from SK_AlpenCyclist -> ZERO bone stretching or knee gap!
+        const double RefThighLenBike = (RefBoneCS[IdxCalf].GetLocation() - RefBoneCS[IdxThigh].GetLocation()).Size() * static_cast<double>(ScaleH);
+        const double RefShinLenBike  = (RefBoneCS[IdxFoot].GetLocation() - RefBoneCS[IdxCalf].GetLocation()).Size() * static_cast<double>(ScaleH);
+
+        // Exact anatomical hip joint anchored rigidly to Pelvis (no detached hip drift!)
+        const FVector HipOffCS = RefBoneCS[IdxThigh].GetLocation() - RefBoneCS[IdxPelvis].GetLocation();
         const FVector HipCS = WorkPoseCS[IdxPelvis].GetLocation() + DeltaPelvis.RotateVector(HipOffCS);
         const FVector HipBike = HipCS * static_cast<double>(ScaleH);
 
@@ -2432,15 +2508,13 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         const double PedalZ = BBZ + FMath::Cos(LegTheta) * CrankR;
         FVector PedalBike(PedalX, PedalY, PedalZ);
 
-        // Exact ankling pitch (+ = heel down / toe up) -> rotate CleatOffset by FQuat so cleat hits PedalBike to 0.00 mm!
         float AnklePitchRad = ComputeAnklePitchRad(LegTheta, State.EffortLevel, State.StandWeight, State.CoastWeight);
 
-        // Phase 3 Standstill Unclip: Left foot cleanly unclips and plants flat on the asphalt while bike tilts -8.5 deg!
+        // Phase 3 Standstill Unclip: Left foot cleanly unclips and plants flat on asphalt while bike tilts -8.5 deg!
         const bool bUnclipLeft = (Side < 0.0f && State.StandstillWeight > 0.01f);
         if (bUnclipLeft)
         {
             const float U = State.StandstillWeight;
-            // In BikeRig tilted -8.5 deg left, asphalt surface under left foot (-26 cm left) sits near Z = +3.2 cm in BikeRig!
             const FVector GroundPlantBike(Anthro.BottomBracket.X - 6.0 * ScaleH, -25.5 * ScaleH, 2.2);
             PedalBike = FMath::Lerp(PedalBike, GroundPlantBike, static_cast<double>(U));
             AnklePitchRad = FMath::Lerp(AnklePitchRad, 0.0f, U);
@@ -2450,36 +2524,68 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
         const FQuat FootDeltaQ = FQuat(FRotator(AnklePitchDeg, bUnclipLeft ? (-12.0f * State.StandstillWeight) : 0.0f, bUnclipLeft ? (8.5f * State.StandstillWeight) : 0.0f));
         const FVector AnkleBike = PedalBike - FootDeltaQ.RotateVector(CleatOffsetBike);
 
-        double KneeX = 0.0, KneeZ = 0.0;
-        SolveLegKneeIK_XZ(HipBike.X, HipBike.Z, AnkleBike.X, AnkleBike.Z, Anthro.ThighLenCm, Anthro.ShinLenCm, KneeX, KneeZ);
-
+        // Exact 3D 2-bone Knee IK preserving exact RefThighLenBike & RefShinLenBike!
         const double TdcFactor = FMath::Max(0.0, static_cast<double>(FMath::Cos(LegTheta)));
-        const double BmiOutFlare = Side * Anthro.KneeTdcClearanceCm * TdcFactor;
-        const double CornerFlare = Side * FMath::Max(0.0, static_cast<double>(Side * State.SmoothLeanRad)) * 16.0
-            * FMath::Clamp(static_cast<double>(SafeSpeed) / 12.0, 0.0, 1.0);
-        // High-speed Aero Super-Tuck pinches knees tightly inward against the top tube!
-        const double SuperTuckPinch = -Side * 4.5 * State.SuperTuckWeight;
-        const double KneeY = FMath::Lerp(HipBike.Y, PedalBike.Y, 0.56) + BmiOutFlare + CornerFlare + SuperTuckPinch;
+        const double LatFlare = static_cast<double>(Side) * (
+            0.03 + Anthro.KneeTdcClearanceCm * 0.018 * TdcFactor
+            + FMath::Max(0.0, static_cast<double>(Side * State.SmoothLeanRad)) * 0.35 * FMath::Clamp(static_cast<double>(SafeSpeed) / 12.0, 0.0, 1.0)
+            - 0.14 * State.SuperTuckWeight);
+        const FVector KneePole = FVector(1.0, LatFlare, 0.18).GetSafeNormal();
 
-        const FVector KneeCS = FVector(KneeX, KneeY, KneeZ) * InvS;
+        const FVector HipToAnkle = AnkleBike - HipBike;
+        const double RawDist = HipToAnkle.Size();
+        const double MaxLegD = RefThighLenBike + RefShinLenBike - 0.8;
+        const double MinLegD = FMath::Abs(RefThighLenBike - RefShinLenBike) + 2.5;
+        const double D = FMath::Clamp(RawDist, MinLegD, MaxLegD);
+        const FVector LegDir = (RawDist > 1e-4) ? (HipToAnkle / RawDist) : FVector(0.0, 0.0, -1.0);
+        const double CosA = FMath::Clamp(
+            (RefThighLenBike * RefThighLenBike + D * D - RefShinLenBike * RefShinLenBike) / (2.0 * RefThighLenBike * D),
+            -1.0, 1.0);
+        const double SinA = FMath::Sqrt(FMath::Max(0.0, 1.0 - CosA * CosA));
+        FVector BendDir = KneePole - LegDir * FVector::DotProduct(KneePole, LegDir);
+        if (!BendDir.Normalize()) BendDir = FVector(1.0, 0.0, 0.0);
+        const FVector KneeBike = HipBike + LegDir * (RefThighLenBike * CosA) + BendDir * (RefThighLenBike * SinA);
+
+        const FVector KneeCS = KneeBike * InvS;
         const FVector AnkleCS = AnkleBike * InvS;
 
-        // Rest Pose: thighs & calves hang downward (-Z) with anterior (+X) facing forward!
-        AlignBoneCS(IdxThigh, RefBoneCS[IdxCalf].GetLocation(), FVector(1.0, 0.0, 0.0), HipCS, KneeCS, FVector(0.35, 0.0, 0.94));
-        AlignBoneCS(IdxCalf, RefBoneCS[IdxFoot].GetLocation(), FVector(1.0, 0.0, 0.0), KneeCS, AnkleCS, FVector(1.0, 0.0, 0.0));
+        // Shared sagittal knee hinge axis (+Y right) across BOTH Thigh & Calf -> 0.000 deg knee twist!
+        FVector LiveKneeAxis = FVector::CrossProduct((KneeCS - HipCS).GetSafeNormal(), (AnkleCS - KneeCS).GetSafeNormal());
+        if (LiveKneeAxis.SizeSquared() < 1e-4)
+        {
+            LiveKneeAxis = FVector(0.0, 1.0, 0.0);
+        }
+        else
+        {
+            LiveKneeAxis.Normalize();
+            if (FVector::DotProduct(LiveKneeAxis, FVector(0.0, 1.0, 0.0)) < 0.0) LiveKneeAxis = -LiveKneeAxis;
+        }
 
-        // Lock foot & stiff carbon toe box directly onto pedal spindle at exact ankling pitch!
-        WorkPoseCS[IdxFoot] = FTransform(FootDeltaQ * RefBoneCS[IdxFoot].GetRotation(), AnkleCS, RefBoneCS[IdxFoot].GetScale3D());
+        AlignBoneCS_XY(IdxThigh, RefBoneCS[IdxCalf].GetLocation(), FVector(0.0, 1.0, 0.0), HipCS, KneeCS, LiveKneeAxis);
+        AlignBoneCS_XY(IdxCalf,  RefBoneCS[IdxFoot].GetLocation(), FVector(0.0, 1.0, 0.0), KneeCS, AnkleCS, LiveKneeAxis);
+
+        // Align cycling shoe dead-straight along bike forward (+X) at exact ankling pitch (removes rest-pose toe-out!)
         if (IdxToe != INDEX_NONE)
         {
-            ChainBoneCS(IdxToe, IdxFoot, FootDeltaQ, FQuat::Identity);
+            const FVector RefFootDir = (RefBoneCS[IdxToe].GetLocation() - RefBoneCS[IdxFoot].GetLocation()).GetSafeNormal();
+            const double RefFootPitchDown = FMath::Asin(FMath::Clamp(RefFootDir.Z, -0.9, 0.9));
+            const FVector CleanFootDir = FootDeltaQ.RotateVector(FVector(FMath::Cos(RefFootPitchDown), 0.0, FMath::Sin(RefFootPitchDown)));
+            const FVector CleanFootY = FootDeltaQ.RotateVector(FVector(0.0, 1.0, 0.0));
+            const FQuat CleanFootDeltaQ = AlignBoneCS_XY(
+                IdxFoot, RefBoneCS[IdxToe].GetLocation(), FVector(0.0, 1.0, 0.0),
+                AnkleCS, AnkleCS + CleanFootDir * 15.0, CleanFootY);
+            ChainBoneCS(IdxToe, IdxFoot, CleanFootDeltaQ, FQuat::Identity);
+        }
+        else
+        {
+            WorkPoseCS[IdxFoot] = FTransform(FootDeltaQ * RefBoneCS[IdxFoot].GetRotation(), AnkleCS, RefBoneCS[IdxFoot].GetScale3D());
         }
     };
 
     SolveSkelLeg( 1.0f, State.CrankAngleRad,      IdxThighR, IdxCalfR, IdxFootR, IdxToeR);
     SolveSkelLeg(-1.0f, State.CrankAngleRad + PI, IdxThighL, IdxCalfL, IdxFootL, IdxToeL);
 
-    // 5. Clavicular Protraction/Climb Elevation + Exact 3D 2-Bone Arm IK Locked to Hoods / Drops!
+    // 5. Clavicular Protraction + ZERO-TWIST 3D Arm IK + True TT Aero Elbow-On-Pad Lock!
     const FVector LocalBarC = Anthro.BarClamp - Anthro.HeadTubeTop;
 
     auto SolveSkelArm = [&](
@@ -2492,82 +2598,88 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
     {
         if (IdxClav == INDEX_NONE || IdxUpArm == INDEX_NONE || IdxLoArm == INDEX_NONE || IdxHand == INDEX_NONE) return;
 
-        // Clavicle base moves rigidly with upper thoracic spine_03
+        // Exact skeletal arm segment lengths from SK_AlpenCyclist (MakeHuman hm08)!
+        const FVector RefUpVec = RefBoneCS[IdxLoArm].GetLocation() - RefBoneCS[IdxUpArm].GetLocation();
+        const FVector RefLoVec = RefBoneCS[IdxHand].GetLocation()  - RefBoneCS[IdxLoArm].GetLocation();
+        const double RefUpperArmLenBike = RefUpVec.Size() * static_cast<double>(ScaleH);
+        const double RefForearmLenBike  = RefLoVec.Size() * static_cast<double>(ScaleH);
+        const double RefHandLenBike = (IdxIndex != INDEX_NONE)
+            ? ((RefBoneCS[IdxIndex].GetLocation() - RefBoneCS[IdxHand].GetLocation()).Size() * static_cast<double>(ScaleH))
+            : (8.5 * static_cast<double>(ScaleH));
+
+        // Exact anatomical elbow hinge normal in hm08 Rest Pose (non-zero because hm08 has natural ~45 deg rest elbow bend!)
+        FVector RefElbowAxis = FVector::CrossProduct(RefUpVec.GetSafeNormal(), RefLoVec.GetSafeNormal());
+        if (RefElbowAxis.SizeSquared() < 1e-4)
+        {
+            RefElbowAxis = FVector(0.0, -1.0, -Side * 0.25);
+        }
+        RefElbowAxis.Normalize();
+
+        // Clavicle anchored rigidly to Spine3 with natural athletic forward protraction toward handlebars
         const FVector ClavStartCS = WorkPoseCS[IdxSpine3].GetLocation()
             + DeltaS3.RotateVector(RefBoneCS[IdxClav].GetLocation() - RefBoneCS[IdxSpine3].GetLocation());
-        // Subtle natural protraction forward toward handlebars + upward elevation when pulling on standing climbs
         const FVector ClavLocalSpan = RefBoneCS[IdxUpArm].GetLocation() - RefBoneCS[IdxClav].GetLocation();
         const FVector ProtractOffset(
-            2.4 + State.DropsWeight * 1.8,
-            -Side * 0.6,
-            0.8 + State.StandWeight * 2.2 + PedalPushWave * Side * 0.7 * State.StandWeight * ActiveFactor);
+            3.2 + State.DropsWeight * 2.0 + TTBlend * 3.5,
+            -Side * (1.2 + TTBlend * 2.2),
+            0.5 + State.StandWeight * 2.0 + PedalPushWave * Side * 0.6 * State.StandWeight * ActiveFactor);
         const FVector ShoulderCS = ClavStartCS + DeltaS3.RotateVector(ClavLocalSpan + ProtractOffset);
 
-        AlignBoneCS(IdxClav, RefBoneCS[IdxUpArm].GetLocation(), FVector(1.0, 0.0, 0.0), ClavStartCS, ShoulderCS, DeltaS3.RotateVector(FVector(1.0, 0.0, 0.0)));
+        AlignBoneCS_XY(IdxClav, RefBoneCS[IdxUpArm].GetLocation(), FVector(0.0, 0.0, 1.0),
+            ClavStartCS, ShoulderCS, DeltaS3.RotateVector(FVector(0.0, 0.0, 1.0)));
 
-        // Exact steered hood / drop / tops / Super-Tuck / TT aero / Drink / Wave / Brow-Wipe / Victory Salute hand target!
         const FVector ShoulderBike = ShoulderCS * static_cast<double>(ScaleH);
-        FVector LocalTarget;
-        if (BikeArchetype == EBikeArchetype::TimeTrial && State.StandWeight < 0.35f)
-        {
-            LocalTarget = LocalBarC + FVector(23.5, Side * 7.0, 8.8);
-        }
-        else
-        {
-            const FVector LocalHood = LocalBarC + FVector(10.8, Side * Anthro.BarHalfWCm, 4.6);
-            const FVector LocalTops = LocalBarC + FVector(1.5, Side * (Anthro.BarHalfWCm * 0.58), 1.6);
-            const double GravelFlare = (BikeArchetype == EBikeArchetype::SwissGravel) ? 3.5 : 0.0;
-            const FVector LocalDrop = LocalBarC + FVector(7.8, Side * (Anthro.BarHalfWCm + GravelFlare), -11.2);
-            const FVector LocalTuck = LocalBarC + FVector(5.0, Side * 9.0, 2.2);
-            LocalTarget = FMath::Lerp(LocalHood, LocalDrop, static_cast<double>(State.DropsWeight));
-            LocalTarget = FMath::Lerp(LocalTarget, LocalTops, static_cast<double>(State.TopsWeight));
-            LocalTarget = FMath::Lerp(LocalTarget, LocalTuck, static_cast<double>(State.SuperTuckWeight));
-        }
+
+        // Compute target hand & elbow positions (Road Hoods/Drops/Tops/Tuck vs True TT Aero Elbow-On-Pad!)
+        const FVector LocalHood = LocalBarC + FVector(10.6, Side * Anthro.BarHalfWCm, 4.6);
+        const FVector LocalTops = LocalBarC + FVector(1.5, Side * (Anthro.BarHalfWCm * 0.58), 1.6);
+        const double GravelFlare = (BikeArchetype == EBikeArchetype::SwissGravel) ? 3.5 : 0.0;
+        const FVector LocalDrop = LocalBarC + FVector(7.8, Side * (Anthro.BarHalfWCm + GravelFlare), -11.2);
+        const FVector LocalTuck = LocalBarC + FVector(5.0, Side * 9.0, 2.2);
+        FVector LocalTarget = FMath::Lerp(LocalHood, LocalDrop, static_cast<double>(State.DropsWeight));
+        LocalTarget = FMath::Lerp(LocalTarget, LocalTops, static_cast<double>(State.TopsWeight));
+        LocalTarget = FMath::Lerp(LocalTarget, LocalTuck, static_cast<double>(State.SuperTuckWeight));
+
         FVector PalmTargetBike = SteerXf.TransformPosition(LocalTarget);
+        bool bHasGesture = false;
 
         // Phase 3 Expressive Upper-Body Gestures:
-        // A. Pass Summit / Finish Victory Salute (BOTH hands swept high overhead in Tour de Suisse V-salute!)
         if (CelebBlend > 0.005f)
         {
+            bHasGesture = true;
             const FVector SaluteBike = ShoulderBike + FVector(
                 6.0 * ScaleH,
                 Side * (24.0 * ScaleH),
-                48.0 * ScaleH + FMath::Sin(State.ElapsedSec * 9.0f) * 3.5);
+                44.0 * ScaleH + FMath::Sin(State.ElapsedSec * 9.0f) * 3.5);
             PalmTargetBike = FMath::Lerp(PalmTargetBike, SaluteBike, static_cast<double>(CelebBlend));
         }
-        // B. Animated Bidon Hydration Sequence on RIGHT hand (reaches downtube cage -> lifts bottle to mouth -> returns!)
         else if (Side > 0.0f && State.DrinkElapsedSec >= 0.0f)
         {
+            bHasGesture = true;
             const float T = State.DrinkElapsedSec;
             const FVector CageGripBike = DowntubeBidonRestPos + FVector(2.0, 3.0, 2.0);
-            const FVector MouthDrinkBike = MouthBike + FVector(10.5 * ScaleH, 3.5 * ScaleH, -6.5 * ScaleH);
+            const FVector MouthDrinkBike = MouthBike + FVector(10.5 * ScaleH, 3.5 * ScaleH, -5.5 * ScaleH);
             if (T < 0.85f)
             {
-                const float A = FMath::SmoothStep(0.0f, 0.85f, T);
-                PalmTargetBike = FMath::Lerp(PalmTargetBike, CageGripBike, static_cast<double>(A));
+                PalmTargetBike = FMath::Lerp(PalmTargetBike, CageGripBike, static_cast<double>(FMath::SmoothStep(0.0f, 0.85f, T)));
             }
             else if (T < 1.65f)
             {
-                const float A = FMath::SmoothStep(0.85f, 1.65f, T);
-                PalmTargetBike = FMath::Lerp(CageGripBike, MouthDrinkBike, static_cast<double>(A));
+                PalmTargetBike = FMath::Lerp(CageGripBike, MouthDrinkBike, static_cast<double>(FMath::SmoothStep(0.85f, 1.65f, T)));
             }
             else if (T < 3.05f)
             {
-                const float SipBob = FMath::Sin((T - 1.65f) * 6.5f) * 1.1f;
-                PalmTargetBike = MouthDrinkBike + FVector(0.0, 0.0, SipBob);
+                PalmTargetBike = MouthDrinkBike + FVector(0.0, 0.0, FMath::Sin((T - 1.65f) * 6.5f) * 1.1);
             }
             else if (T < 3.90f)
             {
-                const float A = FMath::SmoothStep(3.05f, 3.90f, T);
-                PalmTargetBike = FMath::Lerp(MouthDrinkBike, CageGripBike, static_cast<double>(A));
+                PalmTargetBike = FMath::Lerp(MouthDrinkBike, CageGripBike, static_cast<double>(FMath::SmoothStep(3.05f, 3.90f, T)));
             }
             else
             {
-                const float A = FMath::SmoothStep(3.90f, 4.60f, T);
-                PalmTargetBike = FMath::Lerp(CageGripBike, PalmTargetBike, static_cast<double>(A));
+                PalmTargetBike = FMath::Lerp(CageGripBike, PalmTargetBike, static_cast<double>(FMath::SmoothStep(3.90f, 4.60f, T)));
             }
 
-            // Sync physical 3D DowntubeBidonMesh directly to right hand while lifted (0.85 .. 3.90 s)!
             if (DowntubeBidonMesh)
             {
                 if (T >= 0.85f && T <= 3.90f)
@@ -2583,16 +2695,16 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
                 }
             }
         }
-        // C. Climbing Sweat Brow-Wipe on RIGHT hand
         else if (Side > 0.0f && State.BrowWipeTimer > 0.0f)
         {
+            bHasGesture = true;
             const float W = FMath::Sin(FMath::Clamp(State.BrowWipeTimer / 1.65f, 0.0f, 1.0f) * PI);
             const FVector WipeTarget = BrowBike + FVector(4.0, FMath::Sin(State.ElapsedSec * 12.0f) * 5.0, 0.0);
             PalmTargetBike = FMath::Lerp(PalmTargetBike, WipeTarget, static_cast<double>(W));
         }
-        // D. Friendly Oncoming Cyclist Wave on LEFT hand (lifts hand politely off hood!)
         else if (Side < 0.0f && State.WaveTimer > 0.0f)
         {
+            bHasGesture = true;
             const float W = FMath::Sin(FMath::Clamp(State.WaveTimer / 1.35f, 0.0f, 1.0f) * PI);
             const FVector WaveTarget = PalmTargetBike + FVector(-2.0, -7.0 * ScaleH, 16.0 * ScaleH);
             PalmTargetBike = FMath::Lerp(PalmTargetBike, WaveTarget, static_cast<double>(W));
@@ -2602,32 +2714,78 @@ void UAlpenRideCyclistComponent::UpdateSkeletalRiderPose(
             DowntubeBidonMesh->SetRelativeLocationAndRotation(DowntubeBidonRestPos, DowntubeBidonRestRot);
         }
 
-        // Wrist sits ~5.2 cm back along grip line from palm center so gloved hand wraps squarely around hood/drop!
-        const FVector GripFwdDir = SteerXf.TransformVector(FVector(1.0, 0.0, State.DropsWeight > 0.5f ? -0.15 : 0.35)).GetSafeNormal();
-        const FVector WristTargetBike = PalmTargetBike - GripFwdDir * (5.2 * static_cast<double>(ScaleH));
+        FVector ElbowBike, WristTargetBike;
+        if (TTBlend > 0.5f && !bHasGesture)
+        {
+            // TRUE TIME-TRIAL AERO POSITION: Elbows rest directly on TT armrest pads, forearms horizontal along aero extensions!
+            const FVector PadElbowTarget = SteerXf.TransformPosition(LocalBarC + FVector(-0.5, Side * 9.5, 6.2));
+            const FVector ExtTipTarget   = SteerXf.TransformPosition(LocalBarC + FVector(25.0, Side * 6.8, 10.2));
 
-        const FVector ElbowBike = SolveArmElbowIK_3D(
-            ShoulderBike, WristTargetBike, Side,
-            Anthro.UpperArmLenCm, Anthro.ForearmLenCm, State.DropsWeight);
+            // Keep exact humerus length from shoulder down onto the pad
+            const FVector ShToPad = PadElbowTarget - ShoulderBike;
+            const double PadD = ShToPad.Size();
+            ElbowBike = (PadD > 1e-4)
+                ? (ShoulderBike + (ShToPad / PadD) * FMath::Min(PadD, RefUpperArmLenBike))
+                : (ShoulderBike + FVector(0.0, 0.0, -RefUpperArmLenBike));
+
+            // Forearm runs straight along the carbon aero extension from elbow pad forward to upturned shifter tip!
+            const FVector ExtDir = (ExtTipTarget - ElbowBike).GetSafeNormal();
+            WristTargetBike = ElbowBike + ExtDir * RefForearmLenBike;
+            PalmTargetBike  = WristTargetBike + ExtDir * RefHandLenBike;
+        }
+        else
+        {
+            // Road / Climber / Gravel: Natural 18-30 deg shock-absorbing elbow bend with hands squarely on hoods/drops!
+            const FVector GripFwdDir = SteerXf.TransformVector(FVector(1.0, 0.0, State.DropsWeight > 0.5f ? -0.15 : 0.35)).GetSafeNormal();
+            WristTargetBike = PalmTargetBike - GripFwdDir * (RefHandLenBike * 0.85);
+
+            // Ensure reachable length preserves natural soft cycling elbow bend (~95% max arm span)
+            const FVector ShToWr = WristTargetBike - ShoulderBike;
+            const double MaxSoftReach = (RefUpperArmLenBike + RefForearmLenBike) * 0.965;
+            if (ShToWr.Size() > MaxSoftReach)
+            {
+                WristTargetBike = ShoulderBike + ShToWr.GetSafeNormal() * MaxSoftReach;
+                PalmTargetBike = WristTargetBike + GripFwdDir * (RefHandLenBike * 0.85);
+            }
+
+            ElbowBike = SolveArmElbowIK_3D(
+                ShoulderBike, WristTargetBike, Side,
+                RefUpperArmLenBike, RefForearmLenBike, State.DropsWeight);
+        }
 
         const FVector ElbowCS = ElbowBike * InvS;
         const FVector WristCS = WristTargetBike * InvS;
-        const FVector PalmCS = PalmTargetBike * InvS;
+        const FVector PalmCS  = PalmTargetBike * InvS;
 
-        // Rest Pose: arms extend outward/down in A-pose with anterior bicep/palm-inner facing +X!
-        AlignBoneCS(IdxUpArm, RefBoneCS[IdxLoArm].GetLocation(), FVector(1.0, 0.0, 0.0), ShoulderCS, ElbowCS, FVector(0.2, Side * 0.25, 1.0));
-        AlignBoneCS(IdxLoArm, RefBoneCS[IdxHand].GetLocation(), FVector(1.0, 0.0, 0.0), ElbowCS, WristCS, FVector(0.2, Side * 0.2, 1.0));
+        // Shared anatomical elbow hinge normal across BOTH UpperArm & LowerArm -> 0.000 deg elbow twist!
+        const FVector LiveUpDir = (ElbowCS - ShoulderCS).GetSafeNormal();
+        const FVector LiveLoDir = (WristCS - ElbowCS).GetSafeNormal();
+        FVector LiveElbowAxis = FVector::CrossProduct(LiveUpDir, LiveLoDir);
+        if (LiveElbowAxis.SizeSquared() < 1e-4)
+        {
+            LiveElbowAxis = FVector(0.0, -1.0, -Side * 0.25);
+        }
+        LiveElbowAxis.Normalize();
 
-        // Orient gloved hand cleanly forward along hood/drop grip + curl index finger slightly over brake lever
+        AlignBoneCS_XY(IdxUpArm, RefBoneCS[IdxLoArm].GetLocation(), RefElbowAxis, ShoulderCS, ElbowCS, LiveElbowAxis);
+        const FQuat LoArmDeltaQ = AlignBoneCS_XY(
+            IdxLoArm, RefBoneCS[IdxHand].GetLocation(), RefElbowAxis, ElbowCS, WristCS, LiveElbowAxis);
+
+        // Continuous shortest-arc wrist alignment from LowerArm -> 0.000 deg wrist candy-wrapper pinch!
         const FVector HandRefEndCS = (IdxIndex != INDEX_NONE)
             ? RefBoneCS[IdxIndex].GetLocation()
-            : (RefBoneCS[IdxHand].GetLocation() + FVector(3.0, Side * 6.5, -6.5));
-        const FQuat HandDeltaQ = AlignBoneCS(
-            IdxHand, HandRefEndCS, FVector(0.0, 0.0, 1.0),
-            WristCS, PalmCS, FVector(0.0, -Side * 0.35, 1.0));
+            : (RefBoneCS[IdxHand].GetLocation() + FVector(8.0, 0.0, -3.0));
+        const FVector RefHandDir = (HandRefEndCS - RefBoneCS[IdxHand].GetLocation()).GetSafeNormal();
+        const FVector CurHandDir = LoArmDeltaQ.RotateVector(RefHandDir).GetSafeNormal();
+        const FVector TargetHandDir = (PalmCS - WristCS).GetSafeNormal();
+        const FQuat WristBendQ = (!CurHandDir.IsNearlyZero() && !TargetHandDir.IsNearlyZero())
+            ? FQuat::FindBetweenNormals(CurHandDir, TargetHandDir)
+            : FQuat::Identity;
+        const FQuat HandDeltaQ = WristBendQ * LoArmDeltaQ;
+        WorkPoseCS[IdxHand] = FTransform(HandDeltaQ * RefBoneCS[IdxHand].GetRotation(), WristCS, RefBoneCS[IdxHand].GetScale3D());
         if (IdxIndex != INDEX_NONE)
         {
-            ChainBoneCS(IdxIndex, IdxHand, HandDeltaQ, FQuat(FRotator(-14.0f, 0.0f, 0.0f)));
+            ChainBoneCS(IdxIndex, IdxHand, HandDeltaQ, FQuat(FRotator(-12.0f, 0.0f, 0.0f)));
         }
     };
 

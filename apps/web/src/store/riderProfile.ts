@@ -17,6 +17,9 @@ export type CyclistKitPreset =
 export type BikeArchetypeId = 'aero_road' | 'alpine_climber' | 'swiss_gravel' | 'time_trial';
 export type HairStyleId = 'auto' | 'short' | 'ponytail';
 export type WeatherKitMode = 'auto' | 'summer' | 'cool' | 'rain' | 'winter';
+export type EyewearTintId = 'auto' | 'blue_mirror' | 'ruby' | 'gold' | 'clear';
+export type WheelDepthId = 'auto' | '32' | '50' | '65';
+export type TireSidewallId = 'auto' | 'black' | 'tan_wall';
 
 export interface CyclistKitOption {
   id: CyclistKitPreset;
@@ -49,8 +52,11 @@ export interface RiderAppearance {
   hairColorHex: string;
   hairStyle: HairStyleId;
   helmetHex: string;
+  eyewearTint: EyewearTintId;
   bikeArchetype: BikeArchetypeId;
   bikePaintHex: string;
+  wheelDepthMm: WheelDepthId;
+  tireSidewall: TireSidewallId;
   weatherKitMode: WeatherKitMode;
 }
 
@@ -63,8 +69,11 @@ export const DEFAULT_RIDER_APPEARANCE: RiderAppearance = {
   hairColorHex: '#3b281c',
   hairStyle: 'auto',
   helmetHex: '#f0f2f5',
+  eyewearTint: 'auto',
   bikeArchetype: 'aero_road',
   bikePaintHex: '#d6141a',
+  wheelDepthMm: 'auto',
+  tireSidewall: 'auto',
   weatherKitMode: 'auto',
 };
 
@@ -157,6 +166,21 @@ export function sanitizeRiderAppearance(raw: Partial<RiderAppearance> | null | u
     raw?.weatherKitMode === 'winter'
       ? raw.weatherKitMode
       : 'auto';
+  const eyewearTint: EyewearTintId =
+    raw?.eyewearTint === 'blue_mirror' ||
+    raw?.eyewearTint === 'ruby' ||
+    raw?.eyewearTint === 'gold' ||
+    raw?.eyewearTint === 'clear'
+      ? raw.eyewearTint
+      : 'auto';
+  const wheelDepthMm: WheelDepthId =
+    raw?.wheelDepthMm === '32' || raw?.wheelDepthMm === '50' || raw?.wheelDepthMm === '65'
+      ? raw.wheelDepthMm
+      : 'auto';
+  const tireSidewall: TireSidewallId =
+    raw?.tireSidewall === 'black' || raw?.tireSidewall === 'tan_wall'
+      ? raw.tireSidewall
+      : 'auto';
 
   return {
     kitPreset,
@@ -167,8 +191,11 @@ export function sanitizeRiderAppearance(raw: Partial<RiderAppearance> | null | u
     hairColorHex: sanitizeHex(raw?.hairColorHex, DEFAULT_RIDER_APPEARANCE.hairColorHex),
     hairStyle,
     helmetHex: sanitizeHex(raw?.helmetHex, DEFAULT_RIDER_APPEARANCE.helmetHex),
+    eyewearTint,
     bikeArchetype,
     bikePaintHex: sanitizeHex(raw?.bikePaintHex, DEFAULT_RIDER_APPEARANCE.bikePaintHex),
+    wheelDepthMm,
+    tireSidewall,
     weatherKitMode,
   };
 }

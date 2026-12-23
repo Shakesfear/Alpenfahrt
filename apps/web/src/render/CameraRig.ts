@@ -168,8 +168,8 @@ function createAeroWheelGroup(
   return wheel;
 }
 
-/** Procedural Tour de Suisse pro jersey CanvasTexture (matte weave, white chest/back band, Swiss cross, pockets). */
-function createSwissJerseyTexture(): THREE.CanvasTexture | null {
+/** Procedural Tour de Suisse pro jersey CanvasTexture (customizable kit colors & Swiss cross). */
+function createSwissJerseyTexture(jerseyHex = '#c8162d', accentHex = '#dc2626', showSwissCross = true): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -177,7 +177,7 @@ function createSwissJerseyTexture(): THREE.CanvasTexture | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.fillStyle = '#c8162d';
+  ctx.fillStyle = jerseyHex;
   ctx.fillRect(0, 0, 256, 256);
 
   // Subtle athletic micro-mesh fabric weave
@@ -190,18 +190,20 @@ function createSwissJerseyTexture(): THREE.CanvasTexture | null {
   ctx.fillRect(0, 0, 26, 256);
   ctx.fillRect(230, 0, 26, 256);
 
-  // Bold white Tour de Suisse chest & back racing band
-  ctx.fillStyle = '#f8fafc';
+  // Bold chest & back racing band
+  ctx.fillStyle = showSwissCross ? '#f8fafc' : accentHex;
   ctx.fillRect(26, 78, 204, 46);
   ctx.fillStyle = '#111827';
   ctx.fillRect(26, 124, 204, 8);
 
-  // Crisp Swiss cross badge centered on back/chest band
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(108, 84, 40, 34);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(124, 89, 8, 24);
-  ctx.fillRect(116, 97, 24, 8);
+  if (showSwissCross) {
+    // Crisp Swiss cross badge centered on back/chest band
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(108, 84, 40, 34);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(124, 89, 8, 24);
+    ctx.fillRect(116, 97, 24, 8);
+  }
 
   // Rear 3-pocket seam lines + subtle reflective safety strip at waist hem
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.42)';
@@ -414,6 +416,13 @@ export class CameraRig {
   private readonly leftPedal: THREE.Mesh;
   private readonly rightPedal: THREE.Mesh;
   private readonly taillightMat: THREE.MeshStandardMaterial;
+  private readonly frameMat: THREE.MeshStandardMaterial;
+  private readonly jerseyMat: THREE.MeshStandardMaterial;
+  private readonly jerseySleeveMat: THREE.MeshStandardMaterial;
+  private readonly skinMat: THREE.MeshStandardMaterial;
+  private readonly hairMat: THREE.MeshStandardMaterial;
+  private readonly helmetMat: THREE.MeshStandardMaterial;
+  private lastJerseyKey = '';
 
   // Steered handlebar grip anchor helpers (so hands stay 100% locked onto turning bars!)
   private readonly leftHoodAnchor = new THREE.Object3D();
@@ -484,6 +493,7 @@ export class CameraRig {
       roughness: 0.22,
       metalness: 0.44,
     });
+    this.frameMat = frameMat;
     const carbonMat = new THREE.MeshStandardMaterial({
       color: 0x181b22,
       roughness: 0.34,
@@ -524,6 +534,11 @@ export class CameraRig {
       roughness: 0.22,
       metalness: 0.12,
     });
+    this.jerseyMat = jerseyMat;
+    this.jerseySleeveMat = jerseySleeveMat;
+    this.skinMat = skinMat;
+    this.hairMat = hairMat;
+    this.helmetMat = helmetMat;
     const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.82 });
     const visorMat = new THREE.MeshStandardMaterial({
       color: 0x172554,
@@ -1104,7 +1119,20 @@ export class CameraRig {
     this.setRiderProfile({ heightCm, weightKg: this.riderWeightKg, ftpW: this.riderFtpW });
   }
 
-  public setRiderProfile(profile: { heightCm: number; weightKg: number; ftpW?: number }): void {
+  public setRiderProfile(profile: {
+    heightCm: number;
+    weightKg: number;
+    ftpW?: number;
+    appearance?: {
+      jerseyHex: string;
+      accentHex: string;
+      showSwissCross: boolean;
+      skinToneHex: string;
+      hairColorHex: string;
+      helmetHex: string;
+      bikePaintHex: string;
+    };
+  }): void {
     const clampedH = Math.max(135, Math.min(220, Number.isFinite(profile.heightCm) ? profile.heightCm : 178));
     const clampedW = Math.max(35, Math.min(160, Number.isFinite(profile.weightKg) ? profile.weightKg : 75));
     this.riderHeightCm = clampedH;
@@ -1116,6 +1144,29 @@ export class CameraRig {
     const scale = Math.max(0.84, Math.min(1.18, clampedH / 178));
     this.riderGroup.scale.set(scale, scale, scale);
     this.pelvisGroup.scale.set(this.riderAnthro.waistGirth, 1.0, this.riderAnthro.waistGirth);
+
+    // Lightweight WebGPU Swiss Rider Studio parity (matches kit colors, skin, hair, helmet & bike paint!)
+    if (profile.appearance) {
+      const app = profile.appearance;
+      this.frameMat.color.set(app.bikePaintHex);
+      this.jerseySleeveMat.color.set(app.jerseyHex);
+      this.skinMat.color.set(app.skinToneHex);
+      this.hairMat.color.set(app.hairColorHex);
+      this.helmetMat.color.set(app.helmetHex);
+      const jKey = `${app.jerseyHex}|${app.accentHex}|${app.showSwissCross ? '1' : '0'}`;
+      if (jKey !== this.lastJerseyKey) {
+        this.lastJerseyKey = jKey;
+        const nextTex = createSwissJerseyTexture(app.jerseyHex, app.accentHex, app.showSwissCross);
+        if (nextTex) {
+          this.jerseyMat.map?.dispose();
+          this.jerseyMat.map = nextTex;
+          this.jerseyMat.color.set(0xffffff);
+          this.jerseyMat.needsUpdate = true;
+        } else {
+          this.jerseyMat.color.set(app.jerseyHex);
+        }
+      }
+    }
   }
 
   public getRiderHeightCm(): number {

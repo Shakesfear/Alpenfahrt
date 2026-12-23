@@ -14,10 +14,13 @@ import {
   SWISS_KIT_PRESETS,
   type AthleteSex,
   type BikeArchetypeId,
+  type EyewearTintId,
   type HairStyleId,
   type RiderAppearance,
   type RiderProfile,
+  type TireSidewallId,
   type WeatherKitMode,
+  type WheelDepthId,
 } from '../store/riderProfile.js';
 
 interface RiderProfileModalProps {
@@ -397,10 +400,38 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
             </>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {/* 10 Swiss National, Cantonal & Retro Cycling Kits */}
+              {/* 10 Swiss National, Cantonal & Retro Cycling Kits + Custom 2-Tone Club Picker */}
               <div>
-                <div className="config-label" style={{ marginBottom: 6 }}>
-                  Swiss National &amp; Cantonal Kit Library (10 Kits)
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <span className="config-label">Swiss National &amp; Cantonal Kit Library (10 Kits + Custom)</span>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 11 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                      <span>Jersey</span>
+                      <input
+                        type="color"
+                        value={appearance.jerseyHex}
+                        onChange={(e) => setAppearance((prev) => ({ ...prev, jerseyHex: e.target.value }))}
+                        style={{ width: 22, height: 18, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                      <span>Accent</span>
+                      <input
+                        type="color"
+                        value={appearance.accentHex}
+                        onChange={(e) => setAppearance((prev) => ({ ...prev, accentHex: e.target.value }))}
+                        style={{ width: 22, height: 18, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={appearance.showSwissCross}
+                        onChange={(e) => setAppearance((prev) => ({ ...prev, showSwissCross: e.target.checked }))}
+                      />
+                      <span>Swiss Cross</span>
+                    </label>
+                  </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 6 }}>
                   {SWISS_KIT_PRESETS.map((kit) => {
@@ -592,6 +623,54 @@ export const RiderProfileModal: React.FC<RiderProfileModalProps> = ({
                         }}
                       />
                     ))}
+                  </div>
+                </div>
+
+                <div className="config-field">
+                  <span className="config-label">Eyewear Lens Tint</span>
+                  <select
+                    className="config-input"
+                    value={appearance.eyewearTint}
+                    onChange={(e) =>
+                      setAppearance((prev) => ({ ...prev, eyewearTint: e.target.value as EyewearTintId }))
+                    }
+                  >
+                    <option value="auto">Auto Photochromic (Clear at Night/Rain)</option>
+                    <option value="blue_mirror">Glacier Blue Mirror</option>
+                    <option value="ruby">Alpine Ruby Prizm</option>
+                    <option value="gold">Bernina Gold Iridium</option>
+                    <option value="clear">Clear All-Weather</option>
+                  </select>
+                </div>
+
+                <div className="config-field">
+                  <span className="config-label">Wheels &amp; Tire Sidewall</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <select
+                      className="config-input"
+                      style={{ flex: 1, fontSize: 11 }}
+                      value={appearance.wheelDepthMm}
+                      onChange={(e) =>
+                        setAppearance((prev) => ({ ...prev, wheelDepthMm: e.target.value as WheelDepthId }))
+                      }
+                    >
+                      <option value="auto">Rim: Auto</option>
+                      <option value="32">32 mm Climb</option>
+                      <option value="50">50 mm Aero</option>
+                      <option value="65">65 mm Deep</option>
+                    </select>
+                    <select
+                      className="config-input"
+                      style={{ flex: 1, fontSize: 11 }}
+                      value={appearance.tireSidewall}
+                      onChange={(e) =>
+                        setAppearance((prev) => ({ ...prev, tireSidewall: e.target.value as TireSidewallId }))
+                      }
+                    >
+                      <option value="auto">Tire: Auto</option>
+                      <option value="black">Black Pro</option>
+                      <option value="tan_wall">Tan-Wall</option>
+                    </select>
                   </div>
                 </div>
 

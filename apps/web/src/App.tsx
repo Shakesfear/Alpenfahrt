@@ -535,6 +535,9 @@ export const App: React.FC = () => {
               restingHrBpm: pData.profile.restingHrBpm ?? cur.restingHrBpm,
               maxHrBpm: pData.profile.maxHrBpm ?? cur.maxHrBpm,
               lthrBpm: pData.profile.lthrBpm ?? cur.lthrBpm,
+              ...(pData.profile.appearance || cur.appearance
+                ? { appearance: pData.profile.appearance ?? cur.appearance }
+                : {}),
             });
           } else if (!cancelled) {
             // Seed server SQLite athlete_profile from existing localStorage riderProfile on first boot

@@ -133,7 +133,10 @@ struct FAlpenRideRiderProfile
     UPROPERTY(BlueprintReadOnly) FLinearColor HairColor = FLinearColor(0.11f, 0.075f, 0.050f);
     UPROPERTY(BlueprintReadOnly) bool bShowSwissCross = true;
     UPROPERTY(BlueprintReadOnly) FString HairStyle = TEXT("auto");
+    UPROPERTY(BlueprintReadOnly) FString EyewearTint = TEXT("auto");
     UPROPERTY(BlueprintReadOnly) FString BikeArchetype = TEXT("aero_road");
+    UPROPERTY(BlueprintReadOnly) FString WheelDepthMm = TEXT("auto");
+    UPROPERTY(BlueprintReadOnly) FString TireSidewall = TEXT("auto");
     UPROPERTY(BlueprintReadOnly) FString WeatherKitMode = TEXT("auto");
 };
 

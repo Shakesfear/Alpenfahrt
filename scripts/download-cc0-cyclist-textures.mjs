@@ -89,3 +89,27 @@ for (const { role, candidates } of CANDIDATE_GROUPS) {
 }
 
 console.log('Done downloading CC0 Poly Haven cyclist micro-weave textures.');
+
+// Also ensure genuine CC0 1.0 Public Domain MakeHuman hm08 anatomical base mesh, skeleton,
+// artist-painted joint weights & macro morph targets exist for scripts/blender/build_cyclist_rig.py
+const MH_RAW = 'https://raw.githubusercontent.com/makehumancommunity/makehuman/master/makehuman/data';
+const MH_OUT = path.resolve('ue5/AlpenRideUE5/RawAssets/CC0');
+const MH_FILES = [
+  ['3dobjs/base.obj', 'makehuman_hm08_base.obj'],
+  ['rigs/default.mhskel', 'default.mhskel'],
+  ['rigs/default_weights.mhw', 'default_weights.mhw'],
+  ['targets/macrodetails/universal-male-young-maxmuscle-averageweight.target', 'targets/universal-male-young-maxmuscle-averageweight.target'],
+  ['targets/macrodetails/universal-female-young-maxmuscle-averageweight.target', 'targets/universal-female-young-maxmuscle-averageweight.target'],
+  ['targets/macrodetails/universal-male-young-averagemuscle-maxweight.target', 'targets/universal-male-young-averagemuscle-maxweight.target'],
+  ['targets/macrodetails/universal-male-young-averagemuscle-minweight.target', 'targets/universal-male-young-averagemuscle-minweight.target'],
+  ['targets/macrodetails/caucasian-male-young.target', 'targets/caucasian-male-young.target'],
+  ['targets/macrodetails/caucasian-female-young.target', 'targets/caucasian-female-young.target'],
+];
+
+for (const [remoteRel, localRel] of MH_FILES) {
+  const dest = path.join(MH_OUT, localRel);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  await downloadFile(`${MH_RAW}/${remoteRel}`, dest);
+}
+
+console.log('Done verifying CC0 MakeHuman hm08 anatomical cyclist assets.');
