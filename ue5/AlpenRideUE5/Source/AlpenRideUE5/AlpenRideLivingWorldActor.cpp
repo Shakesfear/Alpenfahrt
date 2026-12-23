@@ -2,6 +2,7 @@
 #include "AlpenRideBridgeSubsystem.h"
 #include "AlpenRideRoadBuilderActor.h"
 #include "AlpenRideCyclistComponent.h"
+#include "AlpenRideCameraPawn.h"
 #include "AlpenRideMathHelpers.h"
 #include "Cesium3DTileset.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -1215,6 +1216,24 @@ void AAlpenRideLivingWorldActor::UpdateTraffic(float DeltaTime)
 
         // Stay cleanly clear of cyclist longitudinal overlap on same-lane overtakes
         const double RelDistM = V.DistanceM - RiderDistanceM;
+        if (V.Direction > 0.0f && RelDistM < -3.0 && RelDistM > -24.0)
+        {
+            // Alert player cyclist radar taillight & trigger natural left shoulder-check glance as Swiss traffic overtakes!
+            if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+            {
+                if (AAlpenRideCameraPawn* CamPawn = Cast<AAlpenRideCameraPawn>(PC->GetPawn()))
+                {
+                    if (CamPawn->CyclistComp)
+                    {
+                        CamPawn->CyclistComp->SetTrafficApproaching(true);
+                        if (RelDistM > -16.0)
+                        {
+                            CamPawn->CyclistComp->TriggerShoulderCheck(-1.0f);
+                        }
+                    }
+                }
+            }
+        }
         if (FMath::Abs(RelDistM) < 7.5 && V.Direction > 0.0f) continue;
 
         FVector Pos, Fwd, Right;
@@ -1564,6 +1583,20 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
                 PelotonRiderBComp->UpdateKinematics(
                     DeltaTime, BPos + BRight * BLat + FVector(0.0, 0.0, 2.0), (-BFwd).Rotation(),
                     7.6f, 84.0f, 210.0f, BGrade, 0.0f, TEXT("hoods"));
+
+                // Friendly oncoming Swiss cyclist nod & wave when crossing paths within 18-26 m!
+                const double OncomingGapM = PelotonOncomingDistM - RiderDistanceM;
+                if (OncomingGapM > 14.0 && OncomingGapM < 25.0)
+                {
+                    PelotonRiderBComp->TriggerWave();
+                    if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+                    {
+                        if (AAlpenRideCameraPawn* CamPawn = Cast<AAlpenRideCameraPawn>(PC->GetPawn()))
+                        {
+                            if (CamPawn->CyclistComp) CamPawn->CyclistComp->TriggerWave();
+                        }
+                    }
+                }
             }
             else
             {

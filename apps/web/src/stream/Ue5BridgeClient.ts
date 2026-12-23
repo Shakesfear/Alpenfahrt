@@ -356,6 +356,10 @@ export class Ue5BridgeClient {
     this.sendSimRaw(JSON.stringify(pose));
   }
 
+  public sendCyclistAction(action: 'drink' | 'celebrate' | 'wave'): void {
+    this.sendSimRaw(JSON.stringify({ type: 'cyclist_action', action }));
+  }
+
   private sendSimRaw(json: string): void {
     if (this.simWs && this.simWs.readyState === WebSocket.OPEN) {
       try {

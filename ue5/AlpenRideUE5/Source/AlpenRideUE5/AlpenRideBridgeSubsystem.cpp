@@ -451,6 +451,15 @@ void UAlpenRideBridgeSubsystem::HandleMessage(const FString& JsonText)
             OnRiderProfileUpdated.Broadcast(LatestProfile);
         }
     }
+    else if (MsgType == TEXT("cyclist_action"))
+    {
+        FString ActionName;
+        if (Root->TryGetStringField(TEXT("action"), ActionName) && !ActionName.IsEmpty())
+        {
+            UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Triggered cyclist action: %s"), *ActionName);
+            OnCyclistAction.Broadcast(ActionName.ToLower());
+        }
+    }
 }
 
 void UAlpenRideBridgeSubsystem::FetchRouteByIdHttp(const FString& RouteId)

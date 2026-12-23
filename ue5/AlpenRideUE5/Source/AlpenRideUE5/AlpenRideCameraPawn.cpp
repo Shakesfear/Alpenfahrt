@@ -325,7 +325,22 @@ void AAlpenRideCameraPawn::UpdateCockpitHandsAnimation(float DeltaTime)
         const FVector DropsOff(-2.6, Side * 0.4, -10.5);
         const FVector TopsOff(-6.8, -Side * 7.2, -1.6);
         const float ClimbPull = FMath::Sin(CockpitCrankPhaseRad + (Side > 0.0f ? 0.0f : PI)) * 0.85f * SmoothCockpitStandW;
-        const FVector HandDeltaPos = DropsOff * SmoothCockpitDropsW + TopsOff * SmoothCockpitTopsW + FVector(ClimbPull, 0.0, 0.0);
+        FVector HandDeltaPos = DropsOff * SmoothCockpitDropsW + TopsOff * SmoothCockpitTopsW + FVector(ClimbPull, 0.0, 0.0);
+
+        // Mirror Phase 3 Drink & Victory Salute smoothly in 1st-Person Cockpit hands!
+        const float DrinkNorm = CyclistComp ? CyclistComp->GetDrinkNormalized() : -1.0f;
+        const float CelebNorm = CyclistComp ? CyclistComp->GetCelebrateNormalized() : -1.0f;
+        if (CelebNorm >= 0.0f)
+        {
+            const float Cw = FMath::Sin(CelebNorm * PI);
+            HandDeltaPos = FMath::Lerp(HandDeltaPos, FVector(-8.0, Side * 8.0, 20.0), static_cast<double>(Cw));
+        }
+        else if (Side > 0.0f && DrinkNorm >= 0.0f)
+        {
+            // Right hand releases right hood to reach down for bidon & lift to mouth, then returns cleanly!
+            const float Dw = FMath::Sin(DrinkNorm * PI);
+            HandDeltaPos = FMath::Lerp(HandDeltaPos, FVector(-12.0, -8.0, -14.0), static_cast<double>(Dw));
+        }
 
         const FRotator ArmDeltaRot(
             SmoothCockpitDropsW * -14.0f + SmoothCockpitTopsW * 6.0f,
@@ -649,6 +664,7 @@ void AAlpenRideCameraPawn::BeginPlay()
             Bridge->OnRiderPoseUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandlePoseUpdated);
             Bridge->OnWeatherUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandleWeatherUpdated);
             Bridge->OnRiderProfileUpdated.AddUObject(this, &AAlpenRideCameraPawn::HandleProfileUpdated);
+            Bridge->OnCyclistAction.AddUObject(this, &AAlpenRideCameraPawn::HandleCyclistAction);
             HandleProfileUpdated(Bridge->GetLatestProfile());
             HandleWeatherUpdated(Bridge->GetLatestWeather());
             if (Bridge->HasActiveRoute())
@@ -731,6 +747,23 @@ void AAlpenRideCameraPawn::HandleProfileUpdated(const FAlpenRideRiderProfile& Pr
     if (CyclistComp)
     {
         CyclistComp->SetRiderProfile(Profile);
+    }
+}
+
+void AAlpenRideCameraPawn::HandleCyclistAction(const FString& Action)
+{
+    if (!CyclistComp) return;
+    if (Action == TEXT("drink"))
+    {
+        CyclistComp->TriggerDrink();
+    }
+    else if (Action == TEXT("celebrate"))
+    {
+        CyclistComp->TriggerCelebrate();
+    }
+    else if (Action == TEXT("wave"))
+    {
+        CyclistComp->TriggerWave();
     }
 }
 
@@ -959,20 +992,19 @@ void AAlpenRideCameraPawn::Tick(float DeltaTime)
     {
         CyclistComp->SetInTunnel(TargetPose.Structure == TEXT("tunnel") || TargetPose.Structure == TEXT("gallery"));
         CyclistComp->SetGearLabel(TargetPose.GearLabel);
+        CyclistComp->SetHeartRateBpm(TargetPose.HeartRateBpm);
         CyclistComp->SetCyclistVisible(bShow3dCyclist);
-        if (bShow3dCyclist)
-        {
-            CyclistComp->UpdateKinematics(
-                DeltaTime,
-                BikeWorld + FVector(0.0, 0.0, 2.0),
-                RoadRot,
-                TargetPose.SpeedMs,
-                TargetPose.CadenceRpm,
-                TargetPose.PowerW,
-                TargetPose.Grade,
-                TargetPose.LeanAngleRad,
-                TargetPose.Posture);
-        }
+        // Always tick CyclistComp state machine cleanly (even in 1st-person) so D/V gestures & summit tracking stay live!
+        CyclistComp->UpdateKinematics(
+            DeltaTime,
+            BikeWorld + FVector(0.0, 0.0, 2.0),
+            RoadRot,
+            TargetPose.SpeedMs,
+            TargetPose.CadenceRpm,
+            TargetPose.PowerW,
+            TargetPose.Grade,
+            TargetPose.LeanAngleRad,
+            TargetPose.Posture);
     }
 
     const float RiderEyeH = CyclistComp ? CyclistComp->GetEyeHeightCm() : 148.0f;

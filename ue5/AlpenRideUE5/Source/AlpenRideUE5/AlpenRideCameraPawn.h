@@ -88,6 +88,7 @@ private:
     void HandlePoseUpdated(const FAlpenRideRiderPose& Pose);
     void HandleWeatherUpdated(const FAlpenRideWeatherState& Weather);
     void HandleProfileUpdated(const FAlpenRideRiderProfile& Profile);
+    void HandleCyclistAction(const FString& Action);
     bool SampleCesiumGroundZ(const FVector& ApproxWorldPos, double& OutGroundZCm) const;
 
     double OriginLat = 46.5284;

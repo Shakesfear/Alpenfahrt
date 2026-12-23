@@ -94,8 +94,12 @@ struct FAlpenRideCyclistState
 {
     float StandWeight = 0.0f;
     float DropsWeight = 0.0f;
+    float TopsWeight = 0.0f;
+    float SuperTuckWeight = 0.0f;
+    float StandstillWeight = 0.0f;
     float CoastWeight = 0.0f;
     float EffortLevel = 0.35f;
+    float FatigueLevel = 0.0f;
     float SweatLevel = 0.0f;
     float WindFlutter = 0.0f;
     float SmoothLeanRad = 0.0f;
@@ -103,6 +107,16 @@ struct FAlpenRideCyclistState
     float CrankAngleRad = 0.0f;
     float WheelAngleDeg = 0.0f;
     float ElapsedSec = 0.0f;
+    // Phase 3 Expressive Gesture Timers
+    float DrinkElapsedSec = -1.0f;       // 0..4.6 s active bidon hydration sequence (<0 = inactive)
+    float NextAutoDrinkSec = 58.0f;      // Periodic low-grade recovery hydration reminder
+    float CelebrateElapsedSec = -1.0f;   // 0..3.6 s hands-up pass summit / finish victory salute
+    float ShoulderCheckTimer = 0.0f;     // 0..1.25 s glance over left/right shoulder for passing traffic
+    float ShoulderCheckSide = -1.0f;     // -1 = left shoulder check, +1 = right
+    float WaveTimer = 0.0f;              // 0..1.4 s friendly nod/wave to oncoming cyclist
+    float BrowWipeTimer = 0.0f;          // 0..1.7 s quick climbing sweat brow wipe
+    float ClimbEffortAccumSec = 0.0f;    // Tracks sustained climbing duration for summit salute & brow wipe
+    float ClimbElevGainApproxM = 0.0f;   // Tracks continuous climbing elevation gain for Passhöhe crest detection
 };
 
 /**
@@ -144,6 +158,20 @@ public:
 
     /** Switches rear radar taillight into fast-pulse alert mode when traffic approaches from behind. */
     void SetTrafficApproaching(bool bApproaching) { bTrafficApproaching = bApproaching; }
+
+    /** Phase 3 Expressive Athlete AI Triggers (hotkey D/V, situational traffic/peloton, or summit crest). */
+    void TriggerDrink();
+    void TriggerCelebrate();
+    void TriggerShoulderCheck(float SideSign = -1.0f);
+    void TriggerWave();
+    void SetHeartRateBpm(int32 InHeartRateBpm) { CurrentHeartRateBpm = InHeartRateBpm; }
+
+    bool IsDrinking() const { return State.DrinkElapsedSec >= 0.0f; }
+    bool IsCelebrating() const { return State.CelebrateElapsedSec >= 0.0f; }
+    float GetDrinkNormalized() const { return (State.DrinkElapsedSec >= 0.0f) ? FMath::Clamp(State.DrinkElapsedSec / 4.6f, 0.0f, 1.0f) : -1.0f; }
+    float GetCelebrateNormalized() const { return (State.CelebrateElapsedSec >= 0.0f) ? FMath::Clamp(State.CelebrateElapsedSec / 3.6f, 0.0f, 1.0f) : -1.0f; }
+    float GetStandstillWeight() const { return State.StandstillWeight; }
+    float GetSuperTuckWeight() const { return State.SuperTuckWeight; }
 
     /** Helper exposing the active sleeve/glove/accent materials so 1st-person cockpit hands stay 100% weather-synced! */
     UMaterialInterface* GetActiveSleeveMaterial() const;
@@ -207,6 +235,7 @@ private:
     void BuildCranksetMesh();
     void BuildSteerCockpitMesh();
     void BuildDerailleurMesh();
+    void BuildDowntubeBidonMesh();
     void BuildWheelBlurDisc(UProceduralMeshComponent* BlurMesh);
     void InitializeRearSpray();
     void UpdateDrivetrainAndEffects(float Dt, float SafeSpeed, float SafeCadence, bool bCoasting);
@@ -246,6 +275,7 @@ private:
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> RearSpokeBlurMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> FrontSpokeBlurMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> DerailleurMesh;
+    UPROPERTY() TObjectPtr<UProceduralMeshComponent> DowntubeBidonMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> CranksetMesh;
     UPROPERTY() TObjectPtr<UProceduralMeshComponent> SteerMesh;
     UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> RearSprayISM;
@@ -321,6 +351,9 @@ private:
     float ChainScrollPhase = 0.0f;
     float RearSprayTimeSec = 0.0f;
     bool bRearSprayReady = false;
+    int32 CurrentHeartRateBpm = -1;
+    FVector DowntubeBidonRestPos = FVector(12.0, 0.0, 46.0);
+    FRotator DowntubeBidonRestRot = FRotator(42.0f, 0.0f, 0.0f);
 
     // Cached RefSkeleton data for exact Ref-Pose Delta Basis IK (zero twist / zero string lookup per frame)
     bool bUsingSkeletalRider = false;

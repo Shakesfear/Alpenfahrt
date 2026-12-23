@@ -1195,7 +1195,9 @@ def build_armature_and_bind(mesh_obj, vert_tags):
         abs_y = abs(p.y)
         suf = "l" if p.y >= 0.0 else "r"
 
-        if abs_y > 0.155 and z > 0.86:
+        # Strictly separate arm vertices from outer hip trochanters (|Y|<=0.18 at Z=0.86..1.05):
+        # Arms live ONLY at shoulders (Z>1.25 & |Y|>0.155) OR extended A-pose arms (|Y|>0.23 & Z>0.85)!
+        if (z > 1.25 and abs_y > 0.155) or (abs_y > 0.230 and z > 0.85):
             sh0, sh1 = BONE_MAP[f"upperarm_{suf}"]
             el0, el1 = BONE_MAP[f"lowerarm_{suf}"]
             ix0, ix1 = BONE_MAP[f"index_{suf}"]

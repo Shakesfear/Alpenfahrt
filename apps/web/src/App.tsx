@@ -1278,6 +1278,10 @@ export const App: React.FC = () => {
       } else if (e.key === ']') {
         shiftVirtualGear(1);
         sceneRef.current?.triggerGearShiftAudio(1);
+      } else if (e.key === 'd' || e.key === 'D') {
+        ue5ClientRef.current?.sendCyclistAction('drink');
+      } else if (e.key === 'v' || e.key === 'V') {
+        ue5ClientRef.current?.sendCyclistAction('celebrate');
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {

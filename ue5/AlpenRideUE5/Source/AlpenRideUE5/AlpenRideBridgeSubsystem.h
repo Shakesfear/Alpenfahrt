@@ -11,6 +11,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRouteLoaded, const FAlpenRideRouteDa
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRiderPoseUpdated, const FAlpenRideRiderPose&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenWeatherUpdated, const FAlpenRideWeatherState&);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenRiderProfileUpdated, const FAlpenRideRiderProfile&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnAlpenCyclistAction, const FString&);
 
 /**
  * Maintains the persistent local WebSocket link (ws://127.0.0.1:3001/ws/sim?role=ue5)
@@ -30,6 +31,7 @@ public:
     FOnAlpenRiderPoseUpdated OnRiderPoseUpdated;
     FOnAlpenWeatherUpdated OnWeatherUpdated;
     FOnAlpenRiderProfileUpdated OnRiderProfileUpdated;
+    FOnAlpenCyclistAction OnCyclistAction;
 
     const FAlpenRideRouteData& GetActiveRoute() const { return ActiveRoute; }
     const FAlpenRideRiderPose& GetLatestPose() const { return LatestPose; }
