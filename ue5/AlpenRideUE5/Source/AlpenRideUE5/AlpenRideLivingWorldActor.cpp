@@ -97,10 +97,17 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     MaiensassBarnsISM  = MakeWildlifeISM(TEXT("SwissMaiensassBarns"), true, 95000);
     ParaglidersRedISM  = MakeWildlifeISM(TEXT("AlpineParaglidersRed"), false, 240000);
     ParaglidersBlueISM = MakeWildlifeISM(TEXT("AlpineParaglidersBlue"), false, 240000);
+    ButterflyISM       = MakeWildlifeISM(TEXT("SwissMeadowButterflies"), false, 12000);
 
-    // 3D Biomechanical IK AI Pacing Cyclist
+    // 3D Biomechanical IK AI Pacing Cyclist & Swiss Club Peloton
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
     PacerCyclistComp->CreateSubobjects(this, Root, TEXT("PacerCyclist"));
+
+    PelotonRiderAComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PelotonRiderAComp"));
+    PelotonRiderAComp->CreateSubobjects(this, Root, TEXT("PelotonRiderA"));
+
+    PelotonRiderBComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PelotonRiderBComp"));
+    PelotonRiderBComp->CreateSubobjects(this, Root, TEXT("PelotonRiderB"));
 
     // 3D Electric-Cyan PR Phantom Ghost Cyclist (fastest route pace, hidden in workouts)
     GhostCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("GhostCyclistComp"));
@@ -248,6 +255,34 @@ void AAlpenRideLivingWorldActor::BuildAssetsAndPacerMesh()
             FLinearColor(0.05f, 0.28f, 0.78f),
             false);
         PacerCyclistComp->SetCyclistVisible(false);
+    }
+
+    // Swiss Cycling Club Peloton: Emerald/Gold drafting teammate & White/Crimson oncoming rider!
+    if (PelotonRiderAComp)
+    {
+        FAlpenRideRiderProfile ProfA;
+        ProfA.HeightCm = 180.0f;
+        ProfA.WeightKg = 72.0f;
+        ProfA.FtpW = 295.0f;
+        PelotonRiderAComp->SetRiderProfile(ProfA);
+        PelotonRiderAComp->InitializeVisuals(
+            FLinearColor(0.04f, 0.44f, 0.24f),
+            FLinearColor(0.95f, 0.78f, 0.12f),
+            false);
+        PelotonRiderAComp->SetCyclistVisible(false);
+    }
+    if (PelotonRiderBComp)
+    {
+        FAlpenRideRiderProfile ProfB;
+        ProfB.HeightCm = 172.0f;
+        ProfB.WeightKg = 64.0f;
+        ProfB.FtpW = 265.0f;
+        PelotonRiderBComp->SetRiderProfile(ProfB);
+        PelotonRiderBComp->InitializeVisuals(
+            FLinearColor(0.88f, 0.89f, 0.91f),
+            FLinearColor(0.82f, 0.08f, 0.10f),
+            false);
+        PelotonRiderBComp->SetCyclistVisible(false);
     }
 
     // Initialize Electric-Cyan PR Phantom Ghost Cyclist (scaled to the user's own height & weight via HandleProfileUpdated!)
@@ -424,6 +459,17 @@ void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
             }
         }
     }
+    if (ButterflyISM)
+    {
+        if (UStaticMesh* Quad = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_PrecipQuad.SM_PrecipQuad")))
+        {
+            ButterflyISM->SetStaticMesh(Quad);
+        }
+        if (UMaterialInterface* BfMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/AlpenRide/Materials/M_MeadowButterfly.M_MeadowButterfly")))
+        {
+            ButterflyISM->SetMaterial(0, BfMat);
+        }
+    }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenWildlife] Loaded sculpted cows (stand=%d graze=%d rest=%d) & sheep (stand=%d graze=%d) with Fleckvieh/Holstein/Blacknose breeds!"),
         CowStand ? 1 : 0, CowGraze ? 1 : 0, CowRest ? 1 : 0, ShpStand ? 1 : 0, ShpGraze ? 1 : 0);
@@ -458,6 +504,7 @@ void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
     ClearOne(MaiensassBarnsISM);
     ClearOne(ParaglidersRedISM);
     ClearOne(ParaglidersBlueISM);
+    ClearOne(ButterflyISM);
 }
 
 void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
@@ -904,6 +951,7 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     bHasRoute = Route.Stations.Num() >= 2 && RouteTotalDistanceM > 50.0;
     RiderDistanceM = 0.0;
     PacerDistanceM = FMath::Min(42.0, RouteTotalDistanceM * 0.5);
+    PelotonOncomingDistM = FMath::Min(135.0, RouteTotalDistanceM * 0.6);
     SmoothPrGhostDistM = -1.0;
     SetGhostVisible(false);
     SeedTrafficAroundRider(0.0);
@@ -965,6 +1013,7 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         bAgriInstancesDirty = true;
         ClearAllWildlifeInstances();
         PacerDistanceM = FMath::Clamp(RiderDistanceM + 45.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
+        PelotonOncomingDistM = FMath::Clamp(RiderDistanceM + 140.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
     }
 }
 
@@ -973,6 +1022,7 @@ void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherSta
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
     CurrentWindSpeedMs = FMath::Clamp(Weather.WindSpeedMs, 0.0f, 25.0f);
     CurrentWindFromDeg = Weather.WindFromDeg;
+    CurrentTemperatureC = Weather.TemperatureC;
     bStormShelterActive = (Weather.Preset == TEXT("thunderstorm")) || (Weather.PrecipitationMmH > 6.0f);
     bFogShelterActive = (Weather.Preset == TEXT("valley_fog")) || (Weather.FogDensity > 0.45f);
     CurrentSeasonPhase = !Weather.SeasonPhase.IsEmpty()
@@ -1072,6 +1122,7 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     UpdateAgriculturalProps();
     UpdateLakeWatercraft(SafeDt);
     UpdateParagliders(SafeDt);
+    UpdateButterflies(SafeDt);
     UpdatePacerCyclist(SafeDt);
     UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();
@@ -1418,6 +1469,63 @@ void AAlpenRideLivingWorldActor::UpdatePacerCyclist(float DeltaTime)
         PacerGrade,
         0.0f,
         PacerPosture);
+
+    // Phase 5 Non-Winter Social Swiss Club Peloton (drafting echelon teammate + oncoming Swiss cyclist!)
+    const bool bShowPeloton = bShowOtherRiders && !bSnowShelterActive && !bStormShelterActive;
+    if (PelotonRiderAComp)
+    {
+        const double RiderADist = PacerDistanceM + 4.8;
+        FVector APos, AFwd, ARight;
+        float AHalfW = 250.0f;
+        FString ARC, ASurf, AStr;
+        double AEle = 500.0;
+        if (bShowPeloton && RiderADist < RouteTotalDistanceM - 10.0 && RB->SampleRouteFrame(RiderADist, APos, AFwd, ARight, AHalfW, ARC, ASurf, AStr, AEle))
+        {
+            PelotonRiderAComp->SetCyclistVisible(true);
+            const float ALat = FMath::Clamp(AHalfW * 0.24f, 18.0f, 70.0f);
+            const float AGrade = FMath::Clamp(static_cast<float>(AFwd.Z), -0.20f, 0.20f);
+            PelotonRiderAComp->UpdateKinematics(
+                DeltaTime, APos + ARight * ALat + FVector(0.0, 0.0, 2.0), AFwd.Rotation(),
+                TargetSpeedMs, 88.0f, PacerPowerW + 15.0f, AGrade, 0.0f, PacerPosture);
+        }
+        else
+        {
+            PelotonRiderAComp->SetCyclistVisible(false);
+        }
+    }
+
+    if (PelotonRiderBComp)
+    {
+        if (!bShowPeloton)
+        {
+            PelotonRiderBComp->SetCyclistVisible(false);
+        }
+        else
+        {
+            PelotonOncomingDistM -= static_cast<double>(7.6f * DeltaTime);
+            if (PelotonOncomingDistM < RiderDistanceM - 48.0 || PelotonOncomingDistM > RiderDistanceM + 260.0 || PelotonOncomingDistM < 8.0)
+            {
+                PelotonOncomingDistM = FMath::Clamp(RiderDistanceM + 165.0, 10.0, FMath::Max(12.0, RouteTotalDistanceM - 10.0));
+            }
+            FVector BPos, BFwd, BRight;
+            float BHalfW = 250.0f;
+            FString BRC, BSurf, BStr;
+            double BEle = 500.0;
+            if (RB->SampleRouteFrame(PelotonOncomingDistM, BPos, BFwd, BRight, BHalfW, BRC, BSurf, BStr, BEle))
+            {
+                PelotonRiderBComp->SetCyclistVisible(true);
+                const float BLat = -FMath::Clamp(BHalfW * 0.44f, 65.0f, 128.0f);
+                const float BGrade = FMath::Clamp(-static_cast<float>(BFwd.Z), -0.20f, 0.20f);
+                PelotonRiderBComp->UpdateKinematics(
+                    DeltaTime, BPos + BRight * BLat + FVector(0.0, 0.0, 2.0), (-BFwd).Rotation(),
+                    7.6f, 84.0f, 210.0f, BGrade, 0.0f, TEXT("hoods"));
+            }
+            else
+            {
+                PelotonRiderBComp->SetCyclistVisible(false);
+            }
+        }
+    }
 }
 
 void AAlpenRideLivingWorldActor::SetGhostVisible(bool bVisible)
@@ -1812,4 +1920,62 @@ void AAlpenRideLivingWorldActor::UpdateParagliders(float DeltaTime)
     };
     SyncPG(ParaglidersRedISM, RedX);
     SyncPG(ParaglidersBlueISM, BlueX);
+}
+
+void AAlpenRideLivingWorldActor::UpdateButterflies(float DeltaTime)
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !ButterflyISM) return;
+
+    const bool bWarmDay = !bSnowShelterActive && !bStormShelterActive && !bFogShelterActive
+        && CurrentTimeOfDayHours >= 8.5f && CurrentTimeOfDayHours <= 19.2f
+        && CurrentTemperatureC >= 10.0f
+        && CurrentSeasonPhase != TEXT("autumn") && CurrentSeasonPhase != TEXT("winter");
+    if (!bWarmDay)
+    {
+        if (ButterflyISM->GetInstanceCount() > 0) ButterflyISM->ClearInstances();
+        return;
+    }
+
+    ButterflyUpdateAccumSec += DeltaTime;
+    if (ButterflyUpdateAccumSec < 0.035f && ButterflyISM->GetInstanceCount() > 0) return;
+    ButterflyUpdateAccumSec = 0.0f;
+
+    FVector RiderPos, RiderFwd, RiderRight;
+    float HalfWCm = 250.0f;
+    FString RC, Surf, Str;
+    double EleM = 500.0;
+    if (!RB->SampleRouteFrame(RiderDistanceM, RiderPos, RiderFwd, RiderRight, HalfWCm, RC, Surf, Str, EleM) || EleM > 1450.0)
+    {
+        if (ButterflyISM->GetInstanceCount() > 0) ButterflyISM->ClearInstances();
+        return;
+    }
+
+    const FVector Fwd2D = RiderFwd.GetSafeNormal2D();
+    const FVector Right2D = RiderRight.GetSafeNormal2D();
+    TArray<FTransform> BfX;
+    BfX.Reserve(24);
+    for (int32 i = 0; i < 24; ++i)
+    {
+        const float Side = (i % 2 == 0) ? 1.0f : -1.0f;
+        const float Phase = i * 1.37f;
+        const float AheadCm = 480.0f + (i % 12) * 340.0f + FMath::Sin(WildlifeTimeSec * 0.9f + Phase) * 180.0f;
+        const float LatCm = Side * (HalfWCm + 140.0f + (i % 5) * 165.0f + FMath::Cos(WildlifeTimeSec * 1.15f + Phase) * 130.0f);
+        const float AltCm = 48.0f + (i % 4) * 36.0f + FMath::Sin(WildlifeTimeSec * 2.4f + Phase) * 28.0f;
+        const FVector Pos = RiderPos + Fwd2D * AheadCm + Right2D * LatCm + FVector(0.0, 0.0, AltCm);
+        const FRotator Rot(
+            FMath::Sin(WildlifeTimeSec * 3.0f + Phase) * 18.0f,
+            FMath::RadiansToDegrees(FMath::Atan2(Fwd2D.Y, Fwd2D.X)) + FMath::Cos(WildlifeTimeSec * 1.1f + Phase) * 55.0f,
+            FMath::Sin(WildlifeTimeSec * 2.1f + Phase) * 15.0f);
+        BfX.Add(FTransform(Rot, Pos, FVector(0.085f + (i % 3) * 0.015f)));
+    }
+    if (ButterflyISM->GetInstanceCount() == BfX.Num())
+    {
+        ButterflyISM->BatchUpdateInstancesTransforms(0, BfX, false, true, true);
+    }
+    else
+    {
+        ButterflyISM->ClearInstances();
+        ButterflyISM->AddInstances(BfX, false);
+    }
 }

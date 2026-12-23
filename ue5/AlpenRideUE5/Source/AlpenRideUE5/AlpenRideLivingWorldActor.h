@@ -171,9 +171,19 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UInstancedStaticMeshComponent> ParaglidersBlueISM;
 
+    // Phase 5 Non-Winter: fluttering summer meadow butterflies & multi-rider Swiss club peloton!
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> ButterflyISM;
+
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
+    TObjectPtr<UAlpenRideCyclistComponent> PelotonRiderAComp;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
+    TObjectPtr<UAlpenRideCyclistComponent> PelotonRiderBComp;
 
     // 3D Electric-Cyan PR Phantom Ghost Cyclist (paces fastest recorded ride on route; hidden during workouts)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Ghost")
@@ -224,6 +234,7 @@ private:
     void UpdateAgriculturalProps();
     void UpdateLakeWatercraft(float DeltaTime);
     void UpdateParagliders(float DeltaTime);
+    void UpdateButterflies(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
     void SetGhostVisible(bool bVisible);
     void UpdatePrGhostCyclist(float DeltaTime);
@@ -277,7 +288,10 @@ private:
     float CurrentWindFromDeg = 220.0f;
     bool bStormShelterActive = false;
     bool bFogShelterActive = false;
+    float CurrentTemperatureC = 16.0f;
     float ParagliderUpdateAccumSec = 0.0f;
+    float ButterflyUpdateAccumSec = 0.0f;
+    double PelotonOncomingDistM = 120.0;
     struct FLakeBoat
     {
         FVector AnchorPos = FVector::ZeroVector;

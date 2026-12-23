@@ -14,8 +14,11 @@ export interface AudioFrameInput {
   snowDepthM?: number;
   snowfallCmH?: number;
   windSpeedMs?: number;
-  roadClearState?: RoadClearState;
-  lightningRate?: number;
+  roadClearState?: RoadClearState | undefined;
+  lightningRate?: number | undefined;
+  temperatureC?: number | undefined;
+  seasonPhase?: 'spring' | 'summer' | 'autumn' | 'winter' | undefined;
+  isUrban?: boolean | undefined;
 }
 
 /**
@@ -39,12 +42,17 @@ export class AudioEngine {
   private snowCrunchGain: GainNode | null = null;
   private windHowlFilter: BiquadFilterNode | null = null;
   private windHowlGain: GainNode | null = null;
+  private leafRustleFilter: BiquadFilterNode | null = null;
+  private leafRustleGain: GainNode | null = null;
+  private cricketGain: GainNode | null = null;
   private freehubOsc: OscillatorNode | null = null;
   private freehubGain: GainNode | null = null;
 
   private enabled = false;
   private nextCowbellTime = 0;
   private nextThunderTime = 0;
+  private nextBirdTime = 0;
+  private nextChurchBellTime = 0;
   private cueCtx: AudioContext | null = null;
 
   private ensureCueContext(): AudioContext | null {
@@ -255,8 +263,41 @@ export class AudioEngine {
     this.windHowlGain = ctx.createGain();
     this.windHowlGain.gain.value = 0;
     howlSrc.connect(this.windHowlFilter).connect(this.windHowlGain).connect(this.masterGain);
+
+    // 9. Deciduous canopy wind-gust leaf rustle (non-winter windy stretches)
+    const leafSrc = makeLoopSource();
+    this.leafRustleFilter = ctx.createBiquadFilter();
+    this.leafRustleFilter.type = 'bandpass';
+    this.leafRustleFilter.frequency.value = 2350;
+    this.leafRustleFilter.Q.value = 1.6;
+    this.leafRustleGain = ctx.createGain();
+    this.leafRustleGain.gain.value = 0;
+    leafSrc.connect(this.leafRustleFilter).connect(this.leafRustleGain).connect(this.masterGain);
+
+    // 10. Warm summer lowland meadow crickets / cicadas (amplitude-modulated high shimmer)
+    const crkOsc = ctx.createOscillator();
+    crkOsc.type = 'triangle';
+    crkOsc.frequency.value = 4350;
+    const crkLfo = ctx.createOscillator();
+    crkLfo.type = 'sine';
+    crkLfo.frequency.value = 16.5;
+    const crkLfoGain = ctx.createGain();
+    crkLfoGain.gain.value = 0.0045;
+    const crkFilter = ctx.createBiquadFilter();
+    crkFilter.type = 'bandpass';
+    crkFilter.frequency.value = 4350;
+    crkFilter.Q.value = 6.5;
+    this.cricketGain = ctx.createGain();
+    this.cricketGain.gain.value = 0;
+    crkLfo.connect(crkLfoGain).connect(this.cricketGain.gain);
+    crkOsc.connect(crkFilter).connect(this.cricketGain).connect(this.masterGain);
+    crkOsc.start();
+    crkLfo.start();
+
     this.nextCowbellTime = ctx.currentTime + 4.5;
     this.nextThunderTime = ctx.currentTime + 3.0;
+    this.nextBirdTime = ctx.currentTime + 2.8;
+    this.nextChurchBellTime = ctx.currentTime + 11.0;
   }
 
   /** Plays a crisp metallic derailleur / cassette mechanical shift click. */
@@ -334,6 +375,58 @@ export class AudioEngine {
       osc.connect(pGain).connect(lp);
       osc.start(now);
       osc.stop(now + 0.9);
+    }
+  }
+
+  /** Synthesizes melodic spring/summer Swiss woodland songbird chirps (2-3 note FM warble). */
+  private playAlpineSongbird(now: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const notes = 2 + (Math.random() > 0.55 ? 1 : 0);
+    const baseHz = 2400 + Math.random() * 1100;
+    for (let i = 0; i < notes; i++) {
+      const t0 = now + i * (0.11 + Math.random() * 0.05);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      const f0 = baseHz * (0.92 + Math.random() * 0.24);
+      const f1 = f0 * (Math.random() > 0.45 ? 1.24 : 0.82);
+      osc.frequency.setValueAtTime(f0, t0);
+      osc.frequency.exponentialRampToValueAtTime(f1, t0 + 0.085);
+      gain.gain.setValueAtTime(0.0004, t0);
+      gain.gain.linearRampToValueAtTime(0.022, t0 + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0004, t0 + 0.095);
+      osc.connect(gain).connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.11);
+    }
+  }
+
+  /** Synthesizes a distant warm resonant Swiss village church bell chime (bronze bell harmonics). */
+  private playVillageChurchBell(now: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const strikeCount = Math.random() > 0.5 ? 2 : 1;
+    const baseHz = Math.random() > 0.5 ? 349.23 : 293.66; // F4 or D4
+    const partials = [0.5, 1.0, 1.19, 1.50, 2.0];
+    for (let s = 0; s < strikeCount; s++) {
+      const t0 = now + s * 1.85;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1200;
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0004, t0);
+      env.gain.linearRampToValueAtTime(0.028, t0 + 0.03);
+      env.gain.exponentialRampToValueAtTime(0.0003, t0 + 2.6);
+      lp.connect(env).connect(this.masterGain);
+      for (let i = 0; i < partials.length; i++) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(baseHz * partials[i]!, t0);
+        const pg = this.ctx.createGain();
+        pg.gain.value = i === 1 ? 0.52 : i === 0 ? 0.25 : 0.14 / (i + 1);
+        osc.connect(pg).connect(lp);
+        osc.start(t0);
+        osc.stop(t0 + 2.75);
+      }
     }
   }
 
@@ -460,6 +553,51 @@ export class AudioEngine {
         this.playDistantCowbell(now + 0.48 + Math.random() * 0.32);
       }
       this.nextCowbellTime = now + 8.5 + Math.random() * 11.0;
+    }
+
+    const tempC = input.temperatureC ?? 15;
+    const isWinterSeason = input.seasonPhase === 'winter' || snowDepthM > 0.12;
+
+    // Deciduous canopy wind-gust leaf rustle in non-winter breezy rides
+    if (this.leafRustleGain && this.leafRustleFilter) {
+      const breeze = Math.max(0, Math.min(1, (ambientWindMs - 3.6) / 10.5));
+      const gust = 0.65 + 0.35 * Math.sin(now * 0.72 + 1.1);
+      const leafTarget =
+        inTunnel || isWinterSeason || input.elevationM > 1680 ? 0 : breeze * gust * 0.11;
+      this.leafRustleFilter.frequency.setTargetAtTime(1850 + breeze * 1150, now, 0.25);
+      this.leafRustleGain.gain.setTargetAtTime(leafTarget, now, 0.25);
+    }
+
+    // Warm summer lowland meadow crickets / cicadas (> 16 deg C, < 1250 m, dry)
+    if (this.cricketGain) {
+      const warmMeadow =
+        !inTunnel && !isWinterSeason && input.rainMmH < 0.4 && input.elevationM < 1250 && tempC >= 16 && input.daylight > 0.22;
+      const cricketTarget = warmMeadow ? Math.min(0.016, (tempC - 15) * 0.0018) : 0;
+      this.cricketGain.gain.setTargetAtTime(cricketTarget, now, 0.4);
+    }
+
+    // Spring & summer woodland Alpine songbirds
+    if (
+      !inTunnel &&
+      !isWinterSeason &&
+      input.rainMmH < 1.2 &&
+      input.daylight > 0.30 &&
+      input.elevationM < 1850 &&
+      now >= this.nextBirdTime
+    ) {
+      this.playAlpineSongbird(now);
+      this.nextBirdTime = now + 4.8 + Math.random() * 7.5;
+    }
+
+    // Distant Swiss village church bell chimes when passing through villages
+    if (
+      !inTunnel &&
+      input.isUrban &&
+      input.daylight > 0.15 &&
+      now >= this.nextChurchBellTime
+    ) {
+      this.playVillageChurchBell(now);
+      this.nextChurchBellTime = now + 26.0 + Math.random() * 20.0;
     }
   }
 

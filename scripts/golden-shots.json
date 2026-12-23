@@ -1,22 +1,25 @@
 {
-  "version": 1,
+  "version": 2,
   "primaryResolution": { "width": 3840, "height": 2160, "aspect": "16:9", "label": "4K UE 5.9 Reference" },
   "secondaryResolutions": [
     { "width": 2560, "height": 1440, "aspect": "16:9", "label": "WebGPU Portable Target" },
     { "width": 5120, "height": 1440, "aspect": "32:9", "label": "Ultrawide Secondary" }
   ],
   "shots": [
-    { "id": "gotthard-morning-valley", "routeId": "swiss-gotthard-tremola", "distanceM": 1200, "cameraMode": "chase", "weather": "alpine_morning", "focus": "Village facade shadows, street markings, valley haze" },
-    { "id": "gotthard-midday-tremola", "routeId": "swiss-gotthard-tremola", "distanceM": 7800, "cameraMode": "cockpit", "weather": "foehn_clear", "focus": "Via Tremola cobblestones, switchback banking, distant ridge forests" },
-    { "id": "gotthard-golden-hairpins", "routeId": "swiss-gotthard-tremola", "distanceM": 9600, "cameraMode": "drone", "weather": "golden_hour", "focus": "Hairpin clearances, triplanar granite cliffs, volumetric clouds & shadows" },
-    { "id": "gotthard-storm-wet-cobble", "routeId": "swiss-gotthard-tremola", "distanceM": 8200, "cameraMode": "chase", "weather": "thunderstorm", "focus": "Wet cobblestone ripples, puddle reflections, rain streaks, rider silhouette" },
-    { "id": "gotthard-night-tunnel", "routeId": "swiss-gotthard-tremola", "distanceM": 3800, "cameraMode": "cockpit", "weather": "alpine_night", "focus": "Shadow-casting tunnel roof, tunnel lights, headlight beam, night windows" },
-    { "id": "furka-midday-pass", "routeId": "swiss-furka-pass", "distanceM": 6400, "cameraMode": "chase", "weather": "foehn_clear", "focus": "High-altitude snowline transition, matte granite roughness, rider shadow" },
-    { "id": "furka-golden-viaduct", "routeId": "swiss-furka-pass", "distanceM": 3400, "cameraMode": "drone", "weather": "golden_hour", "focus": "Bridge pier depth, sky-to-ridge horizon fog seam, meadow wildflower breakup" },
-    { "id": "furka-snow-summit", "routeId": "swiss-furka-pass", "distanceM": 10500, "cameraMode": "cockpit", "weather": "high_pass_snow", "focus": "Snowline frost on grass/trees, snowfall wind vector, EV100 bright-snow exposure" },
-    { "id": "susten-morning-forest", "routeId": "swiss-susten-pass", "distanceM": 2600, "cameraMode": "chase", "weather": "alpine_morning", "focus": "Conifer/broadleaf species mix, canopy wind stability, impostor ridge continuity" },
-    { "id": "susten-midday-gallery", "routeId": "swiss-susten-pass", "distanceM": 5900, "cameraMode": "cockpit", "weather": "foehn_clear", "focus": "Gallery/tunnel portal shadow boundary, eye adaptation on exit" },
-    { "id": "albula-fog-inversion", "routeId": "swiss-albula-pass", "distanceM": 2400, "cameraMode": "drone", "weather": "valley_fog", "focus": "FogTopElevationM temperature inversion, lake/water shoreline foam, village roofs" },
-    { "id": "albula-golden-lake", "routeId": "swiss-albula-pass", "distanceM": 8800, "cameraMode": "chase", "weather": "golden_hour", "focus": "Alpine water Fresnel/reflections, lake island hole preservation, TAA foliage stability" }
+    { "id": "zurichsee-spring-blossom", "routeId": "zurichsee", "distanceM": 100770, "cameraMode": "cockpit", "weather": "spring_blossom", "focus": "Cherry orchard blossoms, spring lime meadows, balcony geraniums, sailboats & butterflies" },
+    { "id": "gotthard-morning-valley", "routeId": "swiss-gotthard-tremola", "distanceM": 1200, "cameraMode": "chase", "weather": "alpine_morning", "focus": "Village Dorfbrunnen, PostAuto shelter, dew sheen, morning valley mist, Swiss peloton" },
+    { "id": "zurichsee-foehn-lake", "routeId": "zurichsee", "distanceM": 100910, "cameraMode": "cockpit", "weather": "foehn", "focus": "Foehn lenticular clouds, soaring Alpine paragliders, wind-heeling sailboats & Kursschiff steamer" },
+    { "id": "gotthard-midday-tremola", "routeId": "swiss-gotthard-tremola", "distanceM": 7800, "cameraMode": "cockpit", "weather": "foehn", "focus": "Via Tremola cobblestones, switchback banking, Wanderweg signposts, Maiensass barns" },
+    { "id": "gotthard-storm-lightning", "routeId": "swiss-gotthard-tremola", "distanceM": 8200, "cameraMode": "chase", "weather": "thunderstorm", "focus": "Animated raindrop puddle ripples, 3D lightning bolt flash, wet cobblestone reflections, rolling thunder" },
+    { "id": "zurichsee-post-storm-rainbow", "routeId": "zurichsee", "distanceM": 100910, "cameraMode": "cockpit", "weather": "after_storm_rainbow", "focus": "Physically oriented primary (42 deg) & secondary (51 deg) Alpine rainbow, clearing wet asphalt" },
+    { "id": "zurichsee-golden-autumn", "routeId": "zurichsee", "distanceM": 7390, "cameraMode": "cockpit", "weather": "golden_autumn", "focus": "Fiery copper/gold canopies, drifting autumn leaves, rolled hay bales, golden larches" },
+    { "id": "gotthard-golden-hairpins", "routeId": "swiss-gotthard-tremola", "distanceM": 9600, "cameraMode": "drone", "weather": "golden_hour", "focus": "Low-angle golden sunlight, sunlit pollen motes, water shimmer, volumetric cloud shadows" },
+    { "id": "zurichsee-night-fireflies", "routeId": "zurichsee", "distanceM": 100770, "cameraMode": "cockpit", "weather": "alpine_night", "focus": "Warm amber streetlamp ground pools, summer-night meadow fireflies, lit chalet windows, Milky Way" },
+    { "id": "albula-fog-inversion", "routeId": "swiss-albula-pass", "distanceM": 2400, "cameraMode": "drone", "weather": "valley_fog", "focus": "Hochnebel drifting valley cloud-sea banks, FogTopElevationM inversion, peak emergence" },
+    { "id": "furka-snow-summit", "routeId": "swiss-furka-pass", "distanceM": 10500, "cameraMode": "cockpit", "weather": "high_pass_snow", "focus": "Plowed snowbanks, Schneepfaehle, Grit boxes, snowplow, frozen lake shelf ice, EV100 exposure" },
+    { "id": "furka-winter-bluebird", "routeId": "swiss-furka-pass", "distanceM": 6400, "cameraMode": "chase", "weather": "winter_bluebird", "focus": "Sparkling micro-glint fresh powder, cold sky speculars, snow-laden conifers, bare deciduous trees" },
+    { "id": "gotthard-winter-blizzard", "routeId": "swiss-gotthard-tremola", "distanceM": 3800, "cameraMode": "cockpit", "weather": "winter_blizzard", "focus": "Blowing spindrift, dense multi-tier snow, rider cold breath, winter livestock shelter" },
+    { "id": "zurichsee-march-thaw", "routeId": "zurichsee", "distanceM": 100910, "cameraMode": "cockpit", "weather": "march_thaw", "focus": "Slushy wheel tracks, melting aspect roof snow, partial lake shelf ice" },
+    { "id": "albula-winter-alpenglow", "routeId": "swiss-albula-pass", "distanceM": 8800, "cameraMode": "chase", "weather": "winter_alpenglow", "focus": "Rose-crimson sunset snow scattering, icicle tunnel portals, cozy winter village window glow" }
   ]
 }

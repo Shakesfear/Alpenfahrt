@@ -894,6 +894,9 @@ export class SceneManager {
           windSpeedMs: this.weather.windSpeedMs,
           roadClearState: isCovered ? 'dry' : this.weather.roadClearState,
           lightningRate: this.weather.preset === 'thunderstorm' ? 0.85 : (this.weather.lightningRate ?? 0),
+          temperatureC: this.weather.temperatureC,
+          seasonPhase: this.weather.seasonPhase,
+          isUrban: st.roadClass === 'residential' || st.roadClass === 'living_street' || st.roadClass === 'tertiary',
         });
         if (nowMs - this.lastHudEmitMs > 80) {
           this.lastHudEmitMs = nowMs;
@@ -1215,6 +1218,9 @@ export class SceneManager {
         windSpeedMs: this.weather.windSpeedMs,
         roadClearState: isCovered ? 'dry' : this.weather.roadClearState,
         lightningRate: this.weather.preset === 'thunderstorm' ? 0.85 : (this.weather.lightningRate ?? 0),
+        temperatureC: this.weather.temperatureC,
+        seasonPhase: this.weather.seasonPhase,
+        isUrban: st.roadClass === 'residential' || st.roadClass === 'living_street' || st.roadClass === 'tertiary',
       });
 
       if (nowMs - this.lastHudEmitMs > 80) {
