@@ -194,6 +194,8 @@ public:
     bool IsCrossJunctionAt(const FVector& WorldPt, const FVector& RoadFwd2D, float ExtraClearanceCm) const;
     bool IsWaterSettled() const;
     bool IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const;
+    bool IsPointInOpenLake(const FVector& WorldPt, float ShoreClearanceCm) const;
+    void FindOpenLakeSpawnPoints(const FVector& RefPos, float MaxDistCm, float ShoreClearanceCm, TArray<FVector>& OutPoints) const;
 
 protected:
     virtual void BeginPlay() override;

@@ -161,6 +161,114 @@ bool UAlpenRideWaterComponent::IsPointInOrNearWater(const FVector& WorldPt, floa
     return false;
 }
 
+bool UAlpenRideWaterComponent::IsPointInOpenLake(const FVector& WorldPt, float ShoreClearanceCm) const
+{
+    if (PendingWaterPolys.Num() == 0) return false;
+    const FVector2D P(WorldPt.X, WorldPt.Y);
+    const double ClearSq = static_cast<double>(ShoreClearanceCm) * static_cast<double>(ShoreClearanceCm);
+
+    auto PointInRing = [](const FVector2D& Pt, const TArray<FVector>& Ring) -> bool
+    {
+        const int32 N = Ring.Num();
+        if (N < 3) return false;
+        bool bInside = false;
+        for (int32 i = 0, j = N - 1; i < N; j = i++)
+        {
+            const double Yi = Ring[i].Y;
+            const double Yj = Ring[j].Y;
+            if ((Yi > Pt.Y) != (Yj > Pt.Y))
+            {
+                const double InterX = Ring[j].X + (Pt.Y - Yj) * (Ring[i].X - Ring[j].X) / (Yi - Yj);
+                if (Pt.X < InterX) bInside = !bInside;
+            }
+        }
+        return bInside;
+    };
+
+    auto NearEdge = [](const FVector2D& Pt, const TArray<FVector>& Ring, double MaxDistSq) -> bool
+    {
+        const int32 N = Ring.Num();
+        if (N < 2) return false;
+        for (int32 i = 0, j = N - 1; i < N; j = i++)
+        {
+            if (AlpenRideMath::DistSqPointToSegment2D(Pt, FVector2D(Ring[j].X, Ring[j].Y), FVector2D(Ring[i].X, Ring[i].Y)) < MaxDistSq)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const FPendingWaterPoly& WP : PendingWaterPolys)
+    {
+        if (WP.Kind == TEXT("river") || WP.Kind == TEXT("canal") || WP.Kind == TEXT("stream")) continue;
+        if (WP.CachedUnrealRing.Num() < 3 || !WP.CachedBounds2D.bIsValid) continue;
+        const FVector2D Size = WP.CachedBounds2D.GetSize();
+        if (Size.X < 14000.0 || Size.Y < 14000.0) continue; // Only lakes >= 140 m across
+        if (!WP.CachedBounds2D.IsInside(P)) continue;
+        if (!PointInRing(P, WP.CachedUnrealRing)) continue;
+        if (NearEdge(P, WP.CachedUnrealRing, ClearSq)) continue;
+
+        bool bHitIsland = false;
+        for (const TArray<FVector>& Hole : WP.CachedUnrealHoles)
+        {
+            if (PointInRing(P, Hole) || NearEdge(P, Hole, ClearSq))
+            {
+                bHitIsland = true;
+                break;
+            }
+        }
+        if (!bHitIsland) return true;
+    }
+    return false;
+}
+
+void UAlpenRideWaterComponent::FindOpenLakeSpawnPoints(
+    const FVector& RefPos,
+    float MaxDistCm,
+    float ShoreClearanceCm,
+    TArray<FVector>& OutPoints) const
+{
+    OutPoints.Reset();
+    if (PendingWaterPolys.Num() == 0) return;
+
+    const double MaxDistSq = static_cast<double>(MaxDistCm) * static_cast<double>(MaxDistCm);
+    const FVector2D Ref2D(RefPos.X, RefPos.Y);
+
+    for (const FPendingWaterPoly& WP : PendingWaterPolys)
+    {
+        if (OutPoints.Num() >= 18) break;
+        if (WP.Kind == TEXT("river") || WP.Kind == TEXT("canal") || WP.Kind == TEXT("stream")) continue;
+        if (WP.CachedUnrealRing.Num() < 3 || !WP.CachedBounds2D.bIsValid) continue;
+        const FVector2D Size = WP.CachedBounds2D.GetSize();
+        if (Size.X < 16000.0 || Size.Y < 16000.0) continue;
+        if (WP.CachedBounds2D.ComputeSquaredDistanceToPoint(Ref2D) > MaxDistSq) continue;
+
+        // Probe a deterministic grid clipped to the lake's bounds around the rider (120 m .. MaxDistCm)
+        const double MinX = FMath::Max(WP.CachedBounds2D.Min.X + ShoreClearanceCm, RefPos.X - MaxDistCm);
+        const double MaxX = FMath::Min(WP.CachedBounds2D.Max.X - ShoreClearanceCm, RefPos.X + MaxDistCm);
+        const double MinY = FMath::Max(WP.CachedBounds2D.Min.Y + ShoreClearanceCm, RefPos.Y - MaxDistCm);
+        const double MaxY = FMath::Min(WP.CachedBounds2D.Max.Y - ShoreClearanceCm, RefPos.Y + MaxDistCm);
+        if (MaxX <= MinX || MaxY <= MinY) continue;
+
+        const double WaterZ = WP.CachedCenter.Z + 12.0;
+        const double StepCm = FMath::Clamp(FMath::Min(MaxX - MinX, MaxY - MinY) / 5.0, 14000.0, 38000.0);
+        for (double X = MinX + StepCm * 0.35; X < MaxX && OutPoints.Num() < 18; X += StepCm)
+        {
+            for (double Y = MinY + StepCm * 0.35; Y < MaxY && OutPoints.Num() < 18; Y += StepCm)
+            {
+                const FVector Cand(X, Y, WaterZ);
+                const double D2 = FVector::DistSquared2D(Cand, RefPos);
+                if (D2 < 7500.0 * 7500.0 || D2 > MaxDistSq) continue;
+                if (IsPointInOpenLake(Cand, ShoreClearanceCm))
+                {
+                    OutPoints.Add(Cand);
+                }
+            }
+        }
+    }
+}
+
 void UAlpenRideWaterComponent::MaybeTriggerWaterFetch(const FString& RouteId, double RiderDistM, UMaterialInterface* WaterMat)
 {
     if (!RouteId.IsEmpty() && !bWaterFetchInFlight && FMath::Abs(RiderDistM - LastWaterFetchDistM) > 2200.0)

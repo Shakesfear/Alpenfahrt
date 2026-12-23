@@ -92,6 +92,8 @@ AAlpenRideLivingWorldActor::AAlpenRideLivingWorldActor()
     SheepBlackGrazeISM = MakeWildlifeISM(TEXT("AlpineSheepBlackGraze"), true, 36000);
     HayBalesISM        = MakeWildlifeISM(TEXT("SwissHayBales"), true, 48000);
     VineyardRowsISM    = MakeWildlifeISM(TEXT("SwissVineyardRows"), true, 58000);
+    SailboatsISM       = MakeWildlifeISM(TEXT("SwissLakeSailboats"), true, 260000);
+    LakeSteamersISM    = MakeWildlifeISM(TEXT("SwissLakeSteamers"), true, 360000);
 
     // 3D Biomechanical IK AI Pacing Cyclist
     PacerCyclistComp = CreateDefaultSubobject<UAlpenRideCyclistComponent>(TEXT("PacerCyclistComp"));
@@ -379,6 +381,20 @@ void AAlpenRideLivingWorldActor::BuildWildlifeAssets()
             VineyardRowsISM->SetStaticMesh(VineMesh);
         }
     }
+    if (SailboatsISM)
+    {
+        if (UStaticMesh* SailMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissSailboat.SM_SwissSailboat")))
+        {
+            SailboatsISM->SetStaticMesh(SailMesh);
+        }
+    }
+    if (LakeSteamersISM)
+    {
+        if (UStaticMesh* SteamMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/AlpenRide/Meshes/SM_SwissLakeSteamer.SM_SwissLakeSteamer")))
+        {
+            LakeSteamersISM->SetStaticMesh(SteamMesh);
+        }
+    }
 
     UE_LOG(LogTemp, Log, TEXT("[AlpenWildlife] Loaded sculpted cows (stand=%d graze=%d rest=%d) & sheep (stand=%d graze=%d) with Fleckvieh/Holstein/Blacknose breeds!"),
         CowStand ? 1 : 0, CowGraze ? 1 : 0, CowRest ? 1 : 0, ShpStand ? 1 : 0, ShpGraze ? 1 : 0);
@@ -408,6 +424,8 @@ void AAlpenRideLivingWorldActor::ClearAllWildlifeInstances()
     ClearOne(SheepBlackGrazeISM);
     ClearOne(HayBalesISM);
     ClearOne(VineyardRowsISM);
+    ClearOne(SailboatsISM);
+    ClearOne(LakeSteamersISM);
 }
 
 void AAlpenRideLivingWorldActor::SeedBirdsAroundRider(double CenterDistM)
@@ -606,6 +624,7 @@ void AAlpenRideLivingWorldActor::UpdateAnimals(float DeltaTime)
             AgriSlotsProbed.Reset();
             HayBaleXforms.Reset();
             VineyardXforms.Reset();
+            LakeBoats.Reset();
             bAgriInstancesDirty = true;
             LastHerdSeedSlot = INDEX_NONE;
             ClearAllWildlifeInstances();
@@ -865,6 +884,7 @@ void AAlpenRideLivingWorldActor::HandleRouteLoaded(const FAlpenRideRouteData& Ro
     AgriSlotsProbed.Reset();
     HayBaleXforms.Reset();
     VineyardXforms.Reset();
+    LakeBoats.Reset();
     bAgriInstancesDirty = true;
     bHasTrackedRoadOrigin = false;
     ClearAllWildlifeInstances();
@@ -907,6 +927,7 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
         AgriSlotsProbed.Reset();
         HayBaleXforms.Reset();
         VineyardXforms.Reset();
+        LakeBoats.Reset();
         bAgriInstancesDirty = true;
         ClearAllWildlifeInstances();
         PacerDistanceM = FMath::Clamp(RiderDistanceM + 45.0, 5.0, FMath::Max(10.0, RouteTotalDistanceM - 5.0));
@@ -916,6 +937,9 @@ void AAlpenRideLivingWorldActor::HandlePoseUpdated(const FAlpenRideRiderPose& Po
 void AAlpenRideLivingWorldActor::HandleWeatherUpdated(const FAlpenRideWeatherState& Weather)
 {
     CurrentTimeOfDayHours = Weather.TimeOfDayHours;
+    CurrentWindSpeedMs = FMath::Clamp(Weather.WindSpeedMs, 0.0f, 25.0f);
+    CurrentWindFromDeg = Weather.WindFromDeg;
+    bStormShelterActive = (Weather.Preset == TEXT("thunderstorm")) || (Weather.PrecipitationMmH > 6.0f);
     CurrentSeasonPhase = !Weather.SeasonPhase.IsEmpty()
         ? Weather.SeasonPhase
         : (AlpenRideIsWinterPreset(Weather.Preset) ? TEXT("winter") : TEXT("summer"));
@@ -1011,6 +1035,7 @@ void AAlpenRideLivingWorldActor::Tick(float DeltaTime)
     UpdateBirds(SafeDt);
     UpdateAnimals(SafeDt);
     UpdateAgriculturalProps();
+    UpdateLakeWatercraft(SafeDt);
     UpdatePacerCyclist(SafeDt);
     UpdatePrGhostCyclist(SafeDt);
     UpdateWorkoutArch();
@@ -1590,4 +1615,95 @@ void AAlpenRideLivingWorldActor::UpdateAgriculturalProps()
         VineyardRowsISM->ClearInstances();
         if (bShowVines && VineyardXforms.Num() > 0) VineyardRowsISM->AddInstances(VineyardXforms, false);
     }
+}
+
+void AAlpenRideLivingWorldActor::UpdateLakeWatercraft(float DeltaTime)
+{
+    AAlpenRideRoadBuilderActor* RB = CachedRoadBuilder.Get();
+    if (!RB || !SailboatsISM || !LakeSteamersISM) return;
+
+    if (bSnowShelterActive || bStormShelterActive)
+    {
+        if (SailboatsISM->GetInstanceCount() > 0) SailboatsISM->ClearInstances();
+        if (LakeSteamersISM->GetInstanceCount() > 0) LakeSteamersISM->ClearInstances();
+        return;
+    }
+
+    FVector RiderPos, RiderFwd, RiderRight;
+    float HalfWCm = 250.0f;
+    FString RC, Surf, Str;
+    double EleM = 500.0;
+    if (!RB->SampleRouteFrame(RiderDistanceM, RiderPos, RiderFwd, RiderRight, HalfWCm, RC, Surf, Str, EleM)) return;
+
+    LakeBoatRescanAccumSec += DeltaTime;
+    if (RB->IsWaterSettled() && (LakeBoats.Num() == 0 || LakeBoatRescanAccumSec >= 3.5f))
+    {
+        LakeBoatRescanAccumSec = 0.0f;
+        TArray<FVector> OpenPts;
+        RB->FindOpenLakeSpawnPoints(RiderPos, 180000.0f, 3400.0f, OpenPts);
+        if (OpenPts.Num() > 0 && (LakeBoats.Num() == 0 || FVector::DistSquared2D(LakeBoats[0].AnchorPos, RiderPos) > 160000.0 * 160000.0))
+        {
+            LakeBoats.Reset();
+            // Sort by distance from rider so nearest open water gets sailboats and mid-far channel gets 1-2 steamers
+            OpenPts.Sort([&](const FVector& A, const FVector& B)
+            {
+                return FVector::DistSquared2D(A, RiderPos) < FVector::DistSquared2D(B, RiderPos);
+            });
+            int32 SteamerCount = 0;
+            for (int32 i = 0; i < OpenPts.Num() && LakeBoats.Num() < 14; ++i)
+            {
+                FLakeBoat B;
+                B.AnchorPos = OpenPts[i];
+                const double DistM = FVector::Dist2D(OpenPts[i], RiderPos) * 0.01;
+                B.bIsSteamer = (SteamerCount < 2 && DistM >= 220.0 && (i == 3 || i == 9));
+                if (B.bIsSteamer) ++SteamerCount;
+                B.HeadingRad = FMath::DegreesToRadians(CurrentWindFromDeg + 55.0f + (i % 5) * 32.0f);
+                B.OrbitRadiusCm = B.bIsSteamer ? 9500.0f : (3800.0f + (i % 4) * 1400.0f);
+                B.SpeedCmS = B.bIsSteamer ? 340.0f : (140.0f + (i % 4) * 42.0f);
+                B.PhaseRad = i * 1.15f;
+                LakeBoats.Add(B);
+            }
+            if (LakeBoats.Num() > 0)
+            {
+                UE_LOG(LogTemp, Log, TEXT("[AlpenRideUE5] Seeded %d Swiss lake watercraft (%d steamers) on open water!"),
+                    LakeBoats.Num(), SteamerCount);
+            }
+        }
+    }
+
+    LakeBoatUpdateAccumSec += DeltaTime;
+    if (LakeBoatUpdateAccumSec < 0.05f && (SailboatsISM->GetInstanceCount() > 0 || LakeSteamersISM->GetInstanceCount() > 0))
+    {
+        return;
+    }
+    LakeBoatUpdateAccumSec = 0.0f;
+
+    TArray<FTransform> SailX, SteamerX;
+    const float HeelDeg = FMath::Clamp(3.0f + CurrentWindSpeedMs * 1.15f, 3.0f, 16.0f);
+    for (const FLakeBoat& B : LakeBoats)
+    {
+        const float AngularRate = B.SpeedCmS / FMath::Max(1500.0f, B.OrbitRadiusCm);
+        const float Ang = B.PhaseRad + WildlifeTimeSec * AngularRate;
+        const FVector Offset(FMath::Cos(Ang) * B.OrbitRadiusCm, FMath::Sin(Ang) * B.OrbitRadiusCm, 0.0);
+        FVector CurPos = B.AnchorPos + Offset;
+        const float TanYaw = FMath::RadiansToDegrees(Ang + PI * 0.5f);
+        if (!RB->IsPointInOpenLake(CurPos, B.bIsSteamer ? 3200.0f : 1800.0f))
+        {
+            CurPos = B.AnchorPos;
+        }
+        const float BobZ = FMath::Sin(WildlifeTimeSec * (B.bIsSteamer ? 0.9f : 1.7f) + B.PhaseRad) * (B.bIsSteamer ? 5.0f : 9.0f);
+        const float Roll = B.bIsSteamer ? FMath::Sin(WildlifeTimeSec * 0.7f + B.PhaseRad) * 1.2f : HeelDeg;
+        const FTransform Xf(FRotator(0.0f, TanYaw, Roll), CurPos + FVector(0.0, 0.0, BobZ), FVector(1.0f));
+        if (B.bIsSteamer) SteamerX.Add(Xf);
+        else SailX.Add(Xf);
+    }
+
+    auto SyncBoatISM = [](UInstancedStaticMeshComponent* Comp, const TArray<FTransform>& Xf)
+    {
+        if (Xf.Num() == 0) { if (Comp->GetInstanceCount() > 0) Comp->ClearInstances(); }
+        else if (Comp->GetInstanceCount() == Xf.Num()) Comp->BatchUpdateInstancesTransforms(0, Xf, false, true, true);
+        else { Comp->ClearInstances(); Comp->AddInstances(Xf, false); }
+    };
+    SyncBoatISM(SailboatsISM, SailX);
+    SyncBoatISM(LakeSteamersISM, SteamerX);
 }

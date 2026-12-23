@@ -310,6 +310,27 @@ bool AAlpenRideRoadBuilderActor::IsPointInOrNearWater(const FVector& WorldPt, fl
     return WaterComp ? WaterComp->IsPointInOrNearWater(WorldPt, MarginCm) : false;
 }
 
+bool AAlpenRideRoadBuilderActor::IsPointInOpenLake(const FVector& WorldPt, float ShoreClearanceCm) const
+{
+    return WaterComp ? WaterComp->IsPointInOpenLake(WorldPt, ShoreClearanceCm) : false;
+}
+
+void AAlpenRideRoadBuilderActor::FindOpenLakeSpawnPoints(
+    const FVector& RefPos,
+    float MaxDistCm,
+    float ShoreClearanceCm,
+    TArray<FVector>& OutPoints) const
+{
+    if (WaterComp)
+    {
+        WaterComp->FindOpenLakeSpawnPoints(RefPos, MaxDistCm, ShoreClearanceCm, OutPoints);
+    }
+    else
+    {
+        OutPoints.Reset();
+    }
+}
+
 bool AAlpenRideRoadBuilderActor::IsTooCloseToMainRoad(
     const FVector& WorldPt, float ExtraClearanceCm) const
 {

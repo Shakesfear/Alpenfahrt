@@ -38,6 +38,10 @@ public:
     bool IsWaterFetchInFlight() const { return bWaterFetchInFlight; }
     bool IsWaterSettled() const { return LastWaterFetchDistM > -1e8 && !bWaterFetchInFlight && (PendingWaterPolys.Num() == 0 || WaterSettlePasses >= 1); }
     bool IsPointInOrNearWater(const FVector& WorldPt, float MarginCm) const;
+    /** Returns open-water interior points (Z = water surface) strictly >= ShoreClearanceCm from any lake shore or island. */
+    void FindOpenLakeSpawnPoints(const FVector& RefPos, float MaxDistCm, float ShoreClearanceCm, TArray<FVector>& OutPoints) const;
+    /** True when WorldPt is strictly inside a large lake polygon and at least ShoreClearanceCm from any shore or island edge. */
+    bool IsPointInOpenLake(const FVector& WorldPt, float ShoreClearanceCm) const;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Water")
     TObjectPtr<UProceduralMeshComponent> WaterMesh;

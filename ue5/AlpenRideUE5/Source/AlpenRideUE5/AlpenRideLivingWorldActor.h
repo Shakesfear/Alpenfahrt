@@ -153,6 +153,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
     TObjectPtr<UInstancedStaticMeshComponent> VineyardRowsISM;
 
+    // Phase 2 Non-Winter: Wind-heeling Swiss lake sailboats & iconic white Zuerichsee passenger Kursschiff steamer
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> SailboatsISM;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|NonWinter")
+    TObjectPtr<UInstancedStaticMeshComponent> LakeSteamersISM;
+
     // 3D Anthropometric & Biomechanical IK AI Pacing Cyclist (optional)
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AlpenRide|Pacer")
     TObjectPtr<UAlpenRideCyclistComponent> PacerCyclistComp;
@@ -204,6 +211,7 @@ private:
     void UpdateBirds(float DeltaTime);
     void UpdateAnimals(float DeltaTime);
     void UpdateAgriculturalProps();
+    void UpdateLakeWatercraft(float DeltaTime);
     void UpdatePacerCyclist(float DeltaTime);
     void SetGhostVisible(bool bVisible);
     void UpdatePrGhostCyclist(float DeltaTime);
@@ -252,6 +260,21 @@ private:
     bool bAgriInstancesDirty = false;
     bool bPrevHayVisible = true;
     bool bPrevVineVisible = true;
+    float CurrentWindSpeedMs = 2.0f;
+    float CurrentWindFromDeg = 220.0f;
+    bool bStormShelterActive = false;
+    struct FLakeBoat
+    {
+        FVector AnchorPos = FVector::ZeroVector;
+        float HeadingRad = 0.0f;
+        float OrbitRadiusCm = 4500.0f;
+        float SpeedCmS = 220.0f;
+        float PhaseRad = 0.0f;
+        bool bIsSteamer = false;
+    };
+    TArray<FLakeBoat> LakeBoats;
+    float LakeBoatRescanAccumSec = 0.0f;
+    float LakeBoatUpdateAccumSec = 0.0f;
     double SnowplowDistanceM = 85.0;
     bool bSnowplowSeeded = false;
     bool bSnowShelterActive = false;
